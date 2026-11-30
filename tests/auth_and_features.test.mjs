@@ -1,0 +1,296 @@
+/**
+ * Chrome 插件多租户认证、Token 隔离与 4 大流程功能开关前端单元测试。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { API_BASE_URL, APP_NAME } from '../shared/config.js';
+import { DEFAULT_BRIDGE_URL, FEATURE_KEYS, MSG, hasFeature } from '../shared/protocol.js';
+import {
+  getFirstAllowedDashboardHash,
+  getVisibleDashboardNavItems,
+  isDashboardViewAllowed,
+} from '../shared/feature_gate.js';
+import { buildBridgeHeaders, createBridgeClient } from '../background/bridge_client.js';
+import { buildSanitizedAuthState, createAuthMessageHandlers } from '../background/auth_handlers.js';
+import { buildUserFeatureOverridePayload } from '../dashboard/components/admin_panel.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXT_ROOT = path.resolve(__dirname, '..');
+
+test('buildBridgeHeaders prioritizes Authorization Bearer sessionToken over X-Ext-Token', () => {
+  const hSession = buildBridgeHeaders({ sessionToken: 'ps_abc123', token: 'sp_legacy' });
+  assert.equal(hSession.Authorization, 'Bearer ps_abc123');
+  assert.equal(hSession['X-Ext-Token'], undefined);
+
+  const hLegacy = buildBridgeHeaders({ token: 'sp_legacy' });
+  assert.equal(hLegacy['X-Ext-Token'], 'sp_legacy');
+  assert.equal(hLegacy.Authorization, undefined);
+});
+
+test('createBridgeClient sends Bearer header and preserves 403 feature_disabled payload', async () => {
+  const seen = [];
+  const client = createBridgeClient({
+    getConfig: async () => ({ bridgeUrl: 'http://127.0.0.1:8000', sessionToken: 'ps_live_token' }),
+    fetchImpl: async (url, init) => {
+      seen.push({ url, headers: init.headers });
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          code: 'feature_disabled',
+          feature: 'ai_chat',
+          error: '当前账号未开通「AI 聊天」功能',
+        }),
+        { status: 403, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+
+  await assert.rejects(
+    () => client.requestJson('/api/ext/v1/ai/config', { method: 'GET' }),
+    (err) => {
+      assert.equal(err.status, 403);
+      assert.equal(err.code, 'feature_disabled');
+      assert.equal(err.payload?.feature, 'ai_chat');
+      return true;
+    },
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].headers.Authorization, 'Bearer ps_live_token');
+});
+
+test('auth_handlers enforces first-party sender boundary, hides tokens from content scripts, and handles 401/403', async () => {
+  let stored = {
+    bridgeUrl: 'http://127.0.0.1:8000',
+    sessionToken: 'ps_secret_should_never_leak',
+    profile: {
+      user: { user_id: 'u_1', username: 'alice', display_name: 'Alice', role: 'user', tenant_id: 't_1234567890ab' },
+      tenant: { tenant_id: 't_1234567890ab', name: 'Alice WS', status: 'active' },
+      features: { data_capture: true, platform_publish: false, ai_chat: false, data_analytics: false },
+      must_change_password: false,
+    },
+  };
+  const broadcasts = [];
+  let meCalls = 0;
+
+  const mockRawBridge = {
+    async requestJson(reqPath) {
+      if (reqPath === '/api/ext/v1/auth/me') {
+        meCalls += 1;
+        return {
+          ok: true,
+          data: {
+            ...stored.profile,
+            features: { data_capture: true, platform_publish: true, ai_chat: false, data_analytics: false },
+          },
+        };
+      }
+      return { ok: true, data: {} };
+    },
+  };
+
+  const authRt = createAuthMessageHandlers({
+    bridge: mockRawBridge,
+    rawBridge: mockRawBridge,
+    getStoredSession: async () => ({ ...stored }),
+    saveSession: async ({ sessionToken, profile, bridgeUrl }) => {
+      stored = {
+        bridgeUrl: bridgeUrl || stored.bridgeUrl,
+        sessionToken,
+        profile,
+      };
+    },
+    clearSession: async () => {
+      stored = { ...stored, sessionToken: '', profile: null };
+    },
+    isFirstPartyExtensionSender: (sender) => sender?.firstParty === true,
+    broadcastAuthState: async (auth, reason) => {
+      broadcasts.push({ auth, reason });
+    },
+  });
+
+  // 1) Content script can call AUTH_GET_STATE, and NEVER receives sessionToken
+  const csState = await authRt.handlers[MSG.AUTH_GET_STATE]({}, { firstParty: false });
+  assert.equal(csState.authenticated, true);
+  assert.equal(csState.features.data_capture, true);
+  assert.equal('sessionToken' in csState, false);
+  assert.equal('token' in csState, false);
+  assert.equal(JSON.stringify(csState).includes('ps_secret_should_never_leak'), false);
+
+  // 2) Content script CANNOT call AUTH_LOGIN or ADMIN_USERS_LIST
+  await assert.rejects(
+    () => authRt.handlers[MSG.AUTH_LOGIN]({ username: 'a', password: 'b' }, { firstParty: false }),
+    (err) => err.code === 'FORBIDDEN_SENDER' && err.status === 403,
+  );
+  await assert.rejects(
+    () => authRt.handlers[MSG.ADMIN_USERS_LIST]({}, { firstParty: false }),
+    (err) => err.code === 'FORBIDDEN_SENDER' && err.status === 403,
+  );
+
+  // 2.5) AUTH_REFRESH_ME when server state is unchanged does NOT broadcast (prevents infinite refresh loop)
+  const unchangedCallsBefore = broadcasts.length;
+  const mockSameBridge = {
+    async requestJson() {
+      return { ok: true, data: stored.profile };
+    },
+  };
+  const noLoopRt = createAuthMessageHandlers({
+    bridge: mockSameBridge,
+    rawBridge: mockSameBridge,
+    getStoredSession: async () => ({ ...stored }),
+    saveSession: async () => {},
+    clearSession: async () => {},
+    isFirstPartyExtensionSender: () => true,
+    broadcastAuthState: async (auth, reason) => {
+      broadcasts.push({ auth, reason });
+    },
+  });
+  await noLoopRt.handlers[MSG.AUTH_REFRESH_ME]({}, { firstParty: true });
+  assert.equal(broadcasts.length, unchangedCallsBefore);
+
+  // 3) 403 feature_disabled triggers silent /auth/me refresh & broadcasts latest switches (when features changed)
+  await authRt.handleBridgeError({ status: 403, code: 'feature_disabled' }, '/api/ext/v1/publications');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(meCalls, 1);
+  assert.equal(broadcasts.at(-1)?.reason, 'refreshed');
+  assert.equal(broadcasts.at(-1)?.auth?.features?.platform_publish, true);
+
+  // 4) 401 clears stored session and broadcasts session_expired
+  await authRt.handleBridgeError({ status: 401, code: 'unauthenticated' }, '/api/ext/v1/products');
+  assert.equal(stored.sessionToken, '');
+  assert.equal(broadcasts.at(-1)?.reason, 'session_expired');
+  assert.equal(broadcasts.at(-1)?.auth?.authenticated, false);
+});
+
+test('4 workflow switches precisely control Dashboard navigation and route access', () => {
+  const onlyCapture = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u1', username: 'op1', role: 'user', tenant_id: 't_111111111111' },
+      features: {
+        [FEATURE_KEYS.DATA_CAPTURE]: true,
+        [FEATURE_KEYS.PLATFORM_PUBLISH]: false,
+        [FEATURE_KEYS.AI_CHAT]: false,
+        [FEATURE_KEYS.DATA_ANALYTICS]: false,
+      },
+    },
+    { hasSession: true },
+  );
+  assert.deepEqual(
+    getVisibleDashboardNavItems(onlyCapture).map((i) => i.key),
+    ['products', 'kb', 'settings'],
+  );
+  assert.equal(isDashboardViewAllowed('products', onlyCapture), true);
+  assert.equal(isDashboardViewAllowed('kb', onlyCapture), true);
+  assert.equal(isDashboardViewAllowed('publications', onlyCapture), false);
+  assert.equal(isDashboardViewAllowed('chat', onlyCapture), false);
+  assert.equal(isDashboardViewAllowed('ai', onlyCapture), false);
+  assert.equal(isDashboardViewAllowed('profit', onlyCapture), false);
+  assert.equal(isDashboardViewAllowed('admin', onlyCapture), false);
+
+  const onlyAiAndAnalytics = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u2', username: 'op2', role: 'user', tenant_id: 't_222222222222' },
+      features: {
+        [FEATURE_KEYS.DATA_CAPTURE]: false,
+        [FEATURE_KEYS.PLATFORM_PUBLISH]: false,
+        [FEATURE_KEYS.AI_CHAT]: true,
+        [FEATURE_KEYS.DATA_ANALYTICS]: true,
+      },
+    },
+    { hasSession: true },
+  );
+  assert.deepEqual(
+    getVisibleDashboardNavItems(onlyAiAndAnalytics).map((i) => i.key),
+    ['profit', 'chat', 'ai', 'settings'],
+  );
+  assert.equal(getFirstAllowedDashboardHash(onlyAiAndAnalytics), '#profit');
+  assert.equal(isDashboardViewAllowed('products', onlyAiAndAnalytics), false);
+
+  const adminState = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u0', username: 'admin', role: 'admin', tenant_id: 'default' },
+      features: {},
+    },
+    { hasSession: true },
+  );
+  assert.equal(hasFeature(adminState, FEATURE_KEYS.AI_CHAT), true);
+  assert.deepEqual(
+    getVisibleDashboardNavItems(adminState).map((i) => i.key),
+    ['products', 'profit', 'kb', 'publications', 'chat', 'ai', 'admin', 'settings'],
+  );
+});
+
+test('buildUserFeatureOverridePayload maps tri-state modes accurately', () => {
+  assert.deepEqual(
+    buildUserFeatureOverridePayload({
+      data_capture: 'on',
+      platform_publish: 'off',
+      ai_chat: 'inherit',
+      data_analytics: null,
+    }),
+    {
+      data_capture: true,
+      platform_publish: false,
+      ai_chat: null,
+      data_analytics: null,
+    },
+  );
+});
+
+test('new extension auth/admin UI modules follow zero-innerHTML and zero-direct-fetch security rules', () => {
+  const files = [
+    'shared/config.js',
+    'shared/feature_gate.js',
+    'background/auth_handlers.js',
+    'dashboard/components/auth_gate.js',
+    'dashboard/components/admin_panel.js',
+  ];
+  for (const rel of files) {
+    const src = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');
+    assert.equal(/\.innerHTML\b/.test(src), false, `${rel} must not use .innerHTML`);
+    assert.equal(/\bfetch\s*\(/.test(src), false, `${rel} must not call direct fetch()`);
+  }
+});
+
+test('fixed API binding config and build_release.mjs lock API_BASE_URL and static host_permissions', () => {
+  assert.equal(APP_NAME, 'ShopPilot 商翼工作台');
+  assert.equal(DEFAULT_BRIDGE_URL, API_BASE_URL);
+  assert.match(API_BASE_URL, /^https?:\/\//);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shoppilot-build-test-'));
+  const outDir = path.join(tmpDir, 'ext');
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        path.join(EXT_ROOT, 'scripts/build_release.mjs'),
+        '--api',
+        'https://api.example.com:8443/',
+        '--out',
+        outDir,
+        '--no-zip',
+      ],
+      { cwd: EXT_ROOT, stdio: 'pipe' },
+    );
+
+    const builtConfig = fs.readFileSync(path.join(outDir, 'shared/config.js'), 'utf8');
+    assert.match(builtConfig, /export const API_BASE_URL = "https:\/\/api\.example\.com:8443";/);
+
+    const builtManifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8'));
+    assert.equal(builtManifest.name, 'ShopPilot 商翼工作台');
+    assert.equal(builtManifest.optional_host_permissions, undefined);
+    assert.ok(builtManifest.host_permissions.includes('https://api.example.com/*'));
+    assert.equal(builtManifest.host_permissions.includes('http://127.0.0.1/*'), false);
+    assert.equal(builtManifest.host_permissions.includes('http://localhost/*'), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'tests')), false);
+    assert.equal(fs.existsSync(path.join(outDir, 'scripts')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,1160 @@
+/**
+ * 经营利润与退货分析工作台视图（方案 C：订单 + 售后 + 推广 + SKU 成本/费率，纯 DOM 构建，零 innerHTML）。
+ */
+
+import { el } from '../../shared/dom_primitives.js';
+import { renderCompletenessBanner, renderMarkdownBlocks } from './analytics_chat.js';
+
+export function createProfitAnalyticsState(overrides = {}) {
+  return {
+    tab: 'overview', // 'overview' | 'import' | 'costs'
+    platformFilter: 'all', // 'all' | 'pdd' | 'tb'
+    shopKey: '',
+    startDate: '',
+    endDate: '',
+    includePendingRefunds: true, // 方案 A：默认把在途/处理中退货纳入真实退货率与保守净利
+    sortBy: 'gross_gmv', // 'gross_gmv' | 'estimated_profit' | 'post_ship_return_rate' | 'promo_cost'
+    loading: false,
+    error: '',
+    notice: null, // { tone: 'ok' | 'err', text: '' }
+    overview: null,
+    analysis: null,
+    completeness: null,
+    aiSummaryLoading: false,
+    aiSummaryError: '',
+    aiSummary: null,
+    costs: [],
+    // 导入区状态
+    importPlatform: 'pdd',
+    importShopKey: '',
+    importShopName: '',
+    importKind: '', // '' = 自动识别 | 'orders' | 'refunds'
+    importCoverageStart: '',
+    importCoverageEnd: '',
+    importFile: null, // { filename, fileBase64, contentType }
+    importLoading: false,
+    importError: '',
+    importPreview: null,
+    importResult: null,
+    // 店铺默认费率草稿
+    defaultsDraft: null,
+    defaultsSaving: false,
+    // 单品/SKU 成本表单草稿
+    costForm: {
+      cost_key: '',
+      platform: 'pdd',
+      item_id: '',
+      sku_code: '',
+      label: '',
+      unit_cost: '',
+      shipping_cost: '',
+      platform_fee_rate: '',
+      return_shipping_cost: '',
+      return_loss_rate: '',
+      note: '',
+    },
+    costSaving: false,
+    ...overrides,
+  };
+}
+
+function fmtMoney(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '--';
+  const n = Number(v);
+  const sign = n < 0 ? '-' : '';
+  return `${sign}¥${Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function fmtPct(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '--';
+  return `${(Number(v) * 100).toFixed(1)}%`;
+}
+
+function fmtRoi(v) {
+  if (v === null || v === undefined || Number.isNaN(Number(v))) return '--';
+  return Number(v).toFixed(2);
+}
+
+function sortItems(items, sortBy) {
+  const list = [...(items || [])];
+  const val = (it) => {
+    const v = it?.[sortBy];
+    return v === null || v === undefined ? -1e12 : Number(v);
+  };
+  list.sort((a, b) => val(b) - val(a));
+  return list;
+}
+
+function kpiCard(title, value, sub, tone = '') {
+  return el(
+    'div',
+    { className: `profit-kpi-card${tone ? ` tone-${tone}` : ''}` },
+    el('div', { className: 'profit-kpi-title' }, title),
+    el('div', { className: 'profit-kpi-value' }, value),
+    sub ? el('div', { className: 'profit-kpi-sub' }, sub) : null,
+  );
+}
+
+function renderOverviewTab(ps, callbacks) {
+  const analysis = ps.analysis;
+  const s = analysis?.summary || null;
+
+  if (ps.loading && !analysis) {
+    return el('div', { className: 'dash-card profit-empty' }, '正在加载经营利润与退货数据…');
+  }
+  if (!ps.shopKey) {
+    return el(
+      'div',
+      { className: 'dash-card profit-empty' },
+      el('div', { className: 'profit-empty-title' }, '尚未选择或导入店铺订单数据'),
+      el(
+        'div',
+        { className: 'dash-muted' },
+        '请先切换到「导入订单 / 售后表」拖入拼多多或淘宝导出的订单表与售后表（.xlsx / .csv），即可与已采集的推广报表自动合并计算单品退货率与利润。',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'dash-btn dash-btn-primary',
+          onClick: () => callbacks.onTabChange('import'),
+        },
+        '去导入订单 / 售后表',
+      ),
+    );
+  }
+  if (!analysis || !s) {
+    return el('div', { className: 'dash-card profit-empty' }, ps.error || '暂无分析结果');
+  }
+
+  const profitTone = s.estimated_profit > 0 ? 'ok' : s.estimated_profit < 0 ? 'err' : '';
+  const returnTone = (s.post_ship_return_rate || 0) >= 0.15 ? 'warn' : '';
+  const items = sortItems(analysis.items, ps.sortBy);
+  const topReasons = analysis.top_refund_reasons || [];
+  const defaultMarginRate = Number(
+    s.default_gross_margin_rate ?? analysis.shop_defaults?.default_gross_margin_rate ?? 0.4,
+  );
+  const defaultMarginPctText = `${(defaultMarginRate * 100).toFixed(0)}%`;
+
+  const warnings = [];
+  if (s.unallocated_promo_cost > 0.01) {
+    warnings.push(
+      el(
+        'div',
+        { className: 'profit-banner info' },
+        `含 ${fmtMoney(s.unallocated_promo_cost)} 未拆分到单品的推广花费（如拼多多全店托管），已在「店铺估算净利」中整体扣除。`,
+      ),
+    );
+  }
+  if (!s.has_refund_table && s.total_orders > 0) {
+    warnings.push(
+      el(
+        'div',
+        { className: 'profit-banner info' },
+        '当前店铺尚未导入独立售后/退款表，退货数据暂按订单表内退款字段兜底；导入售后表后可更精准拆分发货前/后退货与原因。',
+      ),
+    );
+  }
+
+  const includePending = s.include_pending_refunds !== false;
+  const tableRows = items.map((it) => {
+    const pCls = it.estimated_profit > 0 ? 'is-pos' : it.estimated_profit < 0 ? 'is-neg' : '';
+    const rCls = (it.post_ship_return_rate || 0) >= 0.15 ? 'is-warn' : '';
+    const effGmv = it.effective_gmv ?? it.gross_gmv;
+    const effOrders = it.effective_orders ?? Math.max(0, (it.total_orders || 0) - (it.pre_ship_refund_orders || 0));
+    const postCompleted = it.post_ship_completed_orders ?? Math.max(0, (it.post_ship_return_orders || 0) - (it.post_ship_pending_orders || 0));
+    const postPending = it.post_ship_pending_orders ?? 0;
+    const postAmount = it.post_ship_return_amount ?? it.total_refund_amount ?? 0;
+    let returnBreakdown = '';
+    if (postPending > 0) {
+      returnBreakdown = includePending
+        ? `已退 ${postCompleted} + 在途 ${postPending}`
+        : `已退 ${postCompleted}（另在途 ${postPending}）`;
+    } else if ((it.post_ship_return_orders || 0) > 0) {
+      returnBreakdown = `已退 ${it.post_ship_return_orders} 单`;
+    }
+    return el(
+      'tr',
+      null,
+      el(
+        'td',
+        { className: 'profit-col-item' },
+        el('div', { className: 'profit-item-name', title: it.item_name }, it.item_name || it.item_id),
+        el(
+          'div',
+          { className: 'dash-muted dash-mono' },
+          `ID: ${it.item_id}`,
+          it.sku_codes?.length ? ` · 编码: ${it.sku_codes.slice(0, 2).join('/')}` : '',
+        ),
+      ),
+      el(
+        'td',
+        { className: 'num' },
+        el('div', null, fmtMoney(effGmv)),
+        el('div', { className: 'dash-muted' }, `${effOrders} 单 · 净 ${it.net_qty} 件`),
+        (it.pre_ship_refund_orders || 0) > 0
+          ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `已剔除秒退 ${it.pre_ship_refund_orders} 单`)
+          : null,
+      ),
+      el('td', { className: 'num' }, fmtMoney(it.net_sales)),
+      el(
+        'td',
+        { className: 'num' },
+        el('div', { className: `profit-rate ${rCls}` }, `退货 ${fmtPct(it.post_ship_return_rate)}`),
+        returnBreakdown ? el('div', { className: 'dash-muted' }, returnBreakdown) : null,
+        el('div', { className: 'dash-muted' }, `退 ${fmtMoney(postAmount)}`),
+      ),
+      el(
+        'td',
+        { className: 'num' },
+        el('div', null, fmtMoney(it.promo_cost)),
+        el('div', { className: 'dash-muted' }, `ROI ${fmtRoi(it.promo_roi)} · 费比 ${fmtPct(it.site_promo_ratio)}`),
+      ),
+      el(
+        'td',
+        { className: 'num' },
+        el('div', null, `货 ${fmtMoney(it.goods_cost)}`),
+        el('div', { className: 'dash-muted' }, `运 ${fmtMoney(it.shipping_cost + it.return_shipping_cost)} · 扣 ${fmtMoney(it.platform_fee)}`),
+        !it.cost_complete
+          ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `按${defaultMarginPctText}毛利估算`)
+          : null,
+      ),
+      el(
+        'td',
+        { className: 'num' },
+        el('div', { className: `profit-val ${pCls}` }, fmtMoney(it.estimated_profit)),
+        el(
+          'div',
+          { className: 'dash-muted' },
+          `净利率 ${fmtPct(it.profit_margin)}${it.breakeven_roi ? ` · 保本ROI ${fmtRoi(it.breakeven_roi)}` : ''}`,
+        ),
+      ),
+      el(
+        'td',
+        null,
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-sm',
+            onClick: () => callbacks.onQuickEditCost(it),
+          },
+          it.cost_complete ? '调成本' : '配成本',
+        ),
+      ),
+    );
+  });
+
+  const aiCard = el(
+    'div',
+    { className: 'dash-card profit-ai-summary-card' },
+    el(
+      'div',
+      { className: 'profit-card-head', style: { marginBottom: '0' } },
+      el(
+        'div',
+        null,
+        el('span', { className: 'profit-card-title' }, '🤖 AI 利润与退货率总结'),
+        ps.aiSummary?.engine
+          ? el(
+              'span',
+              { className: 'dash-muted', style: { marginLeft: '8px', fontSize: '12px' } },
+              ps.aiSummary.engine === 'dify'
+                ? '来源：Dify 经营分析'
+                : ps.aiSummary.engine === 'byok'
+                  ? '来源：内置 AI 兜底'
+                  : '数据缺口拦截',
+            )
+          : null,
+      ),
+      el(
+        'div',
+        { className: 'profit-form-row' },
+        callbacks.onGenerateAiSummary
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-primary dash-btn-sm',
+                disabled: Boolean(ps.aiSummaryLoading),
+                onClick: () => callbacks.onGenerateAiSummary(),
+              },
+              ps.aiSummaryLoading ? 'AI 总结中…' : ps.aiSummary ? '重新生成 AI 总结' : '生成本期 AI 总结',
+            )
+          : null,
+        callbacks.onAskAiDetail
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => callbacks.onAskAiDetail(),
+              },
+              '进入 AI 深度追问 →',
+            )
+          : null,
+      ),
+    ),
+    ps.aiSummaryError ? el('div', { className: 'profit-banner err' }, ps.aiSummaryError) : null,
+    ps.aiSummary
+      ? el(
+          'div',
+          { className: 'profit-section-stack' },
+          renderMarkdownBlocks(ps.aiSummary.answer_md || ''),
+          Array.isArray(ps.aiSummary.citations) && ps.aiSummary.citations.length > 0
+            ? el(
+                'div',
+                { className: 'dash-muted', style: { fontSize: '11.5px' } },
+                `已核验 ${ps.aiSummary.citations.length} 项指标（所有数字均由代码计算校验，非模型编造）。`,
+              )
+            : null,
+        )
+      : el(
+          'div',
+          { className: 'dash-muted', style: { fontSize: '12.5px' } },
+          '点击「生成本期 AI 总结」，直接按当前店铺与日期输出 3–5 条利润、发货前秒退率、发货后真实退货率及亏损单品核心结论（有缺口会在顶部标明）。',
+        ),
+  );
+
+  return el(
+    'div',
+    { className: 'profit-section-stack' },
+    ps.completeness
+      ? renderCompletenessBanner(ps.completeness, {
+          onFixGap: callbacks.onFixGap || ((g) => {
+            if (g.action_source_id === 'costs') callbacks.onTabChange('costs');
+            else callbacks.onTabChange('import');
+          }),
+          onApplyOverlapRange: callbacks.onApplyOverlapRange || null,
+        })
+      : null,
+    aiCard,
+    el(
+      'div',
+      { className: 'profit-kpi-grid' },
+      kpiCard(
+        '有效实付成交',
+        fmtMoney(s.effective_gmv ?? s.gross_gmv),
+        `已发 ${s.shipped_orders} 单 · 已剔除秒退 ${s.pre_ship_refund_orders || 0} 单`,
+      ),
+      kpiCard(
+        '全店净实收',
+        fmtMoney(s.net_sales),
+        `发货后退货 ${fmtMoney(s.post_ship_return_amount ?? s.total_refund_amount)}`,
+      ),
+      kpiCard(
+        includePending ? '发货后真实退货率（含在途）' : '发货后真实退货率（仅已完结）',
+        fmtPct(s.post_ship_return_rate),
+        (s.post_ship_pending_orders || 0) > 0
+          ? includePending
+            ? `共 ${s.post_ship_return_orders} 单（已退 ${s.post_ship_completed_orders ?? 0} + 在途 ${s.post_ship_pending_orders}）· ${fmtMoney(s.post_ship_return_amount)}`
+            : `已退 ${s.post_ship_completed_orders ?? s.post_ship_return_orders} 单（另在途 ${s.post_ship_pending_orders}）· ${fmtMoney(s.post_ship_return_amount)}`
+          : `${s.post_ship_return_orders} 单 · ${fmtMoney(s.post_ship_return_amount)}`,
+        returnTone,
+      ),
+      kpiCard(
+        '发货前秒退（已剔除）',
+        fmtPct(s.pre_ship_refund_rate),
+        `${s.pre_ship_refund_orders} 单 · 无运费货损，仅影响推广ROI`,
+      ),
+      kpiCard('推广花费 / 全站费比', `${fmtMoney(s.total_promo_cost)}`, `全站费比 ${fmtPct(s.site_promo_ratio)} · 单品 ${fmtMoney(s.item_promo_cost)}`),
+      kpiCard(
+        '店铺估算净利（方案C）',
+        fmtMoney(s.estimated_profit),
+        s.cost_mode === 'sku_actual'
+          ? `净利率 ${fmtPct(s.profit_margin)} · 采购 ${fmtMoney(s.goods_cost)}`
+          : `净利率 ${fmtPct(s.profit_margin)} · 按 ${defaultMarginPctText} 毛利估算`,
+        profitTone,
+      ),
+    ),
+    ...warnings,
+    topReasons.length
+      ? el(
+          'div',
+          { className: 'dash-card profit-reasons-card' },
+          el('span', { className: 'profit-reasons-label' }, '主要退货原因：'),
+          ...topReasons.map((r) => el('span', { className: 'profit-reason-chip' }, `${r.reason} (${r.count})`)),
+        )
+      : null,
+    el(
+      'div',
+      { className: 'dash-card' },
+      el(
+        'div',
+        { className: 'profit-card-head' },
+        el('span', { className: 'profit-card-title' }, `单品推广 × 退货 × 利润明细（共 ${items.length} 款）`),
+        el(
+          'div',
+          { className: 'profit-sort-row' },
+          el('span', { className: 'dash-muted' }, '排序：'),
+          ...[
+            ['gross_gmv', '按实付'],
+            ['estimated_profit', '按净利'],
+            ['post_ship_return_rate', '按退货率'],
+            ['promo_cost', '按推广费'],
+          ].map(([k, lbl]) =>
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `dash-btn dash-btn-sm ${ps.sortBy === k ? 'dash-btn-primary' : ''}`,
+                onClick: () => callbacks.onSortChange(k),
+              },
+              lbl,
+            ),
+          ),
+        ),
+      ),
+      items.length
+        ? el(
+            'div',
+            { className: 'profit-table-wrap' },
+            el(
+              'table',
+              { className: 'dash-table profit-table' },
+              el(
+                'thead',
+                null,
+                el(
+                  'tr',
+                  null,
+                  el('th', null, '商品 / 编码'),
+                  el('th', { className: 'num' }, '有效实付'),
+                  el('th', { className: 'num' }, '净实收'),
+                  el('th', { className: 'num' }, '真实退货率 / 退货额'),
+                  el('th', { className: 'num' }, '推广费 / 费比'),
+                  el('th', { className: 'num' }, '采购 / 运费 / 扣点'),
+                  el('th', { className: 'num' }, '估算净利 / 保本ROI'),
+                  el('th', null, '操作'),
+                ),
+              ),
+              el('tbody', null, ...tableRows),
+            ),
+          )
+        : el('div', { className: 'dash-muted profit-empty' }, '该日期区间内暂无订单或推广数据'),
+    ),
+  );
+}
+
+function renderImportTab(ps, callbacks) {
+  const shops = (ps.overview?.shops || []).filter((s) => s.platform === ps.importPlatform);
+  const imports = ps.overview?.imports || [];
+  const fileInput = el('input', {
+    type: 'file',
+    accept: '.xlsx,.csv',
+    style: { display: 'none' },
+    onChange: (e) => {
+      const f = e.target?.files?.[0];
+      if (f) callbacks.onPickFile(f);
+      if (e.target) e.target.value = '';
+    },
+  });
+
+  const pv = ps.importPreview;
+  const res = ps.importResult;
+
+  return el(
+    'div',
+    { className: 'profit-section-stack' },
+    el(
+      'div',
+      { className: 'dash-card profit-import-card' },
+      el('div', { className: 'profit-card-title' }, '导入官方订单表 / 售后退款表（.xlsx / .csv）'),
+      el(
+        'div',
+        { className: 'dash-muted' },
+        '拼多多：商家后台「订单列表」「售后列表」导出；淘宝：千牛「已卖出宝贝」「退款管理」导出。按订单号/售后单号自动去重，重复导入同一时间段不会翻倍。',
+      ),
+      el(
+        'div',
+        { className: 'profit-form-row' },
+        el(
+          'select',
+          {
+            className: 'dash-select',
+            'aria-label': '导入平台',
+            onChange: (e) => callbacks.onImportFieldChange({ importPlatform: e.target.value, importShopKey: '' }),
+          },
+          el('option', { value: 'pdd', selected: ps.importPlatform === 'pdd' }, '拼多多'),
+          el('option', { value: 'tb', selected: ps.importPlatform === 'tb' }, '淘宝/天猫'),
+        ),
+        el(
+          'select',
+          {
+            className: 'dash-select',
+            'aria-label': '归属店铺',
+            onChange: (e) => callbacks.onImportFieldChange({ importShopKey: e.target.value }),
+          },
+          el('option', { value: '', selected: !ps.importShopKey }, '新建或手填店铺名…'),
+          ...shops.map((s) =>
+            el('option', { value: s.shop_key, selected: ps.importShopKey === s.shop_key }, s.shop_name || s.shop_id || s.shop_key),
+          ),
+        ),
+        !ps.importShopKey
+          ? el('input', {
+              type: 'text',
+              className: 'dash-input',
+              placeholder: '输入店铺名（与推广采集店铺名保持一致）',
+              value: ps.importShopName || '',
+              onInput: (e) => callbacks.onImportFieldChange({ importShopName: e.target.value }),
+            })
+          : null,
+        el(
+          'select',
+          {
+            className: 'dash-select',
+            'aria-label': '报表类型',
+            onChange: (e) => callbacks.onImportFieldChange({ importKind: e.target.value }),
+          },
+          el('option', { value: '', selected: !ps.importKind }, '自动识别（订单 / 售后）'),
+          el('option', { value: 'orders', selected: ps.importKind === 'orders' }, '订单明细表'),
+          el('option', { value: 'refunds', selected: ps.importKind === 'refunds' }, '售后 / 退款表'),
+        ),
+      ),
+      el(
+        'div',
+        {
+          className: 'profit-dropzone',
+          onDragover: (e) => e.preventDefault?.(),
+          onDrop: (e) => {
+            e.preventDefault?.();
+            const f = e.dataTransfer?.files?.[0];
+            if (f) callbacks.onPickFile(f);
+          },
+        },
+        fileInput,
+        el('div', { className: 'profit-dropzone-text' }, '将导出的 .xlsx / .csv 拖入此处，或点击选择文件（先试算预览，确认后再入库）'),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-primary',
+            disabled: ps.importLoading,
+            onClick: () => fileInput.click?.(),
+          },
+          ps.importLoading ? '解析中…' : '选择文件',
+        ),
+      ),
+      ps.importError ? el('div', { className: 'profit-banner err' }, ps.importError) : null,
+      pv
+        ? el(
+            'div',
+            { className: 'profit-preview-box' },
+            el(
+              'div',
+              { className: 'profit-card-title' },
+              `试算结果 · ${pv.filename || ''}（${pv.shop?.shop_name || pv.shop?.shop_id || ''}）`,
+            ),
+            ...(pv.sheets || []).map((sh) =>
+              el(
+                'div',
+                { className: 'dash-muted' },
+                `• ${sh.kind_label}（${sh.sheet_name}）：${sh.row_count} 行（将新增 ${sh.would_insert} · 更新 ${sh.would_update}）${sh.date_start ? ` · 日期 ${sh.date_start} ~ ${sh.date_end}` : ''}`,
+              ),
+            ),
+            el(
+              'div',
+              { className: 'profit-form-row', style: { marginTop: '4px' } },
+              el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '本文件覆盖日期（用于记录 0 单日）：'),
+              el('input', {
+                type: 'date',
+                className: 'dash-input profit-date-input',
+                'aria-label': '覆盖开始日期',
+                value: ps.importCoverageStart || '',
+                onChange: (e) => callbacks.onImportFieldChange({ importCoverageStart: e.target.value, keepPreview: true }),
+              }),
+              el('span', { className: 'dash-muted' }, '至'),
+              el('input', {
+                type: 'date',
+                className: 'dash-input profit-date-input',
+                'aria-label': '覆盖结束日期',
+                value: ps.importCoverageEnd || '',
+                onChange: (e) => callbacks.onImportFieldChange({ importCoverageEnd: e.target.value, keepPreview: true }),
+              }),
+            ),
+            el(
+              'div',
+              { className: 'profit-form-row' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-primary',
+                  disabled:
+                    ps.importLoading ||
+                    !((pv.totals?.received ?? 0) > 0 || Boolean(ps.importCoverageStart && ps.importCoverageEnd)),
+                  onClick: () => callbacks.onConfirmImport(),
+                },
+                ps.importLoading
+                  ? '入库中…'
+                  : (pv.totals?.received ?? 0) > 0
+                    ? `确认入库 ${pv.totals?.received ?? 0} 行`
+                    : '确认记录覆盖',
+              ),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn',
+                  disabled: ps.importLoading,
+                  onClick: () => callbacks.onClearImport(),
+                },
+                '取消',
+              ),
+            ),
+          )
+        : null,
+      res
+        ? el(
+            'div',
+            { className: 'profit-banner ok' },
+            `✓ 入库完成（${res.shop?.shop_name || ''}）：新增 ${res.totals?.inserted ?? 0} 行 · 更新 ${res.totals?.updated ?? 0} 行`,
+          )
+        : null,
+    ),
+    el(
+      'div',
+      { className: 'dash-card' },
+      el('div', { className: 'profit-card-title' }, '最近导入记录'),
+      imports.length
+        ? el(
+            'table',
+            { className: 'dash-table profit-table' },
+            el(
+              'thead',
+              null,
+              el(
+                'tr',
+                null,
+                el('th', null, '时间'),
+                el('th', null, '类型'),
+                el('th', null, '文件名'),
+                el('th', null, '日期区间'),
+                el('th', { className: 'num' }, '新增 / 更新'),
+              ),
+            ),
+            el(
+              'tbody',
+              null,
+              ...imports.map((imp) =>
+                el(
+                  'tr',
+                  null,
+                  el('td', { className: 'dash-mono' }, String(imp.imported_at || '').slice(0, 16).replace('T', ' ')),
+                  el('td', null, imp.kind === 'orders' ? '订单明细' : '售后退款'),
+                  el('td', null, imp.filename || '-'),
+                  el('td', { className: 'dash-mono' }, imp.date_start ? `${imp.date_start} ~ ${imp.date_end}` : '-'),
+                  el('td', { className: 'num' }, `+${imp.inserted} / 更新 ${imp.updated}`),
+                ),
+              ),
+            ),
+          )
+        : el('div', { className: 'dash-muted' }, '暂无导入记录'),
+    ),
+  );
+}
+
+function renderCostsTab(ps, callbacks) {
+  const defs = ps.defaultsDraft || ps.analysis?.shop_defaults || {
+    shipping_cost: 0,
+    platform_fee_rate: 0,
+    return_shipping_cost: 0,
+    return_loss_rate: 0,
+    default_gross_margin_rate: 0.4,
+  };
+  const marginPctVal = Math.round(Number(defs.default_gross_margin_rate ?? 0.4) * 1000) / 10;
+  const f = ps.costForm || {};
+  const missing = ps.analysis?.missing_costs || [];
+  const costs = ps.costs || [];
+
+  return el(
+    'div',
+    { className: 'profit-section-stack' },
+    ps.shopKey
+      ? el(
+          'div',
+          { className: 'dash-card' },
+          el('div', { className: 'profit-card-title' }, '当前店铺默认毛利率、费率与运费兜底（未单配的商品自动继承）'),
+          el(
+            'div',
+            { className: 'profit-cost-grid' },
+            el(
+              'label',
+              { className: 'profit-field' },
+              el('span', null, '默认估算毛利率（%，默认 40%，未填 SKU 成本时自动按此估算）'),
+              el('input', {
+                type: 'number',
+                step: '1',
+                min: '0',
+                max: '100',
+                className: 'dash-input',
+                value: String(marginPctVal),
+                onInput: (e) => {
+                  const raw = String(e.target?.value ?? '').trim();
+                  if (!raw) return;
+                  const v = Number(raw);
+                  if (Number.isFinite(v) && v >= 0 && v <= 100) {
+                    callbacks.onDefaultsChange({ default_gross_margin_rate: Math.round(v * 100) / 10000 });
+                  }
+                },
+              }),
+            ),
+            el(
+              'label',
+              { className: 'profit-field' },
+              el('span', null, '单均发货快递+包材（元）'),
+              el('input', {
+                type: 'number',
+                step: '0.1',
+                min: '0',
+                className: 'dash-input',
+                value: String(defs.shipping_cost ?? ''),
+                onInput: (e) => callbacks.onDefaultsChange({ shipping_cost: e.target.value }),
+              }),
+            ),
+            el(
+              'label',
+              { className: 'profit-field' },
+              el('span', null, '默认平台扣点率（小数，如 0.006 = 0.6%）'),
+              el('input', {
+                type: 'number',
+                step: '0.001',
+                min: '0',
+                max: '1',
+                className: 'dash-input',
+                value: String(defs.platform_fee_rate ?? ''),
+                onInput: (e) => callbacks.onDefaultsChange({ platform_fee_rate: e.target.value }),
+              }),
+            ),
+            el(
+              'label',
+              { className: 'profit-field' },
+              el('span', null, '退货单均运费险/退回成本（元）'),
+              el('input', {
+                type: 'number',
+                step: '0.1',
+                min: '0',
+                className: 'dash-input',
+                value: String(defs.return_shipping_cost ?? ''),
+                onInput: (e) => callbacks.onDefaultsChange({ return_shipping_cost: e.target.value }),
+              }),
+            ),
+            el(
+              'label',
+              { className: 'profit-field' },
+              el('span', null, '退货货损率（0=可二次销售，0.1=按10%成本计损）'),
+              el('input', {
+                type: 'number',
+                step: '0.01',
+                min: '0',
+                max: '1',
+                className: 'dash-input',
+                value: String(defs.return_loss_rate ?? ''),
+                onInput: (e) => callbacks.onDefaultsChange({ return_loss_rate: e.target.value }),
+              }),
+            ),
+          ),
+          el(
+            'div',
+            { className: 'profit-form-row' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-primary',
+                disabled: ps.defaultsSaving,
+                onClick: () => callbacks.onSaveDefaults(),
+              },
+              ps.defaultsSaving ? '保存中…' : '保存店铺默认参数',
+            ),
+          ),
+        )
+      : null,
+    missing.length
+      ? el(
+          'div',
+          { className: 'dash-card' },
+          el('div', { className: 'profit-card-title' }, `待补录采购成本的商品 / SKU（${missing.length} 项）`),
+          el(
+            'div',
+            { className: 'profit-missing-list' },
+            ...missing.map((m) =>
+              el(
+                'div',
+                { className: 'profit-missing-row' },
+                el(
+                  'div',
+                  null,
+                  el('b', null, m.label),
+                  el('span', { className: 'dash-muted dash-mono' }, ` · ${m.cost_key} · ${m.orders} 单 / ${fmtMoney(m.gross_gmv)}`),
+                ),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dash-btn dash-btn-sm dash-btn-primary',
+                    onClick: () => callbacks.onPickMissingCost(m),
+                  },
+                  '填入下方配置',
+                ),
+              ),
+            ),
+          ),
+        )
+      : null,
+    el(
+      'div',
+      { className: 'dash-card' },
+      el('div', { className: 'profit-card-title' }, '新增 / 编辑商品或 SKU 成本（商家编码优先，支持跨平台复用）'),
+      el(
+        'div',
+        { className: 'profit-cost-grid' },
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '商家编码（推荐，可跨拼多多/淘宝共用）'),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: '如 BCT0212-BK',
+            value: f.sku_code || '',
+            onInput: (e) => callbacks.onCostFormChange({ sku_code: e.target.value, cost_key: '' }),
+          }),
+        ),
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '或 平台 + 商品 ID（无商家编码时）'),
+          el(
+            'div',
+            { className: 'profit-form-row' },
+            el(
+              'select',
+              {
+                className: 'dash-select',
+                onChange: (e) => callbacks.onCostFormChange({ platform: e.target.value, cost_key: '' }),
+              },
+              el('option', { value: 'pdd', selected: f.platform === 'pdd' }, '拼多多'),
+              el('option', { value: 'tb', selected: f.platform === 'tb' }, '淘宝'),
+            ),
+            el('input', {
+              type: 'text',
+              className: 'dash-input',
+              placeholder: '商品 ID',
+              value: f.item_id || '',
+              onInput: (e) => callbacks.onCostFormChange({ item_id: e.target.value, cost_key: '' }),
+            }),
+          ),
+        ),
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '商品名称 / 备注名'),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: '便于辨认的名称',
+            value: f.label || '',
+            onInput: (e) => callbacks.onCostFormChange({ label: e.target.value }),
+          }),
+        ),
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '单件采购成本（元，必填）'),
+          el('input', {
+            type: 'number',
+            step: '0.01',
+            min: '0',
+            className: 'dash-input',
+            placeholder: '如 48.5',
+            value: String(f.unit_cost ?? ''),
+            onInput: (e) => callbacks.onCostFormChange({ unit_cost: e.target.value }),
+          }),
+        ),
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '覆盖快递包材（元，留空继承店铺默认）'),
+          el('input', {
+            type: 'number',
+            step: '0.1',
+            min: '0',
+            className: 'dash-input',
+            value: String(f.shipping_cost ?? ''),
+            onInput: (e) => callbacks.onCostFormChange({ shipping_cost: e.target.value }),
+          }),
+        ),
+        el(
+          'label',
+          { className: 'profit-field' },
+          el('span', null, '覆盖平台扣点率（留空继承店铺默认）'),
+          el('input', {
+            type: 'number',
+            step: '0.001',
+            min: '0',
+            max: '1',
+            className: 'dash-input',
+            value: String(f.platform_fee_rate ?? ''),
+            onInput: (e) => callbacks.onCostFormChange({ platform_fee_rate: e.target.value }),
+          }),
+        ),
+      ),
+      el(
+        'div',
+        { className: 'profit-form-row' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-primary',
+            disabled: ps.costSaving,
+            onClick: () => callbacks.onSaveCost(),
+          },
+          ps.costSaving ? '保存中…' : '保存成本配置',
+        ),
+      ),
+    ),
+    el(
+      'div',
+      { className: 'dash-card' },
+      el('div', { className: 'profit-card-title' }, `已配置的商品 / SKU 成本（${costs.length} 项）`),
+      costs.length
+        ? el(
+            'table',
+            { className: 'dash-table profit-table' },
+            el(
+              'thead',
+              null,
+              el(
+                'tr',
+                null,
+                el('th', null, '成本键'),
+                el('th', null, '名称'),
+                el('th', { className: 'num' }, '采购成本'),
+                el('th', { className: 'num' }, '快递覆写'),
+                el('th', { className: 'num' }, '扣点覆写'),
+                el('th', null, '操作'),
+              ),
+            ),
+            el(
+              'tbody',
+              null,
+              ...costs.map((c) =>
+                el(
+                  'tr',
+                  null,
+                  el('td', { className: 'dash-mono' }, c.cost_key),
+                  el('td', null, c.label || '-'),
+                  el('td', { className: 'num' }, fmtMoney(c.unit_cost)),
+                  el('td', { className: 'num' }, c.shipping_cost !== null && c.shipping_cost !== undefined ? fmtMoney(c.shipping_cost) : '继承默认'),
+                  el('td', { className: 'num' }, c.platform_fee_rate !== null && c.platform_fee_rate !== undefined ? fmtPct(c.platform_fee_rate) : '继承默认'),
+                  el(
+                    'td',
+                    null,
+                    el(
+                      'div',
+                      { className: 'profit-form-row' },
+                      el(
+                        'button',
+                        { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onEditExistingCost(c) },
+                        '编辑',
+                      ),
+                      el(
+                        'button',
+                        { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onDeleteCost(c.cost_key) },
+                        '删除',
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : el('div', { className: 'dash-muted' }, '暂无成本配置'),
+    ),
+  );
+}
+
+export function renderProfitAnalyticsView({ state: ps, callbacks }) {
+  const allShops = ps.overview?.shops || [];
+  const filteredShops =
+    ps.platformFilter === 'all' ? allShops : allShops.filter((s) => s.platform === ps.platformFilter);
+
+  return el(
+    'main',
+    { className: 'dash-main profit-main' },
+    el(
+      'header',
+      { className: 'dash-header' },
+      el(
+        'div',
+        null,
+        el('h1', { className: 'dash-title' }, '📊 经营利润与退货分析（方案 C）'),
+        el('div', { className: 'dash-muted' }, '融合拼多多 / 淘宝官方订单表 + 售后退款表 + 推广报表 + SKU 采购与费率，分析真实退货率、全站费比与单品估算净利'),
+      ),
+      el(
+        'div',
+        { className: 'profit-tabs' },
+        ...[
+          ['overview', '单品利润与退货'],
+          ['import', '导入订单 / 售后表'],
+          ['costs', '成本与费率配置'],
+        ].map(([k, label]) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `dash-btn ${ps.tab === k ? 'dash-btn-primary' : ''}`,
+              onClick: () => callbacks.onTabChange(k),
+            },
+            label,
+          ),
+        ),
+      ),
+    ),
+    ps.notice
+      ? el('div', { className: `profit-banner ${ps.notice.tone === 'err' ? 'err' : 'ok'}` }, ps.notice.text)
+      : null,
+    ps.error ? el('div', { className: 'profit-banner err' }, ps.error) : null,
+    el(
+      'div',
+      { className: 'dash-card profit-toolbar' },
+      el(
+        'div',
+        { className: 'profit-toolbar-group' },
+        el(
+          'select',
+          {
+            className: 'dash-select profit-platform-select',
+            'aria-label': '筛选平台',
+            onChange: (e) => callbacks.onFilterChange({ platformFilter: e.target.value }),
+          },
+          el('option', { value: 'all', selected: ps.platformFilter === 'all' }, '全部平台'),
+          el('option', { value: 'pdd', selected: ps.platformFilter === 'pdd' }, '拼多多'),
+          el('option', { value: 'tb', selected: ps.platformFilter === 'tb' }, '淘宝/天猫'),
+        ),
+        el(
+          'select',
+          {
+            className: 'dash-select profit-shop-select',
+            'aria-label': '选择店铺',
+            onChange: (e) => callbacks.onFilterChange({ shopKey: e.target.value }),
+          },
+          !filteredShops.length ? el('option', { value: '' }, '暂无店铺（请先导入订单或推广报表）') : null,
+          ...filteredShops.map((s) =>
+            el(
+              'option',
+              { value: s.shop_key, selected: s.shop_key === ps.shopKey },
+              `[${s.platform === 'pdd' ? '拼多多' : '淘宝'}] ${s.shop_name || s.shop_id || s.shop_key}`,
+            ),
+          ),
+        ),
+      ),
+      el('span', { className: 'profit-toolbar-sep', 'aria-hidden': 'true' }),
+      el(
+        'div',
+        { className: 'profit-toolbar-group' },
+        el('input', {
+          type: 'date',
+          className: 'dash-input profit-date-input',
+          'aria-label': '开始日期',
+          value: ps.startDate || ps.analysis?.range?.start || '',
+          onChange: (e) => callbacks.onFilterChange({ startDate: e.target.value }),
+        }),
+        el('span', { className: 'dash-muted' }, '至'),
+        el('input', {
+          type: 'date',
+          className: 'dash-input profit-date-input',
+          'aria-label': '结束日期',
+          value: ps.endDate || ps.analysis?.range?.end || '',
+          onChange: (e) => callbacks.onFilterChange({ endDate: e.target.value }),
+        }),
+        callbacks.onQuickDatePreset
+          ? el(
+              'div',
+              { className: 'ana-preset-group' },
+              ...[7, 14, 30].map((d) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'ana-preset-btn',
+                    disabled: !ps.shopKey || ps.loading,
+                    onClick: () => callbacks.onQuickDatePreset(d),
+                  },
+                  `近${d}天`,
+                ),
+              ),
+            )
+          : null,
+      ),
+      el('span', { className: 'profit-toolbar-sep', 'aria-hidden': 'true' }),
+      el(
+        'div',
+        { className: 'profit-toolbar-group' },
+        callbacks.onMarginRateChange
+          ? el(
+              'label',
+              { className: 'ana-margin-control', title: '未单独配置 SKU 成本时，按此默认毛利率动态估算利润' },
+              el('span', { className: 'ana-control-label' }, '默认毛利'),
+              el('input', {
+                type: 'number',
+                min: '0',
+                max: '100',
+                step: '1',
+                className: 'dash-input ana-margin-input',
+                'aria-label': '默认毛利率百分比',
+                disabled: !ps.shopKey || ps.defaultsSaving,
+                value: String(
+                  Math.round(
+                    Number(
+                      ps.defaultsDraft?.default_gross_margin_rate ??
+                        ps.analysis?.shop_defaults?.default_gross_margin_rate ??
+                        0.4,
+                    ) * 1000,
+                  ) / 10,
+                ),
+                onChange: (e) => {
+                  const raw = String(e.target?.value ?? '').trim();
+                  if (!raw) return;
+                  const v = Number(raw);
+                  if (Number.isFinite(v) && v >= 0 && v <= 100) {
+                    callbacks.onMarginRateChange(v);
+                  }
+                },
+              }),
+              el('span', { className: 'ana-control-label' }, ps.defaultsSaving ? '保存中…' : '%'),
+            )
+          : null,
+        el(
+          'label',
+          { className: 'ana-margin-control ana-toggle-control', title: '方案A：开启后把在途/处理中退货纳入真实退货率与保守净利；取消勾选可切回仅已完结退款' },
+          el('input', {
+            type: 'checkbox',
+            'aria-label': '含在途退货',
+            checked: ps.includePendingRefunds !== false,
+            disabled: !ps.shopKey || ps.loading,
+            onChange: (e) => callbacks.onFilterChange({ includePendingRefunds: Boolean(e.target?.checked) }),
+          }),
+          el('span', { className: 'ana-control-label' }, '含在途退货'),
+        ),
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'dash-btn dash-btn-primary profit-toolbar-refresh',
+          disabled: ps.loading,
+          onClick: () => callbacks.onRefresh(),
+        },
+        ps.loading ? '计算中…' : '刷新分析',
+      ),
+    ),
+    ps.tab === 'overview'
+      ? renderOverviewTab(ps, callbacks)
+      : ps.tab === 'import'
+        ? renderImportTab(ps, callbacks)
+        : renderCostsTab(ps, callbacks),
+  );
+}

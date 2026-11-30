@@ -1,0 +1,236 @@
+/**
+ * 经营利润与退货分析（方案 C）扩展端单测：SW 权限隔离 + Dashboard 视图渲染 + 零 innerHTML 安全审计。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+class FakeNode {}
+class FakeText extends FakeNode {
+  constructor(text) {
+    super();
+    this.nodeType = 3;
+    this.data = String(text);
+  }
+  get textContent() {
+    return this.data;
+  }
+}
+class FakeElement extends FakeNode {
+  constructor(tag) {
+    super();
+    this.nodeType = 1;
+    this.tagName = String(tag).toUpperCase();
+    this.attrs = new Map();
+    this.childNodes = [];
+    this.className = '';
+    this.style = {};
+    this.dataset = {};
+    this.listeners = {};
+  }
+  get children() {
+    return this.childNodes.filter((n) => n.nodeType === 1);
+  }
+  get textContent() {
+    return this.childNodes.map((n) => n.textContent).join('');
+  }
+  setAttribute(k, v) {
+    if (k === 'class') this.className = String(v);
+    else this.attrs.set(k, String(v));
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, ev = {}) {
+    for (const fn of this.listeners[type] || []) fn({ target: this, ...ev });
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      this.childNodes.push(n instanceof FakeNode ? n : new FakeText(n));
+    }
+  }
+}
+globalThis.Node = FakeNode;
+globalThis.document = {
+  createElement: (t) => new FakeElement(t),
+  createTextNode: (t) => new FakeText(t),
+};
+
+function findAll(root, pred, out = []) {
+  for (const c of root.children || []) {
+    if (pred(c)) out.push(c);
+    findAll(c, pred, out);
+  }
+  return out;
+}
+
+const { MSG, API_ENDPOINTS } = await import('../shared/protocol.js');
+const { createFinanceMessageHandlers } = await import('../background/finance_handlers.js');
+const { createProfitAnalyticsState, renderProfitAnalyticsView } = await import('../dashboard/components/profit_analytics.js');
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXT_ROOT = path.resolve(__dirname, '..');
+
+test('SW 经营利润处理器：严禁第三方网页调用，正确转发查询、保存成本与文件导入', async () => {
+  const calls = [];
+  const uploads = [];
+  const handlers = createFinanceMessageHandlers({
+    bridge: {
+      requestJson: async (p, o) => (calls.push([p, o]), { ok: true }),
+      uploadMultipart: async (p, o) => (uploads.push([p, o]), { ok: true }),
+    },
+    getExtensionPrefix: () => 'chrome-extension://ext123/',
+  });
+
+  await assert.rejects(
+    handlers[MSG.FINANCE_OVERVIEW]({}, { url: 'https://evil.example/', tab: { url: 'https://evil.example/' } }),
+    /仅允许扩展工作台/,
+  );
+
+  const extSender = { url: 'chrome-extension://ext123/dashboard/dashboard.html' };
+  await handlers[MSG.FINANCE_ANALYSIS]({ shop_key: 'pdd:1', start: '2026-11-21', end: '2026-11-27', evil: 'x' }, extSender);
+  assert.equal(calls[0][0], API_ENDPOINTS.financeAnalysis);
+  assert.deepEqual(calls[0][1].query, { shop_key: 'pdd:1', start: '2026-11-21', end: '2026-11-27' });
+
+  await handlers[MSG.FINANCE_COST_DELETE]({ cost_key: 'sku:BCT0212/M' }, extSender);
+  assert.equal(calls[1][0], API_ENDPOINTS.financeCosts);
+  assert.equal(calls[1][1].method, 'DELETE');
+  assert.deepEqual(calls[1][1].query, { cost_key: 'sku:BCT0212/M' });
+
+  await handlers[MSG.FINANCE_IMPORT_FILE](
+    { platform: 'pdd', shop_key: 'pdd:1', filename: 'orders.xlsx', fileBase64: 'UEsDBAo=', dry_run: true },
+    extSender,
+  );
+  assert.equal(uploads[0][0], API_ENDPOINTS.financeImportFile);
+  assert.equal(uploads[0][1].fields.dry_run, 'true');
+});
+
+test('经营利润工作台视图：渲染 KPI、单品退货率与利润、缺成本提醒与快捷配成本回调', () => {
+  let quickEdited = null;
+  const ps = createProfitAnalyticsState({
+    shopKey: 'pdd:n_abc',
+    overview: {
+      shops: [{ shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' }],
+      imports: [],
+    },
+    analysis: {
+      platform: 'pdd',
+      range: { start: '2026-11-21', end: '2026-11-27' },
+      summary: {
+        total_orders: 10,
+        shipped_orders: 8,
+        gross_gmv: 1000,
+        effective_gmv: 900,
+        net_sales: 800,
+        total_refund_amount: 200,
+        total_refund_rate: 0.2,
+        pre_ship_refund_orders: 1,
+        pre_ship_refund_amount: 100,
+        pre_ship_refund_rate: 0.1,
+        post_ship_return_orders: 2,
+        post_ship_completed_orders: 1,
+        post_ship_pending_orders: 1,
+        post_ship_pending_amount: 50,
+        post_ship_return_amount: 100,
+        post_ship_return_rate: 0.2222,
+        include_pending_refunds: true,
+        total_promo_cost: 160,
+        item_promo_cost: 120,
+        unallocated_promo_cost: 40,
+        site_promo_ratio: 0.2,
+        goods_cost: 300,
+        estimated_profit: 290,
+        profit_margin: 0.3625,
+        missing_cost_count: 1,
+        has_refund_table: true,
+      },
+      items: [
+        {
+          item_id: '1031577400251',
+          item_name: '车前包',
+          sku_codes: ['BCT0212-BK'],
+          primary_cost_key: 'sku:BCT0212-BK',
+          total_orders: 10,
+          effective_orders: 9,
+          net_qty: 7,
+          gross_gmv: 1000,
+          effective_gmv: 900,
+          net_sales: 800,
+          total_refund_amount: 200,
+          pre_ship_refund_orders: 1,
+          pre_ship_refund_rate: 0.1,
+          post_ship_return_orders: 2,
+          post_ship_completed_orders: 1,
+          post_ship_pending_orders: 1,
+          post_ship_return_amount: 100,
+          post_ship_return_rate: 0.2222,
+          promo_cost: 120,
+          promo_roi: 5.0,
+          site_promo_ratio: 0.15,
+          goods_cost: 300,
+          shipping_cost: 40,
+          return_shipping_cost: 3,
+          platform_fee: 8,
+          estimated_profit: 329,
+          profit_margin: 0.4112,
+          breakeven_roi: 1.78,
+          cost_complete: false,
+        },
+      ],
+      missing_costs: [{ cost_key: 'sku:BCT0212-BK', label: '车前包', orders: 10, gross_gmv: 1000 }],
+      top_refund_reasons: [{ reason: '尺寸不合适', count: 1 }],
+    },
+  });
+
+  let marginSaved = null;
+  let filterPatched = null;
+  const view = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onSortChange: () => {},
+      onFilterChange: (patch) => (filterPatched = patch),
+      onRefresh: () => {},
+      onMarginRateChange: (pct) => (marginSaved = pct),
+      onQuickEditCost: (it) => (quickEdited = it),
+    },
+  });
+  const text = view.textContent;
+  assert.match(text, /经营利润与退货分析/);
+  assert.match(text, /千万里户外运动/);
+  assert.match(text, /22\.2%/);
+  assert.match(text, /已退 1 \+ 在途 1/);
+  assert.match(text, /已剔除秒退 1 单/);
+  assert.match(text, /全站费比 20\.0%/);
+  assert.match(text, /未拆分到单品的推广花费/);
+  assert.match(text, /尺寸不合适/);
+  assert.match(text, /按40%毛利估算/);
+  const pendingCb = findAll(view, (n) => n.tagName === 'INPUT' && n.attrs.get('aria-label') === '含在途退货')[0];
+  assert.ok(pendingCb, '应渲染含在途退货开关');
+  pendingCb.checked = false;
+  pendingCb.dispatch('change');
+  assert.deepEqual(filterPatched, { includePendingRefunds: false });
+  const marginInput = findAll(view, (n) => n.tagName === 'INPUT' && n.attrs.get('aria-label') === '默认毛利率百分比')[0];
+  assert.equal(marginInput.attrs.get('value'), '40');
+  // 清空输入框不应误保存为 0% 毛利
+  marginInput.value = '';
+  marginInput.dispatch('change');
+  assert.equal(marginSaved, null);
+  marginInput.value = '35';
+  marginInput.dispatch('change');
+  assert.equal(marginSaved, 35);
+  const btn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent === '配成本')[0];
+  btn.dispatch('click');
+  assert.equal(quickEdited?.item_id, '1031577400251');
+});
+
+test('经营利润模块静态安全检查：禁止 innerHTML 与 Token 泄露', () => {
+  for (const rel of ['background/finance_handlers.js', 'dashboard/components/profit_analytics.js']) {
+    const src = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');
+    assert.ok(!/\.innerHTML\s*=/.test(src), `${rel} 不得使用 innerHTML`);
+    assert.ok(!/X-Ext-Token|bridgeToken/.test(src), `${rel} 不得接触配对 Token`);
+  }
+});

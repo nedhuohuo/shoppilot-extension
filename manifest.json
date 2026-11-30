@@ -1,0 +1,155 @@
+{
+  "manifest_version": 3,
+  "name": "ShopPilot 商翼工作台",
+  "version": "1.0.0",
+  "description": "多平台电商运营工作台：数据抓取、拼多多/淘宝千牛/京东三平台安全半自动发布、AI 聊天整理与经营利润分析。",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "cookies",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://detail.tmall.com/*",
+    "https://item.taobao.com/*",
+    "https://*.taobao.com/*",
+    "https://*.tmall.com/*",
+    "https://mms.pinduoduo.com/*",
+    "https://item.upload.taobao.com/*",
+    "https://sucai.wangpu.taobao.com/*",
+    "https://qn.taobao.com/*",
+    "https://wares-jdm.jd.com/*",
+    "https://*.xiaohongshu.com/*",
+    "https://*.rednote.com/*",
+    "https://*.douyin.com/*",
+    "https://*.iesdouyin.com/*",
+    "https://one.alimama.com/*",
+    "https://yingxiao.pinduoduo.com/*"
+  ],
+  "background": {
+    "service_worker": "background/service_worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "打开 ShopPilot 商翼工作台侧边栏"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "options_page": "dashboard/index.html",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://detail.tmall.com/item.htm*",
+        "https://item.taobao.com/item.htm*"
+      ],
+      "js": [
+        "content/collect/collector_bar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://detail.tmall.com/item.htm*",
+        "https://item.taobao.com/item.htm*",
+        "https://market.m.taobao.com/app/detail-project/desc/*"
+      ],
+      "js": [
+        "content/collect/desc_capture_main.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://mms.pinduoduo.com/material/*",
+        "https://sucai.wangpu.taobao.com/*",
+        "https://qn.taobao.com/home.htm/material*",
+        "https://wares-jdm.jd.com/material*"
+      ],
+      "js": [
+        "content/publish/material_bar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://mms.pinduoduo.com/goods/goods_add/*",
+        "https://mms.pinduoduo.com/goods/category*",
+        "https://item.upload.taobao.com/sell/v2/publish.htm*",
+        "https://wares-jdm.jd.com/popPublish*"
+      ],
+      "js": [
+        "content/publish/publish_bar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://market.m.taobao.com/app/crs-qn/sucai-selector-ng/*",
+        "https://sucai.wangpu.taobao.com/videoSelector.htm*"
+      ],
+      "js": [
+        "content/publish/tb_sucai_picker_frame.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://one.alimama.com/*",
+        "https://yingxiao.pinduoduo.com/*"
+      ],
+      "js": [
+        "content/promo/promo_bar.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://mms.pinduoduo.com/orders/list*",
+        "https://mms.pinduoduo.com/orders/exportExcel*",
+        "https://mms.pinduoduo.com/aftersales/aftersale_list*",
+        "https://trade.taobao.com/trade/itemlist/list_sold_items.htm*",
+        "https://refund2.taobao.com/*"
+      ],
+      "js": [
+        "content/datasource/source_bar.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "shared/*.js",
+        "shared/*.css",
+        "content/*.js",
+        "content/collect/*.js",
+        "content/publish/*.js",
+        "content/publish/adapters/*.js",
+        "content/promo/*.js",
+        "shared/promo/*.js",
+        "shared/promo/specs/*.js",
+        "shared/datasources/*.js",
+        "content/datasource/*.js"
+      ],
+      "matches": [
+        "https://detail.tmall.com/*",
+        "https://item.taobao.com/*",
+        "https://mms.pinduoduo.com/*",
+        "https://item.upload.taobao.com/*",
+        "https://sucai.wangpu.taobao.com/*",
+        "https://qn.taobao.com/*",
+        "https://wares-jdm.jd.com/*",
+        "https://one.alimama.com/*",
+        "https://yingxiao.pinduoduo.com/*",
+        "https://trade.taobao.com/*",
+        "https://refund2.taobao.com/*"
+      ]
+    }
+  ]
+}

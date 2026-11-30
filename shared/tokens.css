@@ -1,0 +1,43 @@
+/* 共享设计系统 Tokens（继承原工作台极简清爽美学，适配 Shadow DOM 顶部条、侧边栏与全屏资料库） */
+:root,
+:host {
+  --sp-bg: #ffffff;
+  --sp-surface: #f5f5f7;
+  --sp-surface-warm: #fbfbfd;
+  --sp-fg: #1d1d1f;
+  --sp-fg-secondary: #424245;
+  --sp-muted: #6e6e73;
+  --sp-border: #d2d2d7;
+  --sp-border-soft: #e8e8ed;
+
+  --sp-primary: #0071e3;
+  --sp-primary-hover: #0077ed;
+  --sp-primary-fg: #ffffff;
+
+  --sp-success: #16a34a;
+  --sp-success-bg: #ecfdf3;
+  --sp-success-border: #bbf7d0;
+
+  --sp-warn: #d97706;
+  --sp-warn-bg: #fffbeb;
+  --sp-warn-border: #fde68a;
+
+  --sp-danger: #dc2626;
+  --sp-danger-bg: #fef2f2;
+  --sp-danger-border: #fecaca;
+
+  --sp-replace: #2563eb;
+  --sp-replace-bg: #eff6ff;
+  --sp-replace-border: #bfdbfe;
+
+  --sp-radius-sm: 8px;
+  --sp-radius-md: 12px;
+  --sp-radius-lg: 16px;
+  --sp-radius-pill: 999px;
+
+  --sp-shadow-bar: 0 10px 30px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --sp-shadow-card: 0 2px 10px rgba(0, 0, 0, 0.04);
+
+  --sp-font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  --sp-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+}

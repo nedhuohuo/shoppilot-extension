@@ -1,0 +1,2565 @@
+/**
+ * 三平台资料包整理工作区（PDD → 淘宝/千牛 → 京东/京麦）
+ *
+ * 布局严格按上架操作流自上而下排列：
+ * 1. 商品资料（必填资料 / 选填资料 分组）
+ * 2. 主图、SKU 图与 SKU 资料（1:1 & 3:4 主图按原序预览 + SKU 图文与价格/库存/商家编码核对表）
+ * 3. 详情图（按原序预览，严格与 SKU 图隔离）
+ *
+ * 原则：
+ * - 显式手动触发「✨ AI 按规范预整理」与「手动整理并生成 [PDD/淘宝/京东] 资料包」，绝不自动生成；
+ * - AI 提案按平台独立隔离，弹出 ai_diff_cards.js 显著对比卡片，仅在人工勾选确认后生效；
+ * - 零 innerHTML。
+ */
+
+import { PLATFORM_URLS } from '../../shared/protocol.js';
+import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { renderAiDiffCards } from './ai_diff_cards.js';
+import { attachLocalMediaFallback, openMediaLightbox } from './media_lightbox.js';
+import {
+  DEFAULT_CATEGORY_PATHS,
+  createCategoryTreeField,
+  loadStoredCategoryPaths,
+  saveStoredCategoryPaths,
+} from './category_tree.js';
+import {
+  createBrandSelect,
+  describeBrandPublishBehavior,
+  findBrandById,
+  renderBrandBadge,
+} from './brand_select.js';
+
+const PLATFORM_ORDER = ['pdd', 'tb', 'jd'];
+const MERCHANT_CODE_RE = /^[A-Za-z0-9._-]{2,64}$/;
+const PDD_SKU_SPEC_MAX_LEN = 20;
+const PDD_SKU_FORBIDDEN_CHAR_RE = /[【】]/;
+
+const INVENTORY_STRATEGY_LABELS = {
+  fixed_100: '固定预设 100 件',
+  fixed_50: '固定预设 50 件',
+  manual_per_sku: '按 SKU 独立手工指定',
+};
+
+const OPTIONAL_ATTR_PRESETS = [
+  { key: '材质', placeholder: '例如：防水涤纶 / 尼龙' },
+  { key: '尺寸', placeholder: '例如：24×10×12cm' },
+  { key: '容量', placeholder: '例如：2.5L' },
+  { key: '适配范围', placeholder: '例如：折叠车 / 公路车 / 山地车' },
+];
+
+function getAssetPreviewUrl(asset, resolveMediaUrl) {
+  return (
+    asset?.preview_url ||
+    asset?.source_url ||
+    (asset?.sha256 && typeof resolveMediaUrl === 'function' ? resolveMediaUrl(asset.sha256) : '') ||
+    ''
+  );
+}
+
+function getAssetDimText(asset) {
+  if (asset?.role === 'video') return '视频';
+  const w = Number(asset?.width) || 0;
+  const h = Number(asset?.height) || 0;
+  return w > 0 && h > 0 ? `${w}×${h}` : '尺寸未知';
+}
+
+function sortByPosition(list) {
+  return [...list].sort(
+    (a, b) => Number(a?.position ?? a?.ordinal ?? 0) - Number(b?.position ?? b?.ordinal ?? 0),
+  );
+}
+
+export function renderPlatformPacks({
+  product,
+  initialPlatform = 'pdd',
+  initialMode = 'view',
+  initialNotice = null,
+  onNavigateMode = null,
+  hideInlineBackBtn = false,
+  loadLatestPack,
+  loadMappings,
+  onSaveDraft,
+  onSaveCoreSkus = null,
+  onCompilePack,
+  onCreateAiProposal,
+  onConfirmAiProposal,
+  onOpenExternalUrl,
+  onOpenDam = null,
+  resolveMediaUrl = null,
+  loadLocalMediaUrl = null,
+  loadAiConfig = null,
+  loadCachedAiModels = null,
+  onSwitchAiModel = null,
+  loadCategoryPaths = null,
+  saveCategoryPaths = null,
+  brands = null,
+  onChangeProductBrand = null,
+  onCreateBrand = null,
+} = {}) {
+  const coreId = product?.core_id || product?.id || '';
+  let brandList = Array.isArray(brands) ? [...brands] : [];
+  let selectedBrandId = String(product?.brand_id || '').trim();
+  let brandDirty = false;
+  const brandRegistryEnabled = Array.isArray(brands) || typeof onChangeProductBrand === 'function';
+
+  function resolveEffectiveBrand() {
+    const found = findBrandById(brandList, selectedBrandId);
+    if (found) return found;
+    if (selectedBrandId && product?.brand && String(product.brand.brand_id || '') === selectedBrandId) {
+      return product.brand;
+    }
+    return null;
+  }
+  let activePlatform = PLATFORM_ORDER.includes(initialPlatform) ? initialPlatform : 'pdd';
+  let mode = initialMode === 'edit' ? 'edit' : 'view';
+
+  function switchMode(nextMode, targetPlat = activePlatform, { notice: nextNotice = null } = {}) {
+    const cleanMode = nextMode === 'edit' ? 'edit' : 'view';
+    const cleanPlat = PLATFORM_ORDER.includes(targetPlat) ? targetPlat : activePlatform;
+    const platformChanged = cleanPlat !== activePlatform;
+    activePlatform = cleanPlat;
+    mode = cleanMode;
+    infoDirty = false;
+    brandDirty = false;
+    selectedBrandId = String(product?.brand_id || '').trim();
+    floatingError = '';
+    notice = nextNotice;
+    if (typeof onNavigateMode === 'function') {
+      if (nextNotice) {
+        onNavigateMode(cleanPlat, cleanMode, { notice: nextNotice });
+      } else {
+        onNavigateMode(cleanPlat, cleanMode);
+      }
+      return;
+    }
+    if (platformChanged) {
+      void fetchPlatformData(cleanPlat);
+    } else {
+      render();
+    }
+  }
+
+  const packCache = {};
+  const mappingCache = {};
+  const draftState = {};
+  const proposalsByPlatform = {};
+  const packPendingByPlatform = { pdd: false, tb: false, jd: false };
+  let loadingPack = false;
+  let compiling = false;
+  let runningAi = false;
+  let infoDirty = false;
+  let floatingError = '';
+  let activeNoticeSync = null;
+  let activeFloatingSync = null;
+  let activeSkuCommitter = null;
+  let activeSkuIsDirty = () => false;
+  let notice = initialNotice;
+  let activeAiModel = '';
+  let cachedAiModels = [];
+  let switchingModel = false;
+  let categoryPaths = [...DEFAULT_CATEGORY_PATHS];
+  let activeCategoryField = null;
+  let mappingsExpanded = false;
+
+  async function initCategoryPaths() {
+    try {
+      const loaded = loadCategoryPaths
+        ? await loadCategoryPaths()
+        : await loadStoredCategoryPaths();
+      if (Array.isArray(loaded) && loaded.length > 0) {
+        categoryPaths = loaded;
+        activeCategoryField?.setPaths(categoryPaths);
+      }
+    } catch {
+      // 忽略读取异常，保留内置常用类目树
+    }
+  }
+
+  async function loadAiModelContext() {
+    if (!loadAiConfig && !loadCachedAiModels) return;
+    try {
+      const cfg = loadAiConfig ? await loadAiConfig().catch(() => null) : null;
+      if (cfg && typeof cfg === 'object') {
+        activeAiModel = String(cfg.text_model || '').trim();
+      }
+      if (loadCachedAiModels) {
+        const res = await loadCachedAiModels(cfg?.base_url ? { base_url: cfg.base_url } : {}).catch(() => null);
+        const list = Array.isArray(res?.models) ? res.models : [];
+        cachedAiModels = list
+          .map((m) => (typeof m === 'string' ? m.trim() : String(m?.id || '').trim()))
+          .filter(Boolean);
+      }
+      render();
+    } catch {
+      // 忽略模型上下文加载失败
+    }
+  }
+
+  async function handleQuickSwitchModel(nextModel) {
+    const modelId = String(nextModel || '').trim();
+    if (!modelId || modelId === activeAiModel || !onSwitchAiModel) return;
+    switchingModel = true;
+    render();
+    try {
+      const saved = await onSwitchAiModel({ text_model: modelId });
+      activeAiModel = String(saved?.text_model || modelId).trim();
+      notice = { tone: 'ok', text: `已切换 AI 整理模型为 ${activeAiModel}` };
+    } catch (err) {
+      notice = { tone: 'err', text: `切换模型失败：${err?.message || err}` };
+    } finally {
+      switchingModel = false;
+      render();
+    }
+  }
+
+  function normalizeAttributes(rawAttrs) {
+    const attrs = rawAttrs && typeof rawAttrs === 'object' && !Array.isArray(rawAttrs) ? { ...rawAttrs } : {};
+    if (attrs['型号'] === undefined) {
+      const fallbackModel = String(product?.specific_model || product?.model_code || '').trim();
+      if (fallbackModel) attrs['型号'] = fallbackModel;
+    }
+    return attrs;
+  }
+
+  function ensureDraft(platform) {
+    if (!draftState[platform]) {
+      const existingPack = packCache[platform] || product?.packs?.[platform] || {};
+      draftState[platform] = {
+        shop_id: existingPack.shop_id || 'default',
+        folder_name: existingPack.folder_name || '',
+        category: existingPack.category || '',
+        title: existingPack.title || product?.title || '',
+        inventory_strategy: existingPack.inventory_strategy || 'fixed_100',
+        base_price: existingPack.base_price ?? '',
+        activity_price: existingPack.activity_price ?? '',
+        notes: existingPack.notes || '',
+        attributes: normalizeAttributes(existingPack.attributes),
+        skus: Array.isArray(existingPack.skus) ? existingPack.skus : [],
+        sku_prices:
+          existingPack.sku_prices && typeof existingPack.sku_prices === 'object'
+            ? { ...existingPack.sku_prices }
+            : {},
+        sku_merchant_codes:
+          existingPack.sku_merchant_codes && typeof existingPack.sku_merchant_codes === 'object'
+            ? { ...existingPack.sku_merchant_codes }
+            : {},
+        sku_stocks:
+          existingPack.sku_stocks && typeof existingPack.sku_stocks === 'object'
+            ? { ...existingPack.sku_stocks }
+            : {},
+      };
+    }
+    return draftState[platform];
+  }
+
+  const root = el('div', { className: 'packs-root' });
+
+  function suggestNextVersionFolder(currentFolder) {
+    const clean = String(currentFolder || '').trim();
+    if (!clean) return 'v2';
+    const match = clean.match(/^(.*?)([ >/_-]*)v(\d+)$/i);
+    if (match) {
+      const nextNum = Number(match[3]) + 1;
+      return `${match[1]}${match[2]}v${nextNum}`;
+    }
+    return `${clean} > v2`;
+  }
+
+  async function fetchPlatformData(platform) {
+    loadingPack = true;
+    render();
+    try {
+      const latest = loadLatestPack ? await loadLatestPack(coreId, platform).catch(() => null) : null;
+      if (latest) {
+        const resolvedPack =
+          latest.pack && typeof latest.pack === 'object'
+            ? latest.pack
+            : (latest.pack_id || latest.version ? latest : null);
+        if (resolvedPack) packCache[platform] = resolvedPack;
+        const innerDraft =
+          latest.draft?.draft && typeof latest.draft.draft === 'object'
+            ? latest.draft.draft
+            : (latest.draft && typeof latest.draft === 'object' ? latest.draft : {});
+        const packBody = resolvedPack?.pack && typeof resolvedPack.pack === 'object' ? resolvedPack.pack : (resolvedPack || {});
+        const rawCat = innerDraft.category ?? packBody.category;
+        const catStr =
+          typeof rawCat === 'string'
+            ? rawCat
+            : (rawCat && typeof rawCat === 'object' ? (rawCat.path || rawCat.name || '') : '');
+        draftState[platform] = {
+          shop_id:
+            latest.draft?.shop_id ||
+            resolvedPack?.shop_id ||
+            innerDraft.shop_id ||
+            draftState[platform]?.shop_id ||
+            'default',
+          folder_name:
+            innerDraft.folder_name ||
+            packBody.folder_name ||
+            draftState[platform]?.folder_name ||
+            '',
+          category: catStr,
+          title: innerDraft.title || packBody.title || product?.title || '',
+          inventory_strategy: innerDraft.inventory_strategy || 'fixed_100',
+          base_price: innerDraft.base_price ?? '',
+          activity_price: innerDraft.activity_price ?? '',
+          notes: innerDraft.notes || '',
+          attributes: normalizeAttributes(innerDraft.attributes || packBody.attributes || draftState[platform]?.attributes),
+          skus: Array.isArray(innerDraft.skus)
+            ? innerDraft.skus
+            : Array.isArray(draftState[platform]?.skus)
+              ? draftState[platform].skus
+              : [],
+          sku_prices:
+            innerDraft.sku_prices && typeof innerDraft.sku_prices === 'object'
+              ? { ...innerDraft.sku_prices }
+              : draftState[platform]?.sku_prices || {},
+          sku_merchant_codes:
+            innerDraft.sku_merchant_codes && typeof innerDraft.sku_merchant_codes === 'object'
+              ? { ...innerDraft.sku_merchant_codes }
+              : draftState[platform]?.sku_merchant_codes || {},
+          sku_stocks:
+            innerDraft.sku_stocks && typeof innerDraft.sku_stocks === 'object'
+              ? { ...innerDraft.sku_stocks }
+              : draftState[platform]?.sku_stocks || {},
+        };
+      }
+      const currentDraft = ensureDraft(platform);
+      const mappings = loadMappings
+        ? await loadMappings({
+            platform,
+            core_id: coreId,
+            shop_id: currentDraft.shop_id,
+            ...(currentDraft.folder_name ? { folder_name: currentDraft.folder_name } : {}),
+          }).catch(() => [])
+        : [];
+      mappingCache[platform] = Array.isArray(mappings)
+        ? mappings
+        : mappings?.items || mappings?.mappings || [];
+    } finally {
+      loadingPack = false;
+      render();
+    }
+  }
+
+  async function handleManualCompile() {
+    compiling = true;
+    notice = null;
+    floatingError = '';
+    activeNoticeSync?.();
+    activeFloatingSync?.();
+    try {
+      const draft = ensureDraft(activePlatform);
+      if (brandDirty && typeof onChangeProductBrand === 'function') {
+        const updatedProd = await onChangeProductBrand(coreId, selectedBrandId);
+        if (product && typeof product === 'object') {
+          product.brand_id = selectedBrandId;
+          product.brand = updatedProd?.brand ?? findBrandById(brandList, selectedBrandId);
+        }
+        const effBrand = resolveEffectiveBrand();
+        if (!draft.attributes || typeof draft.attributes !== 'object') {
+          draft.attributes = {};
+        }
+        if (effBrand?.brand_id) {
+          draft.attributes['品牌'] = effBrand.publish_name || effBrand.name || '';
+        } else {
+          delete draft.attributes['品牌'];
+          delete draft.attributes.brand;
+        }
+        brandDirty = false;
+      }
+      let savedDraftBySku = false;
+      if (typeof activeSkuCommitter === 'function') {
+        const skuCommit = await activeSkuCommitter();
+        if (!skuCommit?.ok) {
+          const errText = skuCommit?.error || 'SKU 资料校验未通过，请修正后再保存';
+          notice = { tone: 'err', text: errText };
+          floatingError = errText;
+          compiling = false;
+          activeNoticeSync?.();
+          activeFloatingSync?.();
+          return;
+        }
+        savedDraftBySku = Boolean(skuCommit.savedDraft);
+      }
+      if ((infoDirty || !savedDraftBySku) && onSaveDraft) {
+        await onSaveDraft(coreId, activePlatform, draft);
+      }
+      infoDirty = false;
+      const compiled = await onCompilePack?.(coreId, activePlatform, draft);
+      if (compiled) packCache[activePlatform] = compiled;
+      packPendingByPlatform[activePlatform] = false;
+      const savedNotice = {
+        tone: 'ok',
+        text: `已保存 ${PLATFORM_URLS[activePlatform].label} 资料包`,
+      };
+      compiling = false;
+      if (typeof onNavigateMode === 'function') {
+        switchMode('view', activePlatform, { notice: savedNotice });
+        return;
+      }
+      await fetchPlatformData(activePlatform);
+      switchMode('view', activePlatform, { notice: savedNotice });
+    } catch (err) {
+      const errText = `保存并生成资料包失败：${err?.message || err}`;
+      notice = { tone: 'err', text: errText };
+      floatingError = errText;
+      compiling = false;
+      activeNoticeSync?.();
+      activeFloatingSync?.();
+    }
+  }
+
+  async function handleSaveSkuReview({ platform, rows } = {}) {
+    const plat = PLATFORM_ORDER.includes(platform) ? platform : activePlatform;
+    const list = Array.isArray(rows) ? rows : [];
+    const draft = ensureDraft(plat);
+    const byId = new Map(list.map((r) => [String(r.sku_id), r]));
+    const bySpec = new Map(list.map((r) => [String(r.spec), r]));
+
+    // 1. 同步人工确认的商家编码至商品核心库（不改动其他字段）
+    if (Array.isArray(product?.skus) && product.skus.length > 0) {
+      let coreChanged = false;
+      const mergedCoreSkus = product.skus.map((raw) => {
+        const matched = byId.get(String(raw?.sku_id || '')) || bySpec.get(String(raw?.spec || ''));
+        if (!matched) return raw;
+        const nextCode = String(matched.merchant_code || '').trim();
+        if (nextCode !== String(raw.merchant_code || '').trim()) {
+          coreChanged = true;
+          return { ...raw, merchant_code: nextCode };
+        }
+        return raw;
+      });
+      if (coreChanged) {
+        if (onSaveCoreSkus) {
+          await onSaveCoreSkus(coreId, mergedCoreSkus);
+        }
+        product.skus = mergedCoreSkus;
+      }
+    }
+
+    // 2. 写入当前平台独立草稿（价格/库存/商家编码严格平台隔离）
+    const nextDraftSkus = [];
+    const nextPrices = { ...(draft.sku_prices || {}) };
+    const nextCodes = { ...(draft.sku_merchant_codes || {}) };
+    const nextStocks = { ...(draft.sku_stocks || {}) };
+
+    for (const r of list) {
+      const skuId = String(r.sku_id || '');
+      const entry = { sku_id: skuId, spec: r.spec };
+      const dispName = String(r.display_name ?? '').trim();
+      if (dispName && dispName !== String(r.spec || '').trim()) {
+        entry.display_name = dispName;
+      }
+      const code = String(r.merchant_code || '').trim();
+      if (code) {
+        entry.merchant_code = code;
+        nextCodes[skuId] = code;
+      } else {
+        delete nextCodes[skuId];
+      }
+
+      const pStr = String(r.price || '').trim();
+      if (pStr) {
+        entry.price = pStr;
+        nextPrices[skuId] = pStr;
+      } else {
+        delete nextPrices[skuId];
+      }
+
+      const spStr = String(r.single_price || '').trim();
+      if (spStr) {
+        entry.single_price = spStr;
+      }
+
+      const stStr = String(r.stock ?? '').trim();
+      if (stStr !== '') {
+        const stInt = Number(stStr);
+        entry.stock = Number.isInteger(stInt) ? stInt : stStr;
+        nextStocks[skuId] = entry.stock;
+      } else {
+        delete nextStocks[skuId];
+      }
+
+      nextDraftSkus.push(entry);
+    }
+
+    draft.skus = nextDraftSkus;
+    draft.sku_prices = nextPrices;
+    draft.sku_merchant_codes = nextCodes;
+    draft.sku_stocks = nextStocks;
+    await onSaveDraft?.(coreId, plat, draft);
+    packPendingByPlatform[plat] = true;
+    activeFloatingSync?.();
+  }
+
+  function formatCollectedPrice(raw) {
+    if (raw === null || raw === undefined || String(raw).trim() === '') return '';
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return Number.isInteger(num) ? String(num) : String(num);
+  }
+
+  function formatCollectedStock(raw) {
+    if (raw === null || raw === undefined || String(raw).trim() === '') return '';
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num < 0) return '';
+    return String(num);
+  }
+
+  function getExcludedSkuSpecs() {
+    const allAssets = Array.isArray(product?.assets) ? product.assets : [];
+    const useSpecs = new Set();
+    const excludedSpecs = new Set();
+    for (const a of allAssets) {
+      if (!a || a.role !== 'sku') continue;
+      const sp = String(a.sku_spec || a.spec || '').trim();
+      if (!sp) continue;
+      if (a.disposition === 'exclude') excludedSpecs.add(sp);
+      else useSpecs.add(sp);
+    }
+    for (const sp of useSpecs) excludedSpecs.delete(sp);
+    return excludedSpecs;
+  }
+
+  function getActiveCoreSkus() {
+    const excludedSpecs = getExcludedSkuSpecs();
+    return (Array.isArray(product?.skus) ? product.skus : []).filter((s) => {
+      if (!s || typeof s !== 'object' || s.enabled === false) return false;
+      const sp = String(s.spec || s.spec_label || '').trim();
+      return !(sp && excludedSpecs.has(sp));
+    });
+  }
+
+  /**
+   * 将已采集到的真实 SKU 编码、原价、原库存自动填入当前平台草稿缺失项（绝不覆盖用户已手工修改的值）。
+   */
+  async function syncCollectedSkuFactsToDraft(targetPlatform) {
+    const coreSkus = getActiveCoreSkus();
+    if (coreSkus.length === 0) return { filledSkus: 0, filledFields: 0 };
+
+    const draft = ensureDraft(targetPlatform);
+    const draftSkus = Array.isArray(draft.skus) ? draft.skus : [];
+    const draftByKey = new Map();
+    for (const item of draftSkus) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.sku_id) draftByKey.set(String(item.sku_id), item);
+      if (item.spec) draftByKey.set(String(item.spec), item);
+    }
+    const rawPrices = draft.sku_prices && typeof draft.sku_prices === 'object' ? draft.sku_prices : {};
+    const rawCodes =
+      draft.sku_merchant_codes && typeof draft.sku_merchant_codes === 'object'
+        ? draft.sku_merchant_codes
+        : {};
+    const rawStocks = draft.sku_stocks && typeof draft.sku_stocks === 'object' ? draft.sku_stocks : {};
+    const nextPrices = {};
+    const nextCodes = {};
+    const nextStocks = {};
+    const nextDraftSkus = [];
+
+    let filledSkus = 0;
+    let filledFields = 0;
+
+    for (let idx = 0; idx < coreSkus.length; idx += 1) {
+      const s = coreSkus[idx];
+      const skuId = String(s.sku_id || `sku_${idx + 1}`);
+      const spec = String(s.spec || s.spec_label || `规格 ${idx + 1}`).trim();
+      const dEntry = draftByKey.get(skuId) || draftByKey.get(spec) || {};
+      const entry = { ...dEntry, sku_id: skuId, spec };
+      let touched = false;
+
+      // 1. 已采集商家编码
+      const curCode = String(entry.merchant_code ?? rawCodes[skuId] ?? '').trim();
+      const colCode = String(s.merchant_code || '').trim();
+      if (!curCode && colCode) {
+        entry.merchant_code = colCode;
+        nextCodes[skuId] = colCode;
+        filledFields += 1;
+        touched = true;
+      } else if (curCode) {
+        entry.merchant_code = curCode;
+        nextCodes[skuId] = curCode;
+      }
+
+      // 2. 已采集原价（优先原价 source_original_price / original_price，缺失时回退采集现价）
+      const curPrice = String(entry.price ?? rawPrices[skuId] ?? rawPrices[spec] ?? '').trim();
+      const colPrice =
+        formatCollectedPrice(s.source_original_price) ||
+        formatCollectedPrice(s.original_price) ||
+        formatCollectedPrice(s.source_current_price) ||
+        formatCollectedPrice(s.current_price);
+      if (!curPrice && colPrice) {
+        entry.price = colPrice;
+        nextPrices[skuId] = colPrice;
+        filledFields += 1;
+        touched = true;
+      } else if (curPrice) {
+        entry.price = curPrice;
+        nextPrices[skuId] = curPrice;
+      }
+
+      // 3. 已采集原库存
+      const curStock = String(entry.stock ?? rawStocks[skuId] ?? '').trim();
+      const colStock = formatCollectedStock(s.stock);
+      if (curStock === '' && colStock !== '') {
+        entry.stock = Number(colStock);
+        nextStocks[skuId] = Number(colStock);
+        filledFields += 1;
+        touched = true;
+      } else if (curStock !== '') {
+        const parsedSt = Number(curStock);
+        entry.stock = Number.isInteger(parsedSt) ? parsedSt : curStock;
+        nextStocks[skuId] = entry.stock;
+      }
+
+      if (touched) filledSkus += 1;
+      nextDraftSkus.push(entry);
+    }
+
+    const pruned =
+      nextDraftSkus.length !== draftSkus.length ||
+      Object.keys(nextPrices).length !== Object.keys(rawPrices).length ||
+      Object.keys(nextCodes).length !== Object.keys(rawCodes).length ||
+      Object.keys(nextStocks).length !== Object.keys(rawStocks).length;
+
+    if (filledFields > 0 || pruned) {
+      draft.skus = nextDraftSkus;
+      draft.sku_prices = nextPrices;
+      draft.sku_merchant_codes = nextCodes;
+      draft.sku_stocks = nextStocks;
+      await onSaveDraft?.(coreId, targetPlatform, draft);
+    }
+    return { filledSkus, filledFields };
+  }
+
+  async function handleRunAiPreOrganize() {
+    const targetPlatform = activePlatform;
+    runningAi = true;
+    notice = null;
+    render();
+    try {
+      // 先将已采集到的编码 / 原价 / 库存自动写入当前平台草稿缺失项（不覆盖已手改项）
+      const seeded = await syncCollectedSkuFactsToDraft(targetPlatform);
+      const proposal = await onCreateAiProposal?.({
+        core_id: coreId,
+        platform: targetPlatform,
+        skill_id: `pack_organize_${targetPlatform}.v1`,
+      });
+      proposalsByPlatform[targetPlatform] = proposal;
+      if (seeded.filledFields > 0) {
+        notice = {
+          tone: 'ok',
+          text: `AI 规范预整理完成，已自动写入 ${seeded.filledSkus} 条 SKU 的已采集编码/原价/库存（${seeded.filledFields} 项，已手改项保持不变）`,
+        };
+      }
+    } catch (err) {
+      notice = { tone: 'err', text: `AI 规范预整理失败：${err?.message || err}` };
+    } finally {
+      runningAi = false;
+      render();
+    }
+  }
+
+  function createPddPriceHelper(draft) {
+    const activityEl = el('span', null, '');
+    const guideEl = el('span', null, '');
+    const redlineEl = el('span', { className: 'packs-redline' }, '');
+
+    const update = (rawValue) => {
+      const activity = Number(rawValue);
+      const hasNum = String(rawValue ?? '').trim() !== '' && Number.isFinite(activity) && activity > 0;
+      const redline = hasNum ? (activity * 0.9).toFixed(2) : '—';
+      const guide = hasNum ? (activity * 1.15).toFixed(2) : '—';
+      activityEl.textContent = `参考活动价：¥${hasNum ? activity.toFixed(2) : '—'}`;
+      guideEl.textContent = `建议划线参考：¥${guide}`;
+      redlineEl.textContent = `红线保底参考（90%）：¥${redline}`;
+    };
+
+    update(draft.activity_price);
+
+    const element = el(
+      'div',
+      { className: 'packs-price-helper' },
+      el('div', { className: 'dash-field-label' }, '拼多多红线价试算辅助（纯本地参考，不自动覆写 SKU 真实价）'),
+      el('div', { className: 'packs-price-metrics dash-mono' }, activityEl, guideEl, redlineEl),
+    );
+    return { element, update };
+  }
+
+  /**
+   * 区块 1（浏览态）：商品资料（纯只读信息展示，必填 / 选填分组）
+   */
+  function renderInfoViewSection(platInfo, draft) {
+    const attrs =
+      draft.attributes && typeof draft.attributes === 'object' && !Array.isArray(draft.attributes)
+        ? draft.attributes
+        : normalizeAttributes(null);
+    const titleVal = String(draft.title || '').trim();
+    const catVal = String(draft.category || '').trim();
+    const brandVal = String(attrs['品牌'] || '').trim();
+    const modelVal = String(attrs['型号'] || '').trim();
+
+    const presetKeys = new Set(['品牌', '型号', ...OPTIONAL_ATTR_PRESETS.map((p) => p.key)]);
+    const extraAttrKeys = Object.keys(attrs).filter((k) => !presetKeys.has(k));
+
+    const activityNum = Number(draft.activity_price);
+    const hasActivityPrice =
+      String(draft.activity_price ?? '').trim() !== '' && Number.isFinite(activityNum) && activityNum > 0;
+    const activityDisplay = hasActivityPrice
+      ? activePlatform === 'pdd'
+        ? `¥${activityNum.toFixed(2)}（划线参考 ¥${(activityNum * 1.15).toFixed(2)} · 90% 红线 ¥${(activityNum * 0.9).toFixed(2)}）`
+        : `¥${activityNum.toFixed(2)}`
+      : '';
+
+    const strategyDisplay =
+      INVENTORY_STRATEGY_LABELS[draft.inventory_strategy] || String(draft.inventory_strategy || '固定预设 100 件');
+
+    function kvItem(label, value, { full = false, mono = false, required = false, badge = '' } = {}) {
+      const text = String(value ?? '').trim();
+      const empty = !text;
+      return el(
+        'div',
+        { className: `packs-kv-item ${full ? 'is-full' : ''}` },
+        el(
+          'div',
+          { className: 'packs-kv-label' },
+          el(
+            'span',
+            null,
+            required ? el('span', { className: 'packs-star' }, '*') : null,
+            label,
+          ),
+          badge ? el('span', { className: 'packs-char-count dash-mono' }, badge) : null,
+        ),
+        el(
+          'div',
+          {
+            className: `packs-kv-value ${mono ? 'dash-mono' : ''} ${empty ? (required ? 'is-missing' : 'is-empty') : ''}`,
+          },
+          empty ? (required ? '未填写' : '—') : text,
+        ),
+      );
+    }
+
+    const effBrand = resolveEffectiveBrand();
+    const brandViewNode = brandRegistryEnabled || effBrand
+      ? el(
+          'div',
+          { className: 'packs-kv-item' },
+          el(
+            'div',
+            { className: 'packs-kv-label' },
+            el('span', null, '品牌'),
+            el('span', { className: 'packs-char-count' }, '三平台共用'),
+          ),
+          el(
+            'div',
+            { className: 'packs-kv-value packs-brand-view-val' },
+            renderBrandBadge(effBrand, { compact: true }),
+            el(
+              'span',
+              { className: 'dash-muted', style: { fontSize: '12px' } },
+              effBrand
+                ? describeBrandPublishBehavior(effBrand)
+                : (brandVal
+                    ? `未关联品牌库 · 暂沿用草稿「${brandVal}」（打包仅黄色提示）`
+                    : describeBrandPublishBehavior(null)),
+            ),
+          ),
+        )
+      : kvItem('品牌', brandVal, { required: true });
+
+    const requiredGroup = el(
+      'div',
+      { className: 'packs-field-group is-required is-readonly' },
+      el(
+        'div',
+        { className: 'packs-group-head' },
+        el('span', { className: 'packs-req-badge is-req' }, '必填'),
+        el('span', { className: 'packs-group-title' }, '核心上架必填资料'),
+        el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '标题、类目与核心属性'),
+      ),
+      el(
+        'div',
+        { className: 'packs-kv-grid' },
+        kvItem(`${platInfo.label} 专属标题`, titleVal, {
+          full: true,
+          required: true,
+          badge: `${titleVal.length}/60 字`,
+        }),
+        kvItem('目标类目路径', catVal, { full: true, required: true }),
+        brandViewNode,
+        kvItem('型号 / 货号', modelVal, { required: true, mono: true }),
+      ),
+    );
+
+    const optionalGroup = el(
+      'div',
+      { className: 'packs-field-group is-optional is-readonly' },
+      el(
+        'div',
+        { className: 'packs-group-head' },
+        el('span', { className: 'packs-req-badge is-opt' }, '选填'),
+        el('span', { className: 'packs-group-title' }, '经营参考与类目扩展属性'),
+        el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '定价参考、库存策略与类目扩展属性'),
+      ),
+      el(
+        'div',
+        { className: 'packs-kv-grid' },
+        kvItem('独立定价参考（活动价）', activityDisplay, { mono: hasActivityPrice }),
+        kvItem('库存策略', strategyDisplay),
+        ...OPTIONAL_ATTR_PRESETS.map((preset) => kvItem(preset.key, attrs[preset.key] || '')),
+        ...extraAttrKeys.map((attrKey) => kvItem(attrKey, attrs[attrKey] ?? '')),
+        kvItem('平台备注', draft.notes || '', { full: true }),
+      ),
+    );
+
+    return el(
+      'section',
+      { className: 'dash-card packs-section is-view-section', dataset: { section: 'info' } },
+      el(
+        'div',
+        { className: 'packs-section-header' },
+        el(
+          'div',
+          { className: 'packs-section-title-wrap' },
+          el('span', { className: 'packs-step-num' }, '1'),
+          el('h3', { className: 'dash-card-heading' }, '商品资料'),
+          el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '信息浏览视图 · 必填项与选填项分离'),
+        ),
+      ),
+      requiredGroup,
+      optionalGroup,
+    );
+  }
+
+  /**
+   * 区块 1（编辑态）：商品资料（必填 / 选填）
+   */
+  function renderInfoSection(platInfo, draft, categoryField, pddPriceHelper) {
+    if (!draft.attributes || typeof draft.attributes !== 'object') {
+      draft.attributes = normalizeAttributes(null);
+    }
+
+    const titleCountEl = el(
+      'span',
+      { className: 'packs-char-count dash-mono' },
+      `${String(draft.title || '').length}/60 字`,
+    );
+
+    const presetKeys = new Set(['品牌', '型号', ...OPTIONAL_ATTR_PRESETS.map((p) => p.key)]);
+    const extraAttrKeys = Object.keys(draft.attributes).filter((k) => !presetKeys.has(k));
+
+    let customAttrKey = '';
+    let customAttrVal = '';
+
+    const markInfoDirty = () => {
+      if (!infoDirty) {
+        infoDirty = true;
+      }
+      floatingError = '';
+      packPendingByPlatform[activePlatform] = true;
+      activeFloatingSync?.();
+    };
+    if (categoryField) {
+      categoryField._onDirty = markInfoDirty;
+    }
+
+    const brandHintEl = el(
+      'div',
+      { className: 'dash-muted packs-brand-hint' },
+      describeBrandPublishBehavior(resolveEffectiveBrand()),
+    );
+
+    const brandFieldNode = brandRegistryEnabled
+      ? (() => {
+          const selectCtrl = createBrandSelect({
+            brands: brandList,
+            value: selectedBrandId,
+            allowUnset: true,
+            ariaLabel: '选择商品品牌（三平台共用）',
+            onCreateBrand:
+              typeof onCreateBrand === 'function'
+                ? async (payload) => {
+                    const created = await onCreateBrand(payload);
+                    if (created?.brand_id && !brandList.some((b) => b.brand_id === created.brand_id)) {
+                      brandList = [...brandList, created];
+                    }
+                    return created;
+                  }
+                : null,
+            onChange: (nextId, nextBrand) => {
+              selectedBrandId = String(nextId || '').trim();
+              brandDirty = selectedBrandId !== String(product?.brand_id || '').trim();
+              brandHintEl.textContent = describeBrandPublishBehavior(nextBrand);
+              if (nextBrand?.brand_id) {
+                draft.attributes['品牌'] = nextBrand.publish_name || nextBrand.name || '';
+              } else {
+                delete draft.attributes['品牌'];
+                delete draft.attributes.brand;
+              }
+              markInfoDirty();
+            },
+          });
+          return el(
+            'div',
+            { className: 'dash-field' },
+            el(
+              'span',
+              { className: 'dash-field-label packs-label-row' },
+              el('span', null, '品牌'),
+              el('span', { className: 'packs-char-count' }, '三平台共用 · 同步核心'),
+            ),
+            selectCtrl.element,
+            brandHintEl,
+          );
+        })()
+      : el(
+          'label',
+          { className: 'dash-field' },
+          el(
+            'span',
+            { className: 'dash-field-label' },
+            el('span', { className: 'packs-star' }, '*'),
+            '品牌',
+          ),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: '例如：DemoBrand / 示例品牌',
+            value: draft.attributes['品牌'] || '',
+            onInput: (e) => {
+              draft.attributes['品牌'] = e.target.value;
+              markInfoDirty();
+            },
+          }),
+        );
+
+    const requiredGroup = el(
+      'div',
+      { className: 'packs-field-group is-required' },
+      el(
+        'div',
+        { className: 'packs-group-head' },
+        el('span', { className: 'packs-req-badge is-req' }, '必填'),
+        el('span', { className: 'packs-group-title' }, '核心上架必填资料'),
+        el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '标题、类目与核心属性'),
+      ),
+      el(
+        'div',
+        { className: 'dash-form-grid' },
+        el(
+          'label',
+          { className: 'dash-field dash-field-full' },
+          el(
+            'span',
+            { className: 'dash-field-label packs-label-row' },
+            el('span', null, el('span', { className: 'packs-star' }, '*'), `${platInfo.label} 专属标题`),
+            titleCountEl,
+          ),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: `请输入 ${platInfo.label} 商品标题`,
+            value: draft.title,
+            onInput: (e) => {
+              draft.title = e.target.value;
+              titleCountEl.textContent = `${draft.title.length}/60 字`;
+              markInfoDirty();
+            },
+          }),
+        ),
+        categoryField.element,
+        brandFieldNode,
+        el(
+          'label',
+          { className: 'dash-field' },
+          el(
+            'span',
+            { className: 'dash-field-label' },
+            el('span', { className: 'packs-star' }, '*'),
+            '型号 / 货号',
+          ),
+          el('input', {
+            type: 'text',
+            className: 'dash-input dash-mono',
+            placeholder: '例如：BCT0208',
+            value: draft.attributes['型号'] || '',
+            onInput: (e) => {
+              draft.attributes['型号'] = e.target.value;
+              markInfoDirty();
+            },
+          }),
+        ),
+      ),
+    );
+
+    const optionalGroup = el(
+      'div',
+      { className: 'packs-field-group is-optional' },
+      el(
+        'div',
+        { className: 'packs-group-head' },
+        el('span', { className: 'packs-req-badge is-opt' }, '选填'),
+        el('span', { className: 'packs-group-title' }, '经营参考与类目扩展属性'),
+        el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '按类目要求补充材质、尺寸、容量、适配范围等'),
+      ),
+      el(
+        'div',
+        { className: 'dash-form-grid' },
+        el(
+          'label',
+          { className: 'dash-field' },
+          el('span', { className: 'dash-field-label' }, '独立定价参考（活动价）'),
+          el('input', {
+            type: 'number',
+            step: '0.01',
+            className: 'dash-input',
+            placeholder: '手工填写，严禁 AI 编造',
+            value: draft.activity_price,
+            onInput: (e) => {
+              draft.activity_price = e.target.value;
+              if (pddPriceHelper) pddPriceHelper.update(draft.activity_price);
+              markInfoDirty();
+            },
+          }),
+        ),
+        el(
+          'label',
+          { className: 'dash-field' },
+          el('span', { className: 'dash-field-label' }, '库存策略'),
+          el(
+            'select',
+            {
+              className: 'dash-select',
+              value: draft.inventory_strategy,
+              onChange: (e) => {
+                draft.inventory_strategy = e.target.value;
+                markInfoDirty();
+              },
+            },
+            el('option', { value: 'fixed_100', selected: draft.inventory_strategy === 'fixed_100' }, '固定预设 100 件'),
+            el('option', { value: 'fixed_50', selected: draft.inventory_strategy === 'fixed_50' }, '固定预设 50 件'),
+            el('option', { value: 'manual_per_sku', selected: draft.inventory_strategy === 'manual_per_sku' }, '按 SKU 独立手工指定'),
+          ),
+        ),
+        ...OPTIONAL_ATTR_PRESETS.map((preset) =>
+          el(
+            'label',
+            { className: 'dash-field' },
+            el('span', { className: 'dash-field-label' }, preset.key),
+            el('input', {
+              type: 'text',
+              className: 'dash-input',
+              placeholder: preset.placeholder,
+              value: draft.attributes[preset.key] || '',
+              onInput: (e) => {
+                draft.attributes[preset.key] = e.target.value;
+                markInfoDirty();
+              },
+            }),
+          ),
+        ),
+        ...extraAttrKeys.map((attrKey) =>
+          el(
+            'div',
+            { className: 'dash-field' },
+            el(
+              'span',
+              { className: 'dash-field-label packs-label-row' },
+              el('span', null, attrKey),
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'packs-inline-del',
+                  onClick: () => {
+                    delete draft.attributes[attrKey];
+                    infoDirty = true;
+                    render();
+                  },
+                },
+                '移除',
+              ),
+            ),
+            el('input', {
+              type: 'text',
+              className: 'dash-input',
+              value: String(draft.attributes[attrKey] ?? ''),
+              onInput: (e) => {
+                draft.attributes[attrKey] = e.target.value;
+                markInfoDirty();
+              },
+            }),
+          ),
+        ),
+        el(
+          'label',
+          { className: 'dash-field dash-field-full' },
+          el('span', { className: 'dash-field-label' }, '平台备注'),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: '选填：记录平台差异化说明或人工核对备注',
+            value: draft.notes,
+            onInput: (e) => {
+              draft.notes = e.target.value;
+              markInfoDirty();
+            },
+          }),
+        ),
+      ),
+      pddPriceHelper ? pddPriceHelper.element : null,
+      el(
+        'div',
+        { className: 'packs-add-attr-row' },
+        el('input', {
+          type: 'text',
+          className: 'dash-input dash-input-sm',
+          placeholder: '新增自定义属性名（如：防水等级）',
+          onInput: (e) => {
+            customAttrKey = e.target.value;
+          },
+        }),
+        el('input', {
+          type: 'text',
+          className: 'dash-input dash-input-sm',
+          placeholder: '属性值（如：防泼水）',
+          onInput: (e) => {
+            customAttrVal = e.target.value;
+          },
+        }),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-sm',
+            onClick: () => {
+              const k = String(customAttrKey || '').trim();
+              if (!k) return;
+              draft.attributes[k] = String(customAttrVal || '').trim();
+              infoDirty = true;
+              render();
+            },
+          },
+          '+ 添加属性',
+        ),
+      ),
+    );
+
+    return el(
+      'section',
+      { className: 'dash-card packs-section', dataset: { section: 'info' } },
+      el(
+        'div',
+        { className: 'packs-section-header' },
+        el(
+          'div',
+          { className: 'packs-section-title-wrap' },
+          el('span', { className: 'packs-step-num' }, '1'),
+          el('h3', { className: 'dash-card-heading' }, '商品资料'),
+          el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '必填项与选填项分离，按当前平台独立保存'),
+        ),
+      ),
+      requiredGroup,
+      optionalGroup,
+    );
+  }
+
+  /**
+   * 区块 2：主图、SKU 图与 SKU 资料（支持信息浏览态与编辑态）
+   */
+  function renderMainAndSkuSection(draft, { editable = true } = {}) {
+    const allAssets = Array.isArray(product?.assets) ? product.assets : [];
+    const activeAssets = allAssets.filter((a) => a && a.disposition !== 'exclude');
+
+    const main1x1 = sortByPosition(activeAssets.filter((a) => a.role === 'main'));
+    const main3x4 = sortByPosition(activeAssets.filter((a) => a.role === 'main_3x4'));
+    const skuAssets = sortByPosition(activeAssets.filter((a) => a.role === 'sku'));
+    const videoAssets = sortByPosition(activeAssets.filter((a) => a.role === 'video'));
+
+    const skuImgBySpec = new Map();
+    for (const a of skuAssets) {
+      const sp = String(a.sku_spec || a.spec || '').trim();
+      if (sp && !skuImgBySpec.has(sp)) skuImgBySpec.set(sp, a);
+    }
+
+    function toLightboxItems(items, groupLabel) {
+      return items.map((asset, idx) => ({
+        type: asset.role === 'video' ? 'video' : 'image',
+        url: getAssetPreviewUrl(asset, resolveMediaUrl),
+        sha256: asset.sha256 || '',
+        title: `${groupLabel} #${idx + 1}${asset.filename ? ` · ${asset.filename}` : ''}`,
+        subtitle: getAssetDimText(asset),
+      }));
+    }
+
+    function renderThumbStrip(title, subtitle, items, { checkMainMin = false } = {}) {
+      if (items.length === 0) return null;
+      const lbItems = toLightboxItems(items, title);
+      return el(
+        'div',
+        { className: 'packs-media-block' },
+        el(
+          'div',
+          { className: 'packs-media-head' },
+          el('strong', null, `${title} (${items.length})`),
+          subtitle ? el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, subtitle) : null,
+          el('span', { className: 'dash-muted', style: { fontSize: '11px' } }, '· 点击图片可放大查看'),
+        ),
+        el(
+          'div',
+          { className: 'packs-thumb-grid' },
+          ...items.map((asset, idx) => {
+            const url = getAssetPreviewUrl(asset, resolveMediaUrl);
+            const w = Number(asset.width) || 0;
+            const h = Number(asset.height) || 0;
+            const tooSmall = checkMainMin && w > 0 && h > 0 && Math.min(w, h) < 800;
+            const imgNode =
+              url || asset.sha256
+                ? el('img', {
+                    ...(url ? { src: url } : {}),
+                    alt: asset.filename || `#${idx + 1}`,
+                    loading: 'lazy',
+                  })
+                : el('div', { className: 'packs-thumb-placeholder' }, `#${idx + 1}`);
+            if (imgNode.tagName === 'IMG') {
+              attachLocalMediaFallback(imgNode, {
+                url,
+                sha256: asset.sha256 || '',
+                loadLocalMediaUrl,
+              });
+            }
+            return el(
+              'div',
+              {
+                className: `packs-thumb-card is-zoomable ${tooSmall ? 'is-warn' : ''}`,
+                title: '点击放大查看',
+                onClick: () =>
+                  openMediaLightbox({
+                    items: lbItems,
+                    startIndex: idx,
+                    loadLocalMediaUrl,
+                  }),
+              },
+              el(
+                'div',
+                { className: 'packs-thumb-media' },
+                imgNode,
+                el('span', { className: 'packs-thumb-index dash-mono' }, `#${idx + 1}`),
+              ),
+              el(
+                'div',
+                { className: 'packs-thumb-meta dash-mono' },
+                el('span', null, getAssetDimText(asset)),
+                checkMainMin
+                  ? el('span', { className: tooSmall ? 'packs-dim-bad' : 'packs-dim-ok' }, tooSmall ? '<800' : '✓')
+                  : null,
+              ),
+            );
+          }),
+        ),
+      );
+    }
+
+    // SKU 资料表（含 SKU 缩略图 + 原始资料 + 当前平台可修改资料 + 手动保存）
+    const isPdd = activePlatform === 'pdd';
+    const coreSkus = getActiveCoreSkus();
+    const draftSkus = Array.isArray(draft.skus) ? draft.skus : [];
+    const draftByKey = new Map();
+    for (const item of draftSkus) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.sku_id) draftByKey.set(String(item.sku_id), item);
+      if (item.spec) draftByKey.set(String(item.spec), item);
+    }
+    const draftPrices = draft.sku_prices && typeof draft.sku_prices === 'object' ? draft.sku_prices : {};
+    const draftCodes =
+      draft.sku_merchant_codes && typeof draft.sku_merchant_codes === 'object'
+        ? draft.sku_merchant_codes
+        : {};
+    const draftStocks = draft.sku_stocks && typeof draft.sku_stocks === 'object' ? draft.sku_stocks : {};
+
+    const hasSpecTaggedSkuImgs = skuAssets.some((a) => String(a?.sku_spec || a?.spec || '').trim());
+    const aiSkuDisplayMap =
+      draft?.ai_confirmed_patch?.sku_display_updates &&
+      typeof draft.ai_confirmed_patch.sku_display_updates === 'object'
+        ? draft.ai_confirmed_patch.sku_display_updates
+        : {};
+    const skuRows = coreSkus.map((s, idx) => {
+      const skuId = String(s.sku_id || `sku_${idx + 1}`);
+      const spec = String(s.spec || s.spec_label || `规格 ${idx + 1}`);
+      const dEntry = draftByKey.get(skuId) || draftByKey.get(spec) || {};
+      const aiDisp = typeof aiSkuDisplayMap[skuId] === 'string'
+        ? aiSkuDisplayMap[skuId].trim()
+        : (typeof aiSkuDisplayMap[spec] === 'string' ? aiSkuDisplayMap[spec].trim() : '');
+      const displayName = String(dEntry.display_name || aiDisp || spec).trim();
+      const origCurrentPrice = s.source_current_price ?? s.current_price ?? '';
+      const origOriginalPrice = s.source_original_price ?? s.original_price ?? '';
+      const origStock = s.stock ?? '';
+      const origCode = String(s.merchant_code || '').trim();
+      const matchedImg =
+        skuImgBySpec.get(spec) || (!hasSpecTaggedSkuImgs ? skuAssets[idx] || null : null);
+
+      return {
+        sku_id: skuId,
+        spec,
+        display_name: displayName,
+        imgUrl: matchedImg ? getAssetPreviewUrl(matchedImg, resolveMediaUrl) : '',
+        imgSha256: matchedImg?.sha256 || '',
+        imgDim: matchedImg ? getAssetDimText(matchedImg) : '',
+        imgFilename: matchedImg?.filename || '',
+        origCurrentPrice: origCurrentPrice === null || origCurrentPrice === undefined ? '' : String(origCurrentPrice),
+        origOriginalPrice: origOriginalPrice === null || origOriginalPrice === undefined ? '' : String(origOriginalPrice),
+        origStock: origStock === null || origStock === undefined ? '' : String(origStock),
+        origMerchantCode: origCode,
+        merchant_code: String(dEntry.merchant_code ?? draftCodes[skuId] ?? origCode ?? '').trim(),
+        price: String(dEntry.price ?? draftPrices[skuId] ?? draftPrices[spec] ?? ''),
+        single_price: String(dEntry.single_price ?? ''),
+        stock: String(dEntry.stock ?? draftStocks[skuId] ?? ''),
+      };
+    });
+
+    let skuDirty = false;
+    let skuMsg = '';
+    let skuMsgTone = '';
+
+    const skuStatusEl = el('div', { className: 'ai-sku-review-status', style: { display: 'none' } }, '');
+
+    const syncSkuFooter = () => {
+      if (skuDirty) {
+        if (skuMsgTone !== 'err') {
+          floatingError = '';
+        }
+        packPendingByPlatform[activePlatform] = true;
+        activeFloatingSync?.();
+      }
+      if (skuMsgTone === 'err' && skuMsg) {
+        skuStatusEl.style.display = 'block';
+        skuStatusEl.className = 'ai-sku-review-status is-err';
+        skuStatusEl.textContent = skuMsg;
+      } else {
+        skuStatusEl.style.display = 'none';
+        skuStatusEl.textContent = '';
+      }
+    };
+
+    const rowUpdaters = [];
+    const displayNameInputs = [];
+
+    async function commitSkuTable() {
+      skuMsg = '';
+      skuMsgTone = '';
+      if (skuRows.length === 0) {
+        syncSkuFooter();
+        return { ok: true, savedDraft: false };
+      }
+      for (const r of skuRows) {
+        if (isPdd) {
+          const effSpec = String(r.display_name || r.spec || '').trim();
+          if (PDD_SKU_FORBIDDEN_CHAR_RE.test(effSpec)) {
+            skuMsg = `规格「${effSpec}」包含拼多多禁用字符【】（发布页会被拒绝清空），请移除【】后再保存`;
+            skuMsgTone = 'err';
+            syncSkuFooter();
+            return { ok: false, error: skuMsg };
+          }
+          if (effSpec.length > PDD_SKU_SPEC_MAX_LEN) {
+            skuMsg = `规格「${effSpec}」共 ${effSpec.length} 字，超出拼多多 ${PDD_SKU_SPEC_MAX_LEN} 字上限（发布页会被清空），请缩短至 ≤${PDD_SKU_SPEC_MAX_LEN} 字`;
+            skuMsgTone = 'err';
+            syncSkuFooter();
+            return { ok: false, error: skuMsg };
+          }
+        }
+        const code = String(r.merchant_code || '').trim();
+        if (code && !MERCHANT_CODE_RE.test(code)) {
+          skuMsg = `规格「${r.spec}」商家编码格式不规范（2~64 位字母/数字/._-）`;
+          skuMsgTone = 'err';
+          syncSkuFooter();
+          return { ok: false, error: skuMsg };
+        }
+        const pRaw = String(r.price || '').trim();
+        if (pRaw && (!Number.isFinite(Number(pRaw)) || Number(pRaw) <= 0)) {
+          skuMsg = `规格「${r.spec}」售价必须为大于 0 的数字`;
+          skuMsgTone = 'err';
+          syncSkuFooter();
+          return { ok: false, error: skuMsg };
+        }
+        const spRaw = String(r.single_price || '').trim();
+        if (spRaw && (!Number.isFinite(Number(spRaw)) || Number(spRaw) <= 0)) {
+          skuMsg = `规格「${r.spec}」单买价必须为大于 0 的数字`;
+          skuMsgTone = 'err';
+          syncSkuFooter();
+          return { ok: false, error: skuMsg };
+        }
+        const stRaw = String(r.stock ?? '').trim();
+        if (stRaw && (!Number.isInteger(Number(stRaw)) || Number(stRaw) < 0)) {
+          skuMsg = `规格「${r.spec}」库存必须为非负整数`;
+          skuMsgTone = 'err';
+          syncSkuFooter();
+          return { ok: false, error: skuMsg };
+        }
+      }
+      await handleSaveSkuReview({ platform: activePlatform, rows: skuRows });
+      for (let i = 0; i < skuRows.length; i += 1) {
+        skuRows[i].origMerchantCode = String(skuRows[i].merchant_code || '').trim();
+        rowUpdaters[i]?.();
+      }
+      skuDirty = false;
+      syncSkuFooter();
+      return { ok: true, savedDraft: true };
+    }
+
+    if (editable) {
+      activeSkuCommitter = commitSkuTable;
+      activeSkuIsDirty = () => skuDirty;
+    }
+
+    const skuLightboxItems = skuRows
+      .filter((r) => r.imgUrl || r.imgSha256)
+      .map((r) => ({
+        type: 'image',
+        url: r.imgUrl,
+        sha256: r.imgSha256,
+        title: `SKU 图 · ${r.spec}${r.imgFilename ? ` · ${r.imgFilename}` : ''}`,
+        subtitle: r.imgDim,
+      }));
+
+    const skuTableBody = skuRows.map((row) => {
+      const stateTagEl = el('span', { className: 'dash-tag' }, '');
+      const origCodeEl = el('span', { className: 'ai-mono' }, '');
+      const specNameEl = el('div', null, '');
+      const specLenWarnEl = el('div', { className: 'dash-tag tag-err dash-mono', style: { marginTop: '3px' } }, '');
+      const updateRow = () => {
+        origCodeEl.textContent = row.origMerchantCode || '缺失';
+        origCodeEl.className = row.origMerchantCode ? 'ai-mono' : 'ai-sku-missing';
+        const effSpec = String(row.display_name || row.spec || '').trim();
+        specNameEl.textContent = effSpec;
+        const hasForbiddenBracket = isPdd && PDD_SKU_FORBIDDEN_CHAR_RE.test(effSpec);
+        const specTooLong = isPdd && effSpec.length > PDD_SKU_SPEC_MAX_LEN;
+        const specErrParts = [];
+        if (hasForbiddenBracket) specErrParts.push('含禁用字符【】');
+        if (specTooLong) specErrParts.push(`超20字上限 (${effSpec.length}/${PDD_SKU_SPEC_MAX_LEN})`);
+        if (specErrParts.length > 0) {
+          specLenWarnEl.style.display = '';
+          specLenWarnEl.textContent = `拼多多违规：${specErrParts.join(' · ')}`;
+        } else {
+          specLenWarnEl.style.display = 'none';
+          specLenWarnEl.textContent = '';
+        }
+        const missing = [];
+        if (hasForbiddenBracket) missing.push('含【】');
+        if (specTooLong) missing.push(`规格超${PDD_SKU_SPEC_MAX_LEN}字`);
+        const code = String(row.merchant_code || '').trim();
+        if (!code || !MERCHANT_CODE_RE.test(code)) missing.push('编码');
+        const p = Number(row.price);
+        if (String(row.price || '').trim() === '' || !Number.isFinite(p) || p <= 0) missing.push('售价');
+        const st = String(row.stock ?? '').trim();
+        if (st === '' || !Number.isInteger(Number(st)) || Number(st) < 0) missing.push('库存');
+        const hasSpecErr = hasForbiddenBracket || specTooLong;
+        stateTagEl.className = `dash-tag ${missing.length === 0 ? 'tag-ok' : (hasSpecErr ? 'tag-err' : 'tag-warn')}`;
+        stateTagEl.textContent = missing.length === 0 ? '✓ 齐备' : `待处理：${missing.join('/')}`;
+      };
+      rowUpdaters.push(updateRow);
+      updateRow();
+
+      const priceParts = [];
+      if (row.origCurrentPrice) priceParts.push(`现价 ¥${row.origCurrentPrice}`);
+      if (row.origOriginalPrice && row.origOriginalPrice !== row.origCurrentPrice) {
+        priceParts.push(`原价 ¥${row.origOriginalPrice}`);
+      }
+
+      const skuImgNode =
+        row.imgUrl || row.imgSha256
+          ? (() => {
+              const img = el('img', {
+                ...(row.imgUrl ? { src: row.imgUrl } : {}),
+                alt: row.spec,
+                title: '点击放大查看 SKU 图',
+                className: 'packs-sku-thumb is-zoomable',
+                loading: 'lazy',
+                onClick: () => {
+                  const lbIdx = skuLightboxItems.findIndex(
+                    (it) =>
+                      (row.imgSha256 && it.sha256 === row.imgSha256) ||
+                      (row.imgUrl && it.url === row.imgUrl),
+                  );
+                  openMediaLightbox({
+                    items: skuLightboxItems,
+                    startIndex: lbIdx >= 0 ? lbIdx : 0,
+                    loadLocalMediaUrl,
+                  });
+                },
+              });
+              attachLocalMediaFallback(img, {
+                url: row.imgUrl,
+                sha256: row.imgSha256,
+                loadLocalMediaUrl,
+              });
+              return img;
+            })()
+          : el('div', { className: 'packs-sku-thumb is-empty' }, '无图');
+
+      return el(
+        'tr',
+        null,
+        el('td', { className: 'packs-sku-img-cell' }, skuImgNode),
+        el(
+          'td',
+          { className: 'ai-sku-spec-cell' },
+          specNameEl,
+          row.display_name && row.display_name !== row.spec
+            ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `原规格：${row.spec}`)
+            : null,
+          specLenWarnEl,
+          row.imgDim ? el('div', { className: 'dash-muted dash-mono', style: { fontSize: '11px' } }, row.imgDim) : null,
+        ),
+        el(
+          'td',
+          { className: 'ai-sku-orig-cell' },
+          el(
+            'div',
+            { className: 'ai-sku-orig-line' },
+            el('span', { className: 'ai-sku-orig-k' }, '采集价：'),
+            el('span', { className: 'ai-mono' }, priceParts.length ? priceParts.join(' / ') : '—'),
+          ),
+          el(
+            'div',
+            { className: 'ai-sku-orig-line' },
+            el('span', { className: 'ai-sku-orig-k' }, '原库存：'),
+            el('span', { className: 'ai-mono' }, row.origStock || '—'),
+          ),
+          el(
+            'div',
+            { className: 'ai-sku-orig-line' },
+            el('span', { className: 'ai-sku-orig-k' }, '库内编码：'),
+            origCodeEl,
+          ),
+        ),
+        editable
+          ? el(
+              'td',
+              { className: 'ai-sku-edit-cell' },
+              el(
+                'div',
+                { className: 'ai-sku-edit-grid' },
+                isPdd
+                  ? (() => {
+                      const dispInp = el('input', {
+                        type: 'text',
+                        className: 'dash-input dash-input-sm',
+                        placeholder: `不含【】且不超过 ${PDD_SKU_SPEC_MAX_LEN} 字`,
+                        value: row.display_name,
+                        dataset: { packSkuField: 'display_name', skuSpec: row.spec },
+                        onInput: (e) => {
+                          row.display_name = e.target.value;
+                          skuDirty = true;
+                          skuMsgTone = '';
+                          updateRow();
+                          syncSkuFooter();
+                        },
+                      });
+                      displayNameInputs.push({ row, input: dispInp, updateRow });
+                      return el(
+                        'label',
+                        { className: 'ai-sku-field' },
+                        el('span', { className: 'ai-sku-field-label' }, `拼多多规格名 (不含【】· ≤${PDD_SKU_SPEC_MAX_LEN}字) *`),
+                        dispInp,
+                      );
+                    })()
+                  : null,
+                el(
+                  'label',
+                  { className: 'ai-sku-field' },
+                  el('span', { className: 'ai-sku-field-label' }, '商家编码 *'),
+                  el('input', {
+                    type: 'text',
+                    className: 'dash-input dash-input-sm dash-mono',
+                    placeholder: '必填商家编码',
+                    value: row.merchant_code,
+                    dataset: { packSkuField: 'merchant_code', skuSpec: row.spec },
+                    onInput: (e) => {
+                      row.merchant_code = e.target.value;
+                      skuDirty = true;
+                      skuMsgTone = '';
+                      updateRow();
+                      syncSkuFooter();
+                    },
+                  }),
+                ),
+                el(
+                  'label',
+                  { className: 'ai-sku-field' },
+                  el('span', { className: 'ai-sku-field-label' }, isPdd ? '拼单价 (¥) *' : '平台售价 (¥) *'),
+                  el('input', {
+                    type: 'text',
+                    inputmode: 'decimal',
+                    className: 'dash-input dash-input-sm dash-mono',
+                    placeholder: '手工填写',
+                    value: row.price,
+                    dataset: { packSkuField: 'price', skuSpec: row.spec },
+                    onInput: (e) => {
+                      row.price = e.target.value;
+                      skuDirty = true;
+                      skuMsgTone = '';
+                      updateRow();
+                      syncSkuFooter();
+                    },
+                  }),
+                ),
+                isPdd
+                  ? el(
+                      'label',
+                      { className: 'ai-sku-field' },
+                      el('span', { className: 'ai-sku-field-label' }, '单买价 (¥)'),
+                      el('input', {
+                        type: 'text',
+                        inputmode: 'decimal',
+                        className: 'dash-input dash-input-sm dash-mono',
+                        placeholder: '选填',
+                        value: row.single_price,
+                        dataset: { packSkuField: 'single_price', skuSpec: row.spec },
+                        onInput: (e) => {
+                          row.single_price = e.target.value;
+                          skuDirty = true;
+                          skuMsgTone = '';
+                          syncSkuFooter();
+                        },
+                      }),
+                    )
+                  : null,
+                el(
+                  'label',
+                  { className: 'ai-sku-field' },
+                  el('span', { className: 'ai-sku-field-label' }, '平台库存 *'),
+                  el('input', {
+                    type: 'text',
+                    inputmode: 'numeric',
+                    className: 'dash-input dash-input-sm dash-mono',
+                    placeholder: '手工填写',
+                    value: row.stock,
+                    dataset: { packSkuField: 'stock', skuSpec: row.spec },
+                    onInput: (e) => {
+                      row.stock = e.target.value;
+                      skuDirty = true;
+                      skuMsgTone = '';
+                      updateRow();
+                      syncSkuFooter();
+                    },
+                  }),
+                ),
+              ),
+            )
+          : el(
+              'td',
+              { className: 'packs-sku-ro-cell' },
+              el(
+                'div',
+                { className: 'packs-sku-ro-grid' },
+                el(
+                  'div',
+                  { className: 'packs-sku-ro-item' },
+                  el('span', { className: 'packs-sku-ro-k' }, '商家编码：'),
+                  el(
+                    'span',
+                    { className: row.merchant_code ? 'ai-mono' : 'ai-sku-missing' },
+                    row.merchant_code || '未填写',
+                  ),
+                ),
+                el(
+                  'div',
+                  { className: 'packs-sku-ro-item' },
+                  el('span', { className: 'packs-sku-ro-k' }, isPdd ? '拼单价：' : '平台售价：'),
+                  el(
+                    'span',
+                    { className: row.price ? 'ai-mono' : 'ai-sku-missing' },
+                    row.price ? `¥${row.price}` : '未填写',
+                  ),
+                ),
+                isPdd && row.single_price
+                  ? el(
+                      'div',
+                      { className: 'packs-sku-ro-item' },
+                      el('span', { className: 'packs-sku-ro-k' }, '单买价：'),
+                      el('span', { className: 'ai-mono' }, `¥${row.single_price}`),
+                    )
+                  : null,
+                el(
+                  'div',
+                  { className: 'packs-sku-ro-item' },
+                  el('span', { className: 'packs-sku-ro-k' }, '平台库存：'),
+                  el(
+                    'span',
+                    { className: row.stock !== '' ? 'ai-mono' : 'ai-sku-missing' },
+                    row.stock !== '' ? row.stock : '未填写',
+                  ),
+                ),
+              ),
+            ),
+        el('td', { className: 'ai-sku-state-cell' }, stateTagEl),
+      );
+    });
+
+    if (editable) {
+      syncSkuFooter();
+    }
+
+    return el(
+      'section',
+      { className: 'dash-card packs-section', dataset: { section: 'main_and_sku' } },
+      el(
+        'div',
+        { className: 'packs-section-header' },
+        el(
+          'div',
+          { className: 'packs-section-title-wrap' },
+          el('span', { className: 'packs-step-num' }, '2'),
+          el('h3', { className: 'dash-card-heading' }, '主图、SKU 图与 SKU 资料'),
+          el(
+            'span',
+            { className: 'dash-muted', style: { fontSize: '12px' } },
+            editable
+              ? '主图默认沿用原始顺序；SKU 图与价格/编码/库存逐行核对'
+              : '主图与 SKU 图点击可放大预览；点击右上角「编辑」可修改价格、编码与库存',
+          ),
+        ),
+        editable && onOpenDam
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => onOpenDam(),
+              },
+              '管理原始素材 →',
+            )
+          : null,
+      ),
+      renderThumbStrip('1:1 主图', '按原始采集顺序，需 ≥800×800px', main1x1, { checkMainMin: true }),
+      renderThumbStrip('3:4 主图', '按原始采集顺序', main3x4),
+      main1x1.length === 0 && main3x4.length === 0
+        ? el('div', { className: 'dash-empty', style: { padding: '14px' } }, '当前暂无在用主图，请前往原始素材库检查或补充上传。')
+        : null,
+      el(
+        'div',
+        { className: 'packs-sku-block' },
+        el(
+          'div',
+          { className: 'packs-media-head' },
+          el('strong', null, `SKU 图与 SKU 资料 (${skuRows.length})`),
+          el(
+            'span',
+            { className: 'dash-muted', style: { fontSize: '12px' } },
+            editable
+              ? '点击 SKU 图可放大查看；AI 整理会自动将已采集编码/原价/库存写入空项（不覆盖已手改项）'
+              : '点击 SKU 图可放大查看',
+          ),
+          editable && isPdd && skuRows.some((r) => PDD_SKU_FORBIDDEN_CHAR_RE.test(String(r.display_name || r.spec || '')))
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm packs-strip-brackets-btn',
+                  style: { marginLeft: 'auto' },
+                  title: '一键移除拼多多规格名中的禁用字符【】，改为空格分隔，确认后点击保存生效',
+                  onClick: () => {
+                    let changed = 0;
+                    for (const item of displayNameInputs) {
+                      const raw = String(item.row.display_name || item.row.spec || '');
+                      if (!PDD_SKU_FORBIDDEN_CHAR_RE.test(raw)) continue;
+                      const cleaned = raw.replace(/【/g, ' ').replace(/】/g, ' ').replace(/\s+/g, ' ').trim();
+                      item.row.display_name = cleaned;
+                      item.input.value = cleaned;
+                      item.updateRow();
+                      changed += 1;
+                    }
+                    if (changed > 0) {
+                      skuDirty = true;
+                      skuMsgTone = '';
+                      syncSkuFooter();
+                    }
+                  },
+                },
+                '一键去除【】',
+              )
+            : null,
+          editable && skuRows.length > 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm',
+                  style:
+                    isPdd && skuRows.some((r) => PDD_SKU_FORBIDDEN_CHAR_RE.test(String(r.display_name || r.spec || '')))
+                      ? {}
+                      : { marginLeft: 'auto' },
+                  title: '将左栏已采集的编码、原价、原库存一键填入当前平台空白项（不覆盖已填项）',
+                  onClick: async () => {
+                    const seeded = await syncCollectedSkuFactsToDraft(activePlatform);
+                    notice = seeded.filledFields > 0
+                      ? { tone: 'ok', text: `已将 ${seeded.filledSkus} 条 SKU 的已采集编码/原价/库存填入当前平台草稿（共 ${seeded.filledFields} 项）` }
+                      : { tone: 'ok', text: '当前平台 SKU 编码/售价/库存均已填写，无需重复填入' };
+                    render();
+                  },
+                },
+                '填入采集编码/原价/库存',
+              )
+            : null,
+        ),
+        skuRows.length === 0
+          ? el('div', { className: 'dash-empty', style: { padding: '14px' } }, '当前商品暂无启用中的 SKU。')
+          : el(
+              'div',
+              { className: 'packs-sku-table-wrap' },
+              el(
+                'table',
+                { className: 'dash-table dash-table-compact ai-sku-review-table' },
+                el(
+                  'thead',
+                  null,
+                  el(
+                    'tr',
+                    null,
+                    el('th', null, 'SKU 图'),
+                    el('th', null, '规格名'),
+                    el('th', null, '原始资料（来源采集）'),
+                    el('th', null, editable ? '当前平台资料（可直接修改）' : '当前平台资料'),
+                    el('th', null, '状态'),
+                  ),
+                ),
+                el('tbody', null, ...skuTableBody),
+              ),
+              editable ? skuStatusEl : null,
+            ),
+      ),
+      // SKU 下方独立视频区域（支持直接播放与全屏灯箱播放）
+      el(
+        'div',
+        { className: 'packs-video-block', dataset: { block: 'video_area' } },
+        el(
+          'div',
+          { className: 'packs-media-head' },
+          el('strong', null, `商品视频 (${videoAssets.length})`),
+          el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '按本地库实有视频映射，支持直接播放与放大播放'),
+        ),
+        videoAssets.length === 0
+          ? el(
+              'div',
+              { className: 'packs-video-empty' },
+              el('span', { className: 'dash-muted' }, '当前商品暂无视频素材（发布时将保持留空，绝不伪造）。'),
+              editable && onOpenDam
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      onClick: () => onOpenDam(),
+                    },
+                    '去素材库上传视频 →',
+                  )
+                : null,
+            )
+          : el(
+              'div',
+              { className: 'packs-video-grid' },
+              ...videoAssets.map((asset, idx) => {
+                const url = getAssetPreviewUrl(asset, resolveMediaUrl);
+                const sizeMb =
+                  Number(asset.size_bytes) > 0
+                    ? `${(Number(asset.size_bytes) / (1024 * 1024)).toFixed(2)} MB`
+                    : '';
+                const videoEl = el('video', {
+                  ...(url ? { src: url } : {}),
+                  controls: true,
+                  playsinline: true,
+                  preload: 'metadata',
+                  className: 'packs-video-player',
+                });
+                attachLocalMediaFallback(videoEl, {
+                  url,
+                  sha256: asset.sha256 || '',
+                  loadLocalMediaUrl,
+                });
+                const videoLbItems = toLightboxItems(videoAssets, '商品视频');
+                return el(
+                  'div',
+                  { className: 'packs-video-card' },
+                  videoEl,
+                  el(
+                    'div',
+                    { className: 'packs-video-meta' },
+                    el(
+                      'div',
+                      { className: 'packs-video-name' },
+                      el('span', { className: 'dash-mono' }, `#${idx + 1}`),
+                      el('span', { className: 'packs-video-fn', title: asset.filename || '' }, asset.filename || '商品视频'),
+                      sizeMb ? el('span', { className: 'dash-muted dash-mono' }, sizeMb) : null,
+                    ),
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-sm packs-video-zoom-btn',
+                        onClick: () =>
+                          openMediaLightbox({
+                            items: videoLbItems,
+                            startIndex: idx,
+                            loadLocalMediaUrl,
+                          }),
+                      },
+                      '放大播放',
+                    ),
+                  ),
+                );
+              }),
+            ),
+      ),
+    );
+  }
+
+  /**
+   * 区块 3：详情图
+   */
+  function renderDetailSection({ editable = true } = {}) {
+    const allAssets = Array.isArray(product?.assets) ? product.assets : [];
+    const detailAll = allAssets.filter((a) => a && a.role === 'detail');
+    const detailActive = sortByPosition(detailAll.filter((a) => a.disposition !== 'exclude'));
+    const excludedCount = detailAll.length - detailActive.length;
+
+    return el(
+      'section',
+      { className: 'dash-card packs-section', dataset: { section: 'detail_images' } },
+      el(
+        'div',
+        { className: 'packs-section-header' },
+        el(
+          'div',
+          { className: 'packs-section-title-wrap' },
+          el('span', { className: 'packs-step-num' }, '3'),
+          el('h3', { className: 'dash-card-heading' }, `详情图 (${detailActive.length})`),
+          excludedCount > 0
+            ? el('span', { className: 'dash-tag' }, `已排除 ${excludedCount} 张`)
+            : null,
+          el(
+            'span',
+            { className: 'dash-muted', style: { fontSize: '12px' } },
+            activePlatform === 'pdd'
+              ? '按原始顺序排布 · 不限制高度 ≥800px · 严禁混入 SKU 图'
+              : '按原始顺序排布 · 严禁混入 SKU 图',
+          ),
+        ),
+        editable && onOpenDam
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => onOpenDam(),
+              },
+              '去素材库调整 →',
+            )
+          : null,
+      ),
+      detailActive.length === 0
+        ? el('div', { className: 'dash-empty', style: { padding: '16px' } }, '当前暂无在用详情图。')
+        : (() => {
+            const detailLbItems = detailActive.map((asset, idx) => ({
+              type: 'image',
+              url: getAssetPreviewUrl(asset, resolveMediaUrl),
+              sha256: asset.sha256 || '',
+              title: `详情图 #${idx + 1}${asset.filename ? ` · ${asset.filename}` : ''}`,
+              subtitle: getAssetDimText(asset),
+            }));
+            return el(
+              'div',
+              { className: 'packs-thumb-grid packs-detail-grid' },
+              ...detailActive.map((asset, idx) => {
+                const url = getAssetPreviewUrl(asset, resolveMediaUrl);
+                const imgNode =
+                  url || asset.sha256
+                    ? el('img', {
+                        ...(url ? { src: url } : {}),
+                        alt: asset.filename || `详情图 #${idx + 1}`,
+                        loading: 'lazy',
+                      })
+                    : el('div', { className: 'packs-thumb-placeholder' }, `#${idx + 1}`);
+                if (imgNode.tagName === 'IMG') {
+                  attachLocalMediaFallback(imgNode, {
+                    url,
+                    sha256: asset.sha256 || '',
+                    loadLocalMediaUrl,
+                  });
+                }
+                return el(
+                  'div',
+                  {
+                    className: 'packs-thumb-card is-zoomable',
+                    title: '点击放大查看',
+                    onClick: () =>
+                      openMediaLightbox({
+                        items: detailLbItems,
+                        startIndex: idx,
+                        loadLocalMediaUrl,
+                      }),
+                  },
+                  el(
+                    'div',
+                    { className: 'packs-thumb-media' },
+                    imgNode,
+                    el('span', { className: 'packs-thumb-index dash-mono' }, `#${idx + 1}`),
+                  ),
+                  el(
+                    'div',
+                    { className: 'packs-thumb-meta dash-mono' },
+                    el('span', null, getAssetDimText(asset)),
+                  ),
+                );
+              }),
+            );
+          })(),
+    );
+  }
+
+  function render() {
+    clearNode(root);
+    const isEditMode = mode === 'edit';
+    root.className = `packs-root ${isEditMode ? 'is-edit-mode' : 'is-view-mode'}`;
+
+    const platInfo = PLATFORM_URLS[activePlatform];
+    const draft = ensureDraft(activePlatform);
+    const pack = packCache[activePlatform];
+    const packInner = pack?.pack && typeof pack.pack === 'object' ? pack.pack : (pack || {});
+    const diag = pack?.diagnostics && typeof pack.diagnostics === 'object' ? pack.diagnostics : {};
+    const mappings = mappingCache[activePlatform] || [];
+    const activeProposal = isEditMode ? proposalsByPlatform[activePlatform] || null : null;
+
+    const passedChecks = pack?.passed_checks || diag.passed || [];
+    const rawBlockingGaps = pack?.blocking_gaps || diag.blocking || diag.blocking_issues || pack?.gaps || [];
+    // 实时暴漏拼多多 SKU 规格名禁用字符【】与超 20 字硬上限问题（无论是否已重新打包，在资料准备期立刻醒目提示）
+    const livePddSpecGaps = [];
+    if (activePlatform === 'pdd') {
+      const draftSkus = Array.isArray(draft.skus) ? draft.skus : [];
+      const draftByKey = new Map();
+      for (const item of draftSkus) {
+        if (!item || typeof item !== 'object') continue;
+        if (item.sku_id) draftByKey.set(String(item.sku_id), item);
+        if (item.spec) draftByKey.set(String(item.spec), item);
+      }
+      const aiDispMap =
+        draft?.ai_confirmed_patch?.sku_display_updates &&
+        typeof draft.ai_confirmed_patch.sku_display_updates === 'object'
+          ? draft.ai_confirmed_patch.sku_display_updates
+          : {};
+      const existingGapSig = new Set(
+        rawBlockingGaps
+          .filter((g) => g && typeof g === 'object' && (g.code === 'pdd_sku_spec_too_long' || g.code === 'pdd_sku_spec_forbidden_chars'))
+          .map((g) => `${g.code}:${String(g.sku_id || g.spec || '')}`),
+      );
+      for (let i = 0; i < getActiveCoreSkus().length; i += 1) {
+        const s = getActiveCoreSkus()[i];
+        const sid = String(s.sku_id || `sku_${i + 1}`);
+        const origSpec = String(s.spec || s.spec_label || '').trim();
+        const dEnt = draftByKey.get(sid) || draftByKey.get(origSpec) || {};
+        const aiDisp =
+          typeof aiDispMap[sid] === 'string'
+            ? aiDispMap[sid].trim()
+            : (typeof aiDispMap[origSpec] === 'string' ? aiDispMap[origSpec].trim() : '');
+        const effSpec = String(dEnt.display_name || aiDisp || origSpec).trim();
+        if (
+          PDD_SKU_FORBIDDEN_CHAR_RE.test(effSpec) &&
+          !existingGapSig.has(`pdd_sku_spec_forbidden_chars:${sid}`) &&
+          !existingGapSig.has(`pdd_sku_spec_forbidden_chars:${effSpec}`)
+        ) {
+          livePddSpecGaps.push({
+            code: 'pdd_sku_spec_forbidden_chars',
+            sku_id: sid,
+            spec: effSpec,
+            message: `SKU 规格名「${effSpec}」包含拼多多禁用字符【】（发布页录入会被拒绝清空），请移除【】`,
+          });
+        }
+        if (
+          effSpec.length > PDD_SKU_SPEC_MAX_LEN &&
+          !existingGapSig.has(`pdd_sku_spec_too_long:${sid}`) &&
+          !existingGapSig.has(`pdd_sku_spec_too_long:${effSpec}`)
+        ) {
+          livePddSpecGaps.push({
+            code: 'pdd_sku_spec_too_long',
+            sku_id: sid,
+            spec: effSpec,
+            message: `SKU 规格名「${effSpec}」共 ${effSpec.length} 字，超出拼多多 ${PDD_SKU_SPEC_MAX_LEN} 字硬上限（发布页录入会被清空），请缩短至 ≤${PDD_SKU_SPEC_MAX_LEN} 字`,
+          });
+        }
+      }
+    }
+    const blockingGaps = [...rawBlockingGaps, ...livePddSpecGaps];
+    const currentCoreRev = Number(product?.revision || 0);
+    const packCoreRev = Number(packInner?.core_revision || pack?.core_revision || 0);
+    const isCoreStale = Boolean(pack && currentCoreRev > 0 && packCoreRev > 0 && currentCoreRev > packCoreRev);
+    const folderName =
+      draft.folder_name ||
+      packInner?.folder_name ||
+      pack?.folder_name ||
+      pack?.material_folder ||
+      `${product?.specific_model || product?.model_code || coreId}`;
+
+    let pddPriceHelper = null;
+    let categoryField = null;
+    if (isEditMode) {
+      pddPriceHelper = activePlatform === 'pdd' ? createPddPriceHelper(draft) : null;
+      categoryField = createCategoryTreeField({
+        value: draft.category,
+        paths: categoryPaths,
+        onChange: (nextCategory) => {
+          draft.category = nextCategory;
+          categoryField._onDirty?.();
+        },
+        onSavePaths: async (nextPaths) => {
+          categoryPaths = saveCategoryPaths
+            ? await saveCategoryPaths(nextPaths)
+            : await saveStoredCategoryPaths(nextPaths);
+        },
+      });
+      categoryField.element.className = 'dash-field dash-field-full cat-field-root';
+      activeCategoryField = categoryField;
+    } else {
+      activeCategoryField = null;
+      activeFloatingSync = null;
+      activeSkuCommitter = null;
+      activeSkuIsDirty = () => false;
+    }
+
+    const noticeEl = el('div', { className: 'dash-notice', style: { display: 'none' } }, '');
+    const syncNotice = () => {
+      if (notice && notice.text) {
+        noticeEl.className = `dash-notice ${notice.tone || ''}`;
+        noticeEl.textContent = notice.text;
+        noticeEl.style.display = '';
+      } else {
+        noticeEl.className = 'dash-notice';
+        noticeEl.textContent = '';
+        noticeEl.style.display = 'none';
+      }
+    };
+    activeNoticeSync = syncNotice;
+    syncNotice();
+
+    appendChildren(
+      root,
+      ...[
+        // 三平台子分栏（按 PDD → TB → JD 顺序）
+        el(
+          'div',
+          { className: 'packs-subtabs' },
+          ...PLATFORM_ORDER.map((plat, idx) => {
+            const info = PLATFORM_URLS[plat];
+            const hasPlatPack = Boolean(packCache[plat] || product?.packs?.[plat]);
+            return el(
+              'button',
+              {
+                type: 'button',
+                className: `packs-subtab ${activePlatform === plat ? 'is-active' : ''}`,
+                onClick: () => {
+                  if (plat === activePlatform) return;
+                  if (typeof onNavigateMode === 'function') {
+                    switchMode(mode, plat);
+                    return;
+                  }
+                  activePlatform = plat;
+                  infoDirty = false;
+                  floatingError = '';
+                  notice = null;
+                  void fetchPlatformData(plat);
+                },
+              },
+              el('span', { className: `plat-dot plat-${plat}` }),
+              `${idx + 1}. ${info.label}`,
+              el('span', { className: 'dash-mono dash-muted' }, hasPlatPack ? '已保存' : '未生成'),
+            );
+          }),
+        ),
+
+        noticeEl,
+
+        isCoreStale
+          ? el(
+              'div',
+              { className: 'dash-notice warn' },
+              isEditMode
+                ? `检测到原始素材或基础资料已更新（核心 r${currentCoreRev} > 资料包 r${packCoreRev}）：请点击底部「确认保存并生成 ${platInfo.label} 资料包」同步最新原件（不会覆盖已填价格/类目/商家编码）。若该商品已发布，可先点下方「切换 v2 目录」隔离新版素材空间目录。`
+                : `检测到原始素材或基础资料已更新（核心 r${currentCoreRev} > 资料包 r${packCoreRev}）：请点击右上角「编辑」进入编辑页同步最新原件并重新生成资料包。`,
+            )
+          : null,
+
+        // 顶部工作区栏：浏览态展示「编辑」入口；编辑态展示返回浏览 + AI 规范预整理
+        // 单行极简操作栏（合并状态、目录、两阶段入口与编辑/AI 动作，告别双卡堆叠与重复文案）
+        el(
+          'div',
+          { className: `packs-action-bar ${isEditMode ? 'is-edit' : 'is-view'}` },
+          el(
+            'div',
+            { className: 'packs-action-left' },
+            isEditMode && !hideInlineBackBtn
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dash-btn dash-btn-sm packs-back-view-btn',
+                    onClick: () => switchMode('view', activePlatform),
+                  },
+                  '← 返回',
+                )
+              : null,
+            isEditMode
+              ? el('span', { className: 'dash-tag packs-mode-tag' }, `编辑 ${platInfo.label}`)
+              : null,
+            blockingGaps.length > 0
+              ? el(
+                  'span',
+                  { className: 'dash-tag tag-danger' },
+                  `${blockingGaps.length} 项待补`,
+                )
+              : pack
+                ? el(
+                    'span',
+                    {
+                      className: 'dash-tag tag-ok',
+                      title: passedChecks.length
+                        ? `无阻塞性缺口（已通过 ${passedChecks.length} 项校验）`
+                        : '无阻塞性缺口',
+                    },
+                    '✓ 就绪',
+                  )
+                : el('span', { className: 'dash-tag' }, loadingPack ? '加载中...' : '未生成'),
+            isCoreStale
+              ? el(
+                  'span',
+                  {
+                    className: 'dash-tag tag-warn dash-mono',
+                    title: `核心资料库已更新至 r${currentCoreRev}，当前资料包基于 r${packCoreRev}，请重新整理以同步最新素材/文件名`,
+                  },
+                  `原件已变更 (r${currentCoreRev} > r${packCoreRev})`,
+                )
+              : null,
+            ...(isEditMode
+              ? [
+                  el('input', {
+                    type: 'text',
+                    className: 'dash-input dash-input-sm packs-folder-input',
+                    placeholder: '核心素材目录，如 示例品牌 > BCT0208 > v2',
+                    title: '该商品在平台图片/素材空间的核心目录（支持多级路径；素材空间页点击「锁定当前目录」也会自动同步到此）',
+                    value: draft.folder_name || folderName || '',
+                    onInput: (e) => {
+                      draft.folder_name = e.target.value;
+                    },
+                    onBlur: async () => {
+                      const trimmed = String(draft.folder_name || '').trim();
+                      await onSaveDraft?.(coreId, activePlatform, { folder_name: trimmed });
+                      await fetchPlatformData(activePlatform);
+                    },
+                  }),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      title: '针对已发布商品：将核心素材目录切换为下一版本目录（如 > v2），实现与旧版映射完全隔离',
+                      onClick: async () => {
+                        const nextFolder = suggestNextVersionFolder(draft.folder_name || folderName);
+                        draft.folder_name = nextFolder;
+                        await onSaveDraft?.(coreId, activePlatform, { folder_name: nextFolder });
+                        notice = {
+                          tone: 'ok',
+                          text: `已将核心素材目录切换为「${nextFolder}」，在素材空间进入该目录并点「锁定当前目录」即可独立上传新版素材`,
+                        };
+                        await fetchPlatformData(activePlatform);
+                      },
+                    },
+                    '切换 v2 目录',
+                  ),
+                ]
+              : [
+                  el(
+                    'span',
+                    {
+                      className: 'packs-folder-readonly dash-mono',
+                      title: `核心素材目录：${folderName}`,
+                    },
+                    folderName,
+                  ),
+                ]),
+          ),
+          el(
+            'div',
+            { className: 'packs-action-btns' },
+            ...(isEditMode
+              ? [
+                  cachedAiModels.length > 0 && onSwitchAiModel
+                    ? (() => {
+                        const opts = cachedAiModels.includes(activeAiModel)
+                          ? cachedAiModels
+                          : activeAiModel
+                            ? [activeAiModel, ...cachedAiModels]
+                            : cachedAiModels;
+                        const sel = el(
+                          'select',
+                          {
+                            className: 'dash-select dash-mono packs-model-select',
+                            title: '快捷切换已缓存的 AI 文本整理模型',
+                            disabled: switchingModel || runningAi,
+                            onChange: (e) => void handleQuickSwitchModel(e.target.value),
+                          },
+                          ...opts.map((id) =>
+                            el('option', { value: id, selected: id === activeAiModel }, id),
+                          ),
+                        );
+                        sel.value = activeAiModel;
+                        return sel;
+                      })()
+                    : null,
+                  typeof onCreateAiProposal === 'function'
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm dash-btn-ai',
+                          disabled: runningAi || compiling || switchingModel,
+                          onClick: () => void handleRunAiPreOrganize(),
+                        },
+                        runningAi ? 'AI 整理中...' : '✨ AI 预整理',
+                      )
+                    : null,
+                ]
+              : [
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
+                      onClick: () => {
+                        const base = platInfo.materialSpace;
+                        const sep = base.includes('?') ? '&' : '?';
+                        onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                      },
+                    },
+                    '素材空间上传',
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      title: `打开 ${platInfo.label} 发布页填充（${platInfo.endpointNote}）`,
+                      onClick: () => {
+                        const base = platInfo.publish;
+                        const sep = base.includes('?') ? '&' : '?';
+                        onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                      },
+                    },
+                    '发布页填充',
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm dash-btn-primary packs-enter-edit-btn',
+                      onClick: () => switchMode('edit', activePlatform),
+                    },
+                    '编辑',
+                  ),
+                ]),
+          ),
+        ),
+
+        // 仅存在阻塞性缺口时才展示紧凑告警条（无缺口时零多余白卡）
+        blockingGaps.length > 0
+          ? el(
+              'div',
+              { className: 'packs-gaps-banner' },
+              ...blockingGaps.map((gap) =>
+                el(
+                  'div',
+                  { className: 'packs-diag-item is-block' },
+                  `✗ ${typeof gap === 'string' ? gap : gap.message || gap.reason || JSON.stringify(gap)}`,
+                ),
+              ),
+            )
+          : null,
+
+        // AI 显著对比确认卡片抽屉（仅编辑页展示，按当前平台隔离，避免跨平台串显）
+        activeProposal
+          ? el(
+              'div',
+              { className: 'packs-ai-drawer' },
+              renderAiDiffCards({
+                proposal: activeProposal,
+                product,
+                draft,
+                platform: activePlatform,
+                resolveMediaUrl,
+                onSaveSkuReview: handleSaveSkuReview,
+                onClose: () => {
+                  delete proposalsByPlatform[activePlatform];
+                  render();
+                },
+                onConfirm: async (confirmPayload) => {
+                  await onConfirmAiProposal?.(confirmPayload);
+                  delete proposalsByPlatform[activePlatform];
+                  packPendingByPlatform[activePlatform] = true;
+                  notice = {
+                    tone: 'ok',
+                    text: `已采纳您勾选的 ${confirmPayload.confirmed_card_ids.length} 项 AI 变更至草稿配置，请点击底部悬浮栏保存并生成最新资料包。`,
+                  };
+                  await fetchPlatformData(activePlatform);
+                },
+              }).element,
+            )
+          : null,
+
+        // ① 商品资料（必填 / 选填）
+        isEditMode
+          ? renderInfoSection(platInfo, draft, categoryField, pddPriceHelper)
+          : renderInfoViewSection(platInfo, draft),
+
+        // ② 主图、SKU 图与 SKU 资料
+        renderMainAndSkuSection(draft, { editable: isEditMode }),
+
+        // ③ 详情图
+        renderDetailSection({ editable: isEditMode }),
+
+        // 底部轻量折叠区：素材空间远端映射
+        el(
+          'section',
+          { className: 'dash-card packs-mappings-card' },
+          el(
+            'div',
+            { className: 'packs-section-header', style: { marginBottom: mappingsExpanded ? '10px' : '0' } },
+            el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `素材空间远端映射 (${mappings.length})`),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => {
+                  mappingsExpanded = !mappingsExpanded;
+                  render();
+                },
+              },
+              mappingsExpanded ? '收起' : '展开查看',
+            ),
+          ),
+          mappingsExpanded
+            ? mappings.length === 0
+              ? el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, '暂无远端素材映射记录。上传至商品专属文件夹后会自动回写映射实现幂等跳过。')
+              : el(
+                  'table',
+                  { className: 'dash-table dash-table-compact' },
+                  el(
+                    'thead',
+                    null,
+                    el(
+                      'tr',
+                      null,
+                      el('th', null, '角色'),
+                      el('th', null, '本地 SHA-256'),
+                      el('th', null, '专属文件夹'),
+                      el('th', null, '远端 ID'),
+                    ),
+                  ),
+                  el(
+                    'tbody',
+                    null,
+                    ...mappings.slice(0, 20).map((m) =>
+                      el(
+                        'tr',
+                        null,
+                        el('td', null, m.role || '—'),
+                        el('td', { className: 'dash-mono' }, String(m.local_sha256 || m.sha256 || '').slice(0, 10)),
+                        el('td', { className: 'dash-mono' }, m.folder_name || '—'),
+                        el('td', { className: 'dash-mono' }, m.remote_id || m.remote_name || '已上传'),
+                      ),
+                    ),
+                  ),
+                )
+            : null,
+        ),
+
+        // 窗口底部悬浮确认栏：仅在编辑页展示，PDD / 淘宝千牛 / 京东京麦统一在此确认保存并生成资料包
+        isEditMode
+          ? (() => {
+              const floatingBarEl = el('div', { className: 'packs-floating-compile-bar' });
+              const floatingHintEl = el('span', { className: 'dash-save-hint' }, '');
+              const floatingBtnEl = el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-primary packs-floating-confirm-btn',
+                  disabled: compiling || runningAi,
+                  onClick: () => void handleManualCompile(),
+                },
+                '',
+              );
+
+              const syncFloating = () => {
+                const hasUnsaved = Boolean(infoDirty || activeSkuIsDirty() || packPendingByPlatform[activePlatform]);
+                const needsConfirm = Boolean(!pack || isCoreStale || hasUnsaved);
+                floatingBarEl.className = `packs-floating-compile-bar ${needsConfirm ? 'is-dirty' : ''}`;
+                floatingBtnEl.disabled = compiling || runningAi;
+                floatingBtnEl.className = `dash-btn packs-floating-confirm-btn ${needsConfirm ? 'dash-btn-save-dirty' : 'dash-btn-primary'}`;
+                floatingBtnEl.textContent = compiling
+                  ? `正在保存并生成 ${platInfo.label} 资料包...`
+                  : `确认保存并生成 ${platInfo.label} 资料包`;
+                if (floatingError) {
+                  floatingHintEl.className = 'dash-save-hint is-err';
+                  floatingHintEl.textContent = floatingError;
+                } else {
+                  floatingHintEl.className = `dash-save-hint ${needsConfirm ? 'is-dirty' : ''}`;
+                  floatingHintEl.textContent = !pack
+                    ? `● 尚未生成 ${platInfo.label} 资料包，核对完资料后请点右侧确认生成`
+                    : isCoreStale
+                      ? `● 原始素材已更新 (r${currentCoreRev} > r${packCoreRev})，请点击右侧重新保存并生成`
+                      : hasUnsaved
+                        ? `● 有未保存修改，点击右侧统一保存商品资料、SKU 价库并生成资料包`
+                        : `${platInfo.label} 资料包已就绪`;
+                }
+              };
+              activeFloatingSync = syncFloating;
+              syncFloating();
+
+              floatingBarEl.append(
+                el(
+                  'div',
+                  { className: 'packs-floating-left' },
+                  el('span', { className: `plat-dot plat-${activePlatform}` }),
+                  el('span', { className: 'packs-floating-title' }, `${platInfo.label} 资料包保存确认`),
+                  pack
+                    ? el('span', { className: 'dash-tag tag-ok' }, '已保存')
+                    : el('span', { className: 'dash-tag tag-warn' }, '未生成'),
+                  floatingHintEl,
+                ),
+                el(
+                  'div',
+                  { className: 'packs-floating-actions' },
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn packs-floating-back-btn',
+                      disabled: compiling,
+                      onClick: () => switchMode('view', activePlatform),
+                    },
+                    '返回浏览',
+                  ),
+                  floatingBtnEl,
+                ),
+              );
+              return floatingBarEl;
+            })()
+          : null,
+      ].filter(Boolean),
+    );
+  }
+
+  void initCategoryPaths();
+  void fetchPlatformData(activePlatform);
+  void loadAiModelContext();
+  return root;
+}

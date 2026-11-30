@@ -1,0 +1,1299 @@
+/**
+ * 阶段二：三平台商品发布页顶部填充条（Shadow DOM）
+ *
+ * 适配顺序：拼多多（PDD）→ 淘宝千牛（TB）→ 京东（JD）
+ * 最高优先级安全护栏：
+ * 1. 进入发布页立即执行只读 detectContext()，若为在售（onsale）或审核中（under_review），顶条自动切红色只读锁并禁用全部写入按钮；
+ * 2. 严禁使用 innerHTML，仅使用 dom_primitives.js 的 el() / clearNode()；
+ * 3. 基础/SKU 本地快填与图片/视频空间选图按模块执行（已移除主动限流等待，仅保留同店铺串行与被动风控熔断）；
+ * 4. 严禁自动点击保存草稿、放入仓库、提交或发布上架按钮，仅支持用户人工保存后被动记录草稿回执。
+ */
+
+(() => {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.getURL || typeof document === 'undefined') {
+    return;
+  }
+
+  const HOST_ID = 'sp-publish-fill-bar';
+  if (document.getElementById(HOST_ID)) return;
+
+  function detectPlatformFromUrl(href) {
+    const s = String(href || '');
+    if (/mms\.pinduoduo\.com/i.test(s)) return 'pdd';
+    if (/item\.upload\.taobao\.com|taobao\.com/i.test(s)) return 'tb';
+    if (/wares-jdm\.jd\.com/i.test(s)) return 'jd';
+    return '';
+  }
+
+  function sendSwMessage(payload) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(payload, (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+            return;
+          }
+          resolve(resp || { ok: false, error: 'empty_response' });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: String(err?.message || err) });
+      }
+    });
+  }
+
+  async function initPublishBar() {
+    const platform = detectPlatformFromUrl(location.href);
+    if (!platform) return;
+
+    const [{ FEATURE_KEYS }, { ensureContentFeatureOrWait }] = await Promise.all([
+      import(chrome.runtime.getURL('shared/protocol.js')),
+      import(chrome.runtime.getURL('shared/feature_gate.js')),
+    ]);
+    await ensureContentFeatureOrWait({
+      featureKey: FEATURE_KEYS.PLATFORM_PUBLISH,
+      hostId: HOST_ID,
+    });
+
+    const [
+      { createShadowBar },
+      { el },
+      { MSG, PLATFORM_URLS },
+      { RiskGate, RiskBreakerError },
+      { startRiskSentinel },
+      { LISTING_STATE, normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
+      {
+        hasCompiledPackResponse,
+        resolvePublishReadiness,
+        getPublishActionStates,
+        getTopBadgeSpec,
+        renderReadinessPill,
+      },
+      adapterMod,
+    ] = await Promise.all([
+      import(chrome.runtime.getURL('content/shadow_bar.js')),
+      import(chrome.runtime.getURL('shared/dom_primitives.js')),
+      import(chrome.runtime.getURL('shared/protocol.js')),
+      import(chrome.runtime.getURL('shared/risk_gate.js')),
+      import(chrome.runtime.getURL('content/risk_sentinel.js')),
+      import(chrome.runtime.getURL('content/publish/adapters/base_adapter.js')),
+      import(chrome.runtime.getURL('content/publish/publish_readiness.js')),
+      import(chrome.runtime.getURL(`content/publish/adapters/${platform}_adapter.js`)),
+    ]);
+
+    const adapter =
+      platform === 'pdd'
+        ? adapterMod.createPddAdapter()
+        : platform === 'tb'
+          ? adapterMod.createTbAdapter()
+          : adapterMod.createJdAdapter();
+
+    const FALLBACK_SHOP_IDS = new Set([
+      '',
+      'default',
+      '拼多多当前店铺',
+      'pdd_current_shop',
+      '淘宝当前店铺',
+      '淘宝/千牛当前店铺',
+      'tb_current_shop',
+      '京东当前店铺',
+      '京东/京麦当前店铺',
+      'jd_current_shop',
+    ]);
+
+    // 最高优先级：进入页面立即只读判定商品状态
+    const ctx = adapter.detectContext(document, location.href);
+    const shopKey = `${platform}:${ctx.shopId || 'default'}`;
+    const platformInfo = PLATFORM_URLS[platform] || {
+      label: platform.toUpperCase(),
+      materialSpace: '',
+      endpointNote: '保存草稿（严禁自动上架）',
+    };
+
+    const LISTING_STATE_LABELS = {
+      [LISTING_STATE.NEW]: '新建态',
+      [LISTING_STATE.DRAFT]: '草稿态',
+      [LISTING_STATE.ONSALE]: '在售只读锁',
+      [LISTING_STATE.UNDER_REVIEW]: '审核中只读锁',
+      [LISTING_STATE.UNKNOWN]: '状态待确认',
+    };
+
+    function getListingStateLabel(listingState = ctx.listingState) {
+      return LISTING_STATE_LABELS[listingState] || '发布页';
+    }
+
+    function refreshPageContext({ rerender = false } = {}) {
+      let changed = false;
+      try {
+        const latest = adapter.detectContext(document, location.href);
+        if (!latest) return ctx;
+
+        const currentId = String(ctx.shopId || '').trim();
+        const nextId = String(latest.shopId || '').trim();
+        if (nextId && (!FALLBACK_SHOP_IDS.has(nextId) || FALLBACK_SHOP_IDS.has(currentId)) && nextId !== currentId) {
+          ctx.shopId = nextId;
+          changed = true;
+        }
+        if (latest.shopName && latest.shopName !== ctx.shopName && (!FALLBACK_SHOP_IDS.has(latest.shopName) || FALLBACK_SHOP_IDS.has(ctx.shopName))) {
+          ctx.shopName = latest.shopName;
+          const titleEl = bar?.barEl?.querySelector?.('.sp-title');
+          if (titleEl) {
+            titleEl.textContent = `${platformInfo.label} · ${ctx.shopName}`;
+          }
+          changed = true;
+        }
+        if (latest.goodsId !== ctx.goodsId) {
+          ctx.goodsId = latest.goodsId;
+        }
+        if (latest.draftId !== ctx.draftId) {
+          ctx.draftId = latest.draftId;
+        }
+        if (latest.listingState && latest.listingState !== ctx.listingState) {
+          ctx.listingState = latest.listingState;
+          changed = true;
+        }
+        const nextLocked = Boolean(latest.readOnlyLocked);
+        if (nextLocked !== state.readOnlyLocked) {
+          state.readOnlyLocked = nextLocked;
+          ctx.readOnlyLocked = nextLocked;
+          changed = true;
+        }
+        if (nextLocked && latest.lockReason && latest.lockReason !== state.lockReason) {
+          state.lockReason = latest.lockReason;
+          ctx.lockReason = latest.lockReason;
+          changed = true;
+        } else if (!nextLocked && state.lockReason) {
+          state.lockReason = '';
+          ctx.lockReason = '';
+          changed = true;
+        }
+      } catch {
+        // 忽略 SPA 瞬时 DOM 探测异常
+      }
+      if (changed && rerender && bar) {
+        renderBar();
+      }
+      return ctx;
+    }
+
+    function refreshShopContext() {
+      return refreshPageContext({ rerender: false });
+    }
+    const urlParams = parseUrlParams(location.href);
+    const preferredCoreId = urlParams.get('coreId') || urlParams.get('core_id') || '';
+
+    const state = {
+      context: ctx,
+      readOnlyLocked: Boolean(ctx.readOnlyLocked),
+      lockReason: ctx.lockReason || '',
+      products: [],
+      selectedCoreId: preferredCoreId,
+      pack: null,
+      packStatus: preferredCoreId ? 'loading' : 'unselected',
+      packError: '',
+      mappingsError: '',
+      loadSeq: 0,
+      mappings: [],
+      mappingsBySha: new Map(),
+      running: false,
+      paused: false,
+      stopRequested: false,
+      waitingSkipResolve: null,
+      waitingSkipLabel: '',
+      riskBroken: false,
+      riskReason: '',
+      activeTab: 'log', // 'log' | 'diff'
+      logFilter: 'all', // 'all' | 'alerts'
+      logs: [],
+      diffReport: null,
+      lastReceipt: null,
+    };
+
+    let bar = null;
+    let meterTimer = null;
+
+    const pushLog = ({ tier, step, message, elapsedMs = 0, tone = 'neutral', needsHuman = false }) => {
+      const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      state.logs.unshift({ ts, tier, step, message, elapsedMs, tone, needsHuman });
+      if (state.logs.length > 100) state.logs.length = 100;
+      const tickerTone = needsHuman ? 'warn' : tone;
+      bar?.setLiveTicker(`${step || tier} · ${message}`, tickerTone);
+      if ((tickerTone === 'warn' || tickerTone === 'danger') && bar && !bar.isDrawerOpen()) {
+        bar.incrementAlertCount();
+        renderBar();
+        return;
+      }
+      renderDrawer();
+    };
+
+    const gate = new RiskGate({
+      defaultShopKey: shopKey,
+      onStateChange: () => {
+        renderBar();
+      },
+    });
+
+    const sentinel = startRiskSentinel({
+      doc: document,
+      win: window,
+      onRiskHit: async (hit) => {
+        state.stopRequested = true;
+        state.running = false;
+        state.paused = false;
+        if (state.waitingSkipResolve) {
+          state.waitingSkipResolve('stop');
+          state.waitingSkipResolve = null;
+        }
+        state.riskBroken = true;
+        state.riskReason = hit.reason || '检测到风控验证/异常响应，已立即熔断';
+        gate.tripBreaker(shopKey, state.riskReason);
+        pushLog({ tier: '风控熔断', step: '哨兵告警', message: state.riskReason, tone: 'danger' });
+        await sendSwMessage({
+          type: MSG.RISK_TRIGGER_BREAK,
+          shopKey,
+          platform,
+          reason: state.riskReason,
+          code: hit.code || 'RISK_HIT',
+        });
+        renderBar();
+        bar?.setDrawerSize('compact');
+        bar?.toggleDrawer(true, { force: true });
+      },
+    });
+
+    bar = createShadowBar({
+      id: HOST_ID,
+      title: `${platformInfo.label} · ${ctx.shopName}`,
+      badgeText: state.readOnlyLocked ? state.lockReason : getListingStateLabel(ctx.listingState),
+      badgeTone: state.readOnlyLocked ? 'danger' : 'neutral',
+      drawerTitle: `${platformInfo.label} 填充日志与核对`,
+      onOpenSidePanel: () => sendSwMessage({ type: MSG.OPEN_SIDE_PANEL }),
+      onDrawerChange: () => renderBar(),
+    });
+
+    bar.shadow.append(
+      el(
+        'style',
+        null,
+        `
+        .sp-pub-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
+        .sp-pub-select { height: 28px; min-width: 140px; max-width: 195px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+        .sp-pub-btn { height: 28px; border-radius: 6px; border: 1px solid var(--sp-border); background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+        .sp-pub-btn:hover:not(:disabled) { background: var(--sp-surface); }
+        .sp-pub-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+        .sp-pub-btn.primary { background: var(--sp-primary); border-color: var(--sp-primary); color: #fff; }
+        .sp-pub-btn.primary:hover:not(:disabled) { background: var(--sp-primary-hover); }
+        .sp-pub-btn.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-pub-btn.danger { background: var(--sp-danger); border-color: var(--sp-danger); color: #fff; }
+        .sp-pub-btn.tab-active,
+        .sp-pub-btn.tab-active:hover:not(:disabled) { background: var(--sp-fg); color: #fff; border-color: var(--sp-fg); }
+        .sp-pub-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-family: var(--sp-mono); border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); white-space: nowrap; }
+        .sp-pub-pill.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
+        .sp-pub-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); cursor: pointer; }
+        .sp-pub-pill.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; }
+        button.sp-pub-pill.danger { cursor: pointer; }
+        .sp-pub-lock-banner { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border-radius: 8px; background: var(--sp-danger-bg); border: 1px solid var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; font-size: 12px; }
+        .sp-pub-drawer { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--sp-fg); }
+        .sp-pub-tabs { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+        .sp-pub-filter-btn { height: 22px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 11px; cursor: pointer; }
+        .sp-pub-filter-btn.active { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
+        .sp-pub-log-list { max-height: 225px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+        .sp-pub-log-item { display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border-radius: 6px; background: var(--sp-surface-warm); border: 1px solid var(--sp-border-soft); line-height: 1.4; }
+        .sp-pub-log-head { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 11px; }
+        .sp-pub-log-time { font-family: var(--sp-mono); opacity: 0.68; flex-shrink: 0; }
+        .sp-pub-log-step { font-weight: 600; flex-shrink: 0; }
+        .sp-pub-log-elapsed { margin-left: auto; font-family: var(--sp-mono); opacity: 0.65; flex-shrink: 0; }
+        .sp-pub-log-msg { width: 100%; font-size: 11.5px; word-break: break-word; overflow-wrap: anywhere; }
+        .sp-pub-log-item.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
+        .sp-pub-log-item.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-pub-log-item.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
+        .sp-pub-diff-wrap { max-height: 46vh; overflow-y: auto; border: 1px solid var(--sp-border-soft); border-radius: 8px; }
+        .sp-pub-diff-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+        .sp-pub-diff-table th, .sp-pub-diff-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--sp-border-soft); }
+        .sp-pub-diff-table th { background: var(--sp-surface); color: var(--sp-fg-secondary); font-weight: 600; position: sticky; top: 0; }
+        .sp-pub-diff-match { color: var(--sp-success); font-weight: 600; }
+        .sp-pub-diff-mismatch { color: var(--sp-danger); font-weight: 600; }
+        .sp-pub-diff-missing { color: var(--sp-warn); font-weight: 600; }
+        .sp-pub-footer { padding: 5px 8px; border-radius: 6px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 11px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+        `,
+      ),
+    );
+
+    function getCurrentReadiness(metrics = gate.getMetrics(shopKey)) {
+      return resolvePublishReadiness({
+        selectedCoreId: state.selectedCoreId,
+        pack: state.pack,
+        packStatus: state.packStatus,
+        mappingsBySha: state.mappingsBySha,
+        mappingsError: state.mappingsError,
+        readOnlyLocked: state.readOnlyLocked,
+        riskBroken: Boolean(state.riskBroken || metrics?.broken),
+        running: state.running,
+        paused: state.paused,
+        errorMessage: state.packError || state.mappingsError,
+      });
+    }
+
+    function openMaterialSpaceTab() {
+      const base = platformInfo.materialSpace;
+      if (!base) return;
+      const sep = base.includes('?') ? '&' : '?';
+      const targetUrl = state.selectedCoreId
+        ? `${base}${sep}coreId=${encodeURIComponent(state.selectedCoreId)}&platform=${encodeURIComponent(platform)}`
+        : base;
+      sendSwMessage({ type: MSG.OPEN_URL_TAB, url: targetUrl });
+    }
+
+    function openDashboardPackTab() {
+      const hash = state.selectedCoreId
+        ? `#product/${encodeURIComponent(state.selectedCoreId)}/packs/${encodeURIComponent(platform)}`
+        : '';
+      sendSwMessage({ type: MSG.OPEN_DASHBOARD, hash });
+    }
+
+    async function loadSelectedPack(coreId) {
+      const nextCoreId = String(coreId || '').trim();
+      const seq = ++state.loadSeq;
+      state.selectedCoreId = nextCoreId;
+      state.pack = null;
+      state.mappings = [];
+      state.mappingsBySha = new Map();
+      state.diffReport = null;
+      state.packError = '';
+      state.mappingsError = '';
+
+      if (!nextCoreId) {
+        state.packStatus = 'unselected';
+        renderBar();
+        return;
+      }
+
+      state.packStatus = 'loading';
+      renderBar();
+
+      let packResp;
+      try {
+        packResp = await sendSwMessage({
+          type: MSG.PACK_LATEST,
+          core_id: nextCoreId,
+          platform,
+        });
+      } catch (err) {
+        packResp = { ok: false, error: String(err?.message || err) };
+      }
+      if (seq !== state.loadSeq) return;
+
+      if (packResp?.ok === false) {
+        state.pack = null;
+        state.packStatus = 'fetch_error';
+        state.packError = String(packResp.error || '加载资料包失败');
+        pushLog({
+          tier: '只读',
+          step: '加载资料包',
+          message: `加载 ${platformInfo.label} 资料包失败：${state.packError}`,
+          tone: 'danger',
+        });
+        renderBar();
+        return;
+      }
+
+      if (!hasCompiledPackResponse(packResp)) {
+        state.pack = null;
+        state.packStatus = 'pack_missing';
+        pushLog({
+          tier: '只读',
+          step: '加载资料包',
+          message: `未找到 ${platformInfo.label} 资料包（未生成），请先在资料库手动整理打包`,
+          tone: 'warn',
+        });
+        renderBar();
+        return;
+      }
+
+      const normalizedPack = normalizePack(packResp);
+      const rawPackPayload = packResp?.data ?? packResp;
+      const savedDraftFolder = normalizeFolderPath(
+        rawPackPayload?.draft?.draft?.folder_name ??
+          rawPackPayload?.draft?.folder_name ??
+          '',
+      );
+      const isAutoPlaceholderFolder = (name) => /^[A-Za-z0-9_-]+_tb_\d+$/i.test(String(name || '').trim());
+      const cleanDraftFolder = isAutoPlaceholderFolder(savedDraftFolder) ? '' : savedDraftFolder;
+      const cleanPackFolder = isAutoPlaceholderFolder(normalizedPack.folderName)
+        ? ''
+        : normalizeFolderPath(normalizedPack.folderName);
+
+      // 严格优先草稿已锁定的核心目录（如新建并锁定的 v2），其次资料包目录，最后才回退历史映射目录
+      refreshShopContext();
+      let resolvedFolder = cleanDraftFolder || cleanPackFolder;
+      let mapResp;
+      try {
+        mapResp = await sendSwMessage({
+          type: MSG.MATERIAL_MAPPINGS_GET,
+          platform,
+          shop_id: ctx.shopId,
+          core_id: nextCoreId,
+          ...(resolvedFolder ? { folder_name: resolvedFolder } : {}),
+        });
+      } catch (err) {
+        mapResp = { ok: false, error: String(err?.message || err) };
+      }
+      if (seq !== state.loadSeq) return;
+
+      if (mapResp?.ok === false) {
+        state.pack = normalizedPack;
+        state.packStatus = 'ready';
+        state.mappings = [];
+        state.mappingsBySha = new Map();
+        state.mappingsError = String(mapResp.error || '加载素材空间映射失败');
+        state.pack.folderName = resolvedFolder || normalizedPack.model || '';
+        pushLog({
+          tier: '只读',
+          step: '加载资料包',
+          message: `已加载 ${state.pack.coreId} v${state.pack.packVersion}，但素材空间映射查询失败：${state.mappingsError}`,
+          tone: 'warn',
+        });
+        renderBar();
+        return;
+      }
+
+      state.pack = normalizedPack;
+      state.packStatus = 'ready';
+      const rawMappings = mapResp?.data ?? mapResp;
+      state.mappings = Array.isArray(rawMappings)
+        ? rawMappings
+        : (Array.isArray(rawMappings?.mappings) ? rawMappings.mappings : (Array.isArray(rawMappings?.items) ? rawMappings.items : []));
+      state.mappingsBySha = indexMappingsBySha(state.mappings);
+
+      if (!resolvedFolder) {
+        const mappedFolder = state.mappings
+          .map((m) => normalizeFolderPath(m?.folder_name ?? m?.folderName ?? ''))
+          .find((f) => f && !isAutoPlaceholderFolder(f));
+        resolvedFolder = mappedFolder || state.pack.model || '';
+      }
+      state.pack.folderName = resolvedFolder;
+
+      pushLog({
+        tier: '只读',
+        step: '加载资料包',
+        message: `已加载 ${state.pack.coreId} v${state.pack.packVersion}（SKU ${state.pack.skus.length} 条 · 素材 ${state.pack.allMaterials.length} 项 · 核心目录 ${state.pack.folderName || '未设置'} · 已映射 ${state.mappings.length} 项）`,
+        tone: 'ok',
+      });
+      renderBar();
+    }
+
+    async function waitWhilePaused() {
+      while (state.paused && !state.stopRequested && !state.riskBroken) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+
+    function waitForSkipDecision(stepLabel) {
+      state.waitingSkipLabel = stepLabel;
+      state.activeTab = 'log';
+      bar.setDrawerSize('compact');
+      renderDrawer();
+      bar.toggleDrawer(true, { force: true });
+      return new Promise((resolve) => {
+        state.waitingSkipResolve = resolve;
+      });
+    }
+
+    async function runSingleModule(moduleKey, { inSequence = false } = {}) {
+      if (state.readOnlyLocked) {
+        pushLog({ tier: '只读锁', step: moduleKey, message: state.lockReason || '在售/审核中商品禁止写入', tone: 'danger' });
+        return { ok: false, locked: true };
+      }
+      if (state.riskBroken || !state.pack) return { ok: false };
+
+      const started = performance.now();
+      const labels = {
+        basic: { name: '① 基础信息', tier: '本地快填' },
+        skus: { name: '② SKU与价库', tier: '本地快填' },
+        images: { name: '③ 空间选图', tier: '空间交互' },
+        videos: { name: '④ 空间视频', tier: '空间交互' },
+      };
+      const meta = labels[moduleKey] || { name: moduleKey, tier: '本地快填' };
+
+      try {
+        let res = null;
+        if (moduleKey === 'basic') {
+          res = await adapter.fillBasic(document, state.pack, gate, shopKey);
+        } else if (moduleKey === 'skus') {
+          res = await adapter.fillSkus(document, state.pack, gate, shopKey);
+        } else if (moduleKey === 'images') {
+          res = await adapter.injectImagesFromSpace(document, state.pack, state.mappings, gate, shopKey);
+        } else if (moduleKey === 'videos') {
+          res = await adapter.injectVideosFromSpace(document, state.pack, state.mappings, gate, shopKey);
+        }
+
+        // 若本次空间选图/选视频成功命中了远端素材（或检测到页面已填好），自动把未入库的远端映射回填到本地 SQLite，实时刷新顶条就绪状态
+        if (Array.isArray(res?.matchedMappings) && res.matchedMappings.length > 0) {
+          refreshPageContext({ rerender: false });
+          let savedAny = false;
+          for (const m of res.matchedMappings) {
+            const sha = String(m?.sha256 || '').toLowerCase();
+            if (!sha || state.mappingsBySha.has(sha)) continue;
+            // 严格优先资料包已锁定的完整层级目录路径，防止只写末级名导致查询漏匹配
+            const canonicalFolder = normalizeFolderPath(state.pack.folderName || m.folderName || '');
+            const saveResp = await sendSwMessage({
+              type: MSG.MATERIAL_MAPPINGS_SAVE,
+              platform,
+              shop_id: ctx.shopId,
+              core_id: state.pack.coreId,
+              folder_name: canonicalFolder,
+              local_sha256: sha,
+              role: m.role || 'main',
+              remote_id: m.remoteId || m.remoteName || sha.slice(0, 16),
+              remote_name: m.remoteName || '',
+              remote_url: m.remoteUrl || '',
+            });
+            if (saveResp?.ok === false) {
+              pushLog({
+                tier: '映射同步',
+                step: meta.name,
+                message: `补记远端映射失败（${m.remoteName || sha.slice(0, 8)}）：${saveResp.error || 'save_mapping_failed'}`,
+                tone: 'warn',
+              });
+              continue;
+            }
+            const entry = {
+              local_sha256: sha,
+              role: m.role || 'main',
+              folder_name: canonicalFolder,
+              remote_id: m.remoteId || m.remoteName || sha.slice(0, 16),
+              remote_name: m.remoteName || '',
+              remote_url: m.remoteUrl || '',
+            };
+            state.mappings.push(entry);
+            state.mappingsBySha.set(sha, {
+              sha256: sha,
+              role: entry.role,
+              folderName: entry.folder_name,
+              remoteId: entry.remote_id,
+              remoteName: entry.remote_name,
+              remoteUrl: entry.remote_url,
+            });
+            savedAny = true;
+          }
+          if (savedAny) {
+            renderBar();
+          }
+        }
+
+        const elapsedMs = Math.round(performance.now() - started);
+        if (res?.locked) {
+          state.readOnlyLocked = true;
+          state.lockReason = res.reason || '在售/审核中商品已锁定只读';
+          pushLog({ tier: '只读锁', step: meta.name, message: state.lockReason, elapsedMs, tone: 'danger' });
+          renderBar();
+          return res;
+        }
+
+        const ROLE_ZH = {
+          main: '主图',
+          main_3x4: '3:4主图',
+          sku: 'SKU图',
+          detail: '详情图',
+          video: '主图视频',
+          title: '商品标题',
+          brand: '品牌',
+          model: '型号/货号',
+        };
+        const hasBlockingMiss =
+          Boolean(res?.needsHuman) ||
+          (Array.isArray(res?.steps) && res.steps.some((s) => Boolean(s.needsHuman)));
+        const skippedAlreadyFilled = Array.isArray(res?.steps)
+          ? res.steps
+              .filter((s) => s.alreadyFilled && !s.needsHuman)
+              .map((s) => `${s.label || ROLE_ZH[s.role] || s.role}(${s.selectedCount ?? 0})`)
+          : [];
+        const skippedOptional = Array.isArray(res?.steps)
+          ? res.steps
+              .filter((s) => s.skipped && !s.alreadyFilled && !s.needsHuman)
+              .map((s) => s.label || ROLE_ZH[s.role] || s.role || s.field)
+          : [];
+
+        if (res?.ok && res?.skipped) {
+          pushLog({
+            tier: meta.tier,
+            step: meta.name,
+            message: `${meta.name}：${res.reason || '无可填充项（已跳过）'}`,
+            elapsedMs,
+            tone: res?.alreadyFilled ? 'ok' : 'neutral',
+          });
+        } else if (res?.ok) {
+          const hints = [];
+          if (res?.reason) {
+            hints.push(String(res.reason));
+          } else {
+            if (skippedAlreadyFilled.length) {
+              hints.push(`已绕过已存在且数量一致项：${skippedAlreadyFilled.join('、')}`);
+            }
+            if (skippedOptional.length) {
+              hints.push(`已跳过未出现选填项：${skippedOptional.join('、')}`);
+            }
+          }
+          const optHint = hints.length ? `（${hints.join('；')}）` : '';
+          pushLog({
+            tier: meta.tier,
+            step: meta.name,
+            message: `${meta.name} 执行完成${optHint}`,
+            elapsedMs,
+            tone: 'ok',
+          });
+        } else if (hasBlockingMiss) {
+          const missSteps = Array.isArray(res?.steps) ? res.steps.filter((s) => s.needsHuman) : [];
+          const missFields = missSteps
+            .map((s) => s.label || ROLE_ZH[s.role] || ROLE_ZH[s.field] || s.role || s.field)
+            .filter(Boolean)
+            .join('、');
+          const stepReasons = missSteps
+            .map((s) => {
+              const name = s.label || ROLE_ZH[s.role] || ROLE_ZH[s.field] || s.role || s.field || '';
+              const r = String(s.reason || '').trim();
+              if (!r) return '';
+              return name && !r.includes(name) ? `${name}：${r}` : r;
+            })
+            .filter(Boolean);
+          const detailReason =
+            res?.reason ||
+            stepReasons.join('；') ||
+            '未命中对应页面控件，请在页面手工补完对应项';
+          pushLog({
+            tier: meta.tier,
+            step: meta.name,
+            message: `需人工补完${missFields ? `（${missFields}）` : ''}：${detailReason}`,
+            elapsedMs,
+            tone: 'warn',
+            needsHuman: true,
+          });
+          if (inSequence && !state.stopRequested) {
+            state.waitingSkipDetail = `${missFields ? `【${missFields}】` : ''}${detailReason}`;
+            const action = await waitForSkipDecision(meta.name);
+            state.waitingSkipDetail = '';
+            if (action === 'stop') {
+              state.stopRequested = true;
+            }
+          }
+        } else {
+          const warnDetail = Array.isArray(res?.warnings) && res.warnings.length ? res.warnings.join('；') : '';
+          pushLog({
+            tier: meta.tier,
+            step: meta.name,
+            message: res?.reason || warnDetail || `${meta.name} 部分未通过，请查看回读 Diff`,
+            elapsedMs,
+            tone: 'warn',
+          });
+        }
+
+        return res;
+      } catch (err) {
+        const elapsedMs = Math.round(performance.now() - started);
+        if (err instanceof RiskBreakerError) {
+          state.riskBroken = true;
+          state.riskReason = err.reason;
+          pushLog({ tier: '风控熔断', step: meta.name, message: err.message, elapsedMs, tone: 'danger' });
+        } else {
+          pushLog({ tier: meta.tier, step: meta.name, message: String(err?.message || err), elapsedMs, tone: 'danger' });
+        }
+        renderBar();
+        return { ok: false, error: err };
+      }
+    }
+
+    async function handleSingleAction(moduleKey) {
+      const actionStates = getPublishActionStates(getCurrentReadiness());
+      if (actionStates[moduleKey] !== false) return;
+      state.running = true;
+      state.stopRequested = false;
+      state.paused = false;
+      state.activeTab = 'log';
+      bar.setDrawerSize('compact');
+      renderBar();
+      try {
+        await runSingleModule(moduleKey, { inSequence: false });
+      } finally {
+        state.running = false;
+        renderBar();
+      }
+    }
+
+    async function handleRunAll() {
+      const actionStates = getPublishActionStates(getCurrentReadiness());
+      if (actionStates.runAll !== false) return;
+      state.running = true;
+      state.stopRequested = false;
+      state.paused = false;
+      state.activeTab = 'log';
+      bar.setDrawerSize('compact');
+      renderBar();
+
+      const sequence = ['basic', 'skus', 'images', 'videos'];
+      const stepNames = { images: '③ 空间选图', videos: '④ 空间视频' };
+      // 进入执行前快照分组就绪态（执行中 state.running 会让所有按钮暂时禁用）
+      const startStates = getPublishActionStates({ ...getCurrentReadiness(), running: false });
+      try {
+        for (const stepKey of sequence) {
+          await waitWhilePaused();
+          if (state.stopRequested || state.riskBroken || state.readOnlyLocked) {
+            pushLog({ tier: '流程控制', step: '按序填充', message: '已中止后续填充步骤', tone: 'warn' });
+            break;
+          }
+          if ((stepKey === 'images' || stepKey === 'videos') && startStates[stepKey]) {
+            const readinessNow = getCurrentReadiness();
+            const groupMissing = readinessNow?.groups?.[stepKey]?.missing || 0;
+            pushLog({
+              tier: '流程控制',
+              step: stepNames[stepKey],
+              message:
+                groupMissing > 0
+                  ? `已跳过：该分组仍有 ${groupMissing} 项素材未上传至素材空间`
+                  : '已跳过：资料包中无该类素材',
+              tone: 'warn',
+            });
+            continue;
+          }
+          await runSingleModule(stepKey, { inSequence: true });
+        }
+        if (!state.stopRequested && !state.riskBroken && state.pack) {
+          state.diffReport = adapter.readbackDiff(document, state.pack);
+          pushLog({
+            tier: 'L1 只读核对',
+            step: '自动回读 Diff',
+            message: `核对完成：一致 ${state.diffReport.summary.matched}/${state.diffReport.summary.total}（差异 ${state.diffReport.summary.mismatched} · 缺失 ${state.diffReport.summary.missing}）`,
+            tone: state.diffReport.ok ? 'ok' : 'warn',
+          });
+        }
+      } finally {
+        state.running = false;
+        state.paused = false;
+        state.waitingSkipResolve = null;
+        state.waitingSkipLabel = '';
+        renderBar();
+      }
+    }
+
+    function handleReadbackDiff() {
+      const actionStates = getPublishActionStates(getCurrentReadiness());
+      if (actionStates.diff) return;
+      const started = performance.now();
+      state.diffReport = adapter.readbackDiff(document, state.pack);
+      const elapsedMs = Math.round(performance.now() - started);
+      state.activeTab = 'diff';
+      pushLog({
+        tier: 'L1 只读核对',
+        step: '回读核对 Diff',
+        message: `一致 ${state.diffReport.summary.matched}/${state.diffReport.summary.total} · 差异 ${state.diffReport.summary.mismatched} · 缺失 ${state.diffReport.summary.missing}`,
+        elapsedMs,
+        tone: state.diffReport.ok ? 'ok' : 'warn',
+      });
+      bar.setDrawerSize('wide');
+      renderDrawer();
+      bar.toggleDrawer(true, { force: true });
+    }
+
+    async function handleRecordReceipt() {
+      const actionStates = getPublishActionStates(getCurrentReadiness());
+      if (actionStates.receipt) return;
+      const receipt = adapter.extractReceipt(document, location.href);
+      const resp = await sendSwMessage({
+        type: MSG.PUBLICATION_RECEIPT_SAVE,
+        platform,
+        coreId: state.pack.coreId,
+        packVersion: state.pack.packVersion,
+        shopId: receipt.shopId,
+        goodsId: receipt.goodsId,
+        draftId: receipt.draftId,
+        pageUrl: receipt.pageUrl,
+        listingState: receipt.listingState,
+        statusHint: receipt.statusHint,
+        receipt,
+      });
+      state.lastReceipt = receipt;
+      pushLog({
+        tier: '被动回执',
+        step: '记录草稿回执',
+        message:
+          resp?.ok === false
+            ? `回执上报失败: ${resp.error || 'unknown'}`
+            : `已归档草稿回执（draftId=${receipt.draftId || '-'} · goodsId=${receipt.goodsId || '-'}）`,
+        tone: resp?.ok === false ? 'warn' : 'ok',
+      });
+    }
+
+    async function handleManualRiskReset() {
+      await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
+      gate.resetBreakerManual(shopKey);
+      sentinel.reset();
+      state.riskBroken = false;
+      state.riskReason = '';
+      pushLog({ tier: '人工恢复', step: '解除熔断', message: '已由人工确认解除风控熔断', tone: 'ok' });
+      renderBar();
+    }
+
+    function renderLogTab(metrics) {
+      const skipBar = state.waitingSkipResolve
+        ? el(
+            'div',
+            { className: 'sp-pub-log-item warn', style: { justifyContent: 'space-between' } },
+            el(
+              'span',
+              null,
+              state.waitingSkipDetail
+                ? `步骤「${state.waitingSkipLabel}」需人工补完：${state.waitingSkipDetail}`
+                : `步骤「${state.waitingSkipLabel}」部分字段需人工补完，已暂停等待确认`,
+            ),
+            el(
+              'div',
+              { className: 'sp-pub-row' },
+              el(
+                'button',
+                {
+                  className: 'sp-pub-btn primary',
+                  onClick: () => {
+                    const r = state.waitingSkipResolve;
+                    state.waitingSkipResolve = null;
+                    state.waitingSkipLabel = '';
+                    r?.('skip');
+                    renderDrawer();
+                  },
+                },
+                '跳过本步继续',
+              ),
+              el(
+                'button',
+                {
+                  className: 'sp-pub-btn danger',
+                  onClick: () => {
+                    const r = state.waitingSkipResolve;
+                    state.waitingSkipResolve = null;
+                    state.waitingSkipLabel = '';
+                    r?.('stop');
+                    renderDrawer();
+                  },
+                },
+                '中止',
+              ),
+            ),
+          )
+        : null;
+
+      const alertLogs = state.logs.filter((e) => e.tone === 'warn' || e.tone === 'danger' || e.needsHuman);
+      const visibleLogs = state.logFilter === 'alerts' ? alertLogs : state.logs;
+
+      return el(
+        'div',
+        { className: 'sp-pub-drawer' },
+        el(
+          'div',
+          { className: 'sp-pub-row', style: { justifyContent: 'space-between', width: '100%' } },
+          el(
+            'div',
+            { className: 'sp-pub-row' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `sp-pub-filter-btn ${state.logFilter === 'all' ? 'active' : ''}`,
+                onClick: () => {
+                  state.logFilter = 'all';
+                  renderDrawer();
+                },
+              },
+              `全部 (${state.logs.length})`,
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `sp-pub-filter-btn ${state.logFilter === 'alerts' ? 'active' : ''}`,
+                onClick: () => {
+                  state.logFilter = 'alerts';
+                  renderDrawer();
+                },
+              },
+              `异常 (${alertLogs.length})`,
+            ),
+          ),
+          el(
+            'span',
+            { className: `sp-pub-pill ${metrics.broken ? 'danger' : 'ok'}` },
+            metrics.broken
+              ? `熔断：${metrics.breakReason}`
+              : '哨兵监控中',
+          ),
+        ),
+        skipBar,
+        el(
+          'div',
+          { className: 'sp-pub-log-list' },
+          visibleLogs.length === 0
+            ? el(
+                'div',
+                { className: 'sp-pub-log-item' },
+                state.logFilter === 'alerts'
+                  ? '暂无异常或需人工补完日志。'
+                  : '暂无执行记录。选择资料包后可分模块填充或点「回读核对 Diff」。',
+              )
+            : visibleLogs.map((entry) =>
+                el(
+                  'div',
+                  { className: `sp-pub-log-item ${entry.tone}` },
+                  el(
+                    'div',
+                    { className: 'sp-pub-log-head' },
+                    el('span', { className: 'sp-pub-log-time' }, entry.ts),
+                    el('span', { className: 'sp-pub-log-step' }, entry.step),
+                    entry.elapsedMs > 0
+                      ? el('span', { className: 'sp-pub-log-elapsed' }, `${entry.elapsedMs}ms`)
+                      : null,
+                  ),
+                  el('div', { className: 'sp-pub-log-msg' }, entry.message),
+                ),
+              ),
+        ),
+      );
+    }
+
+    function renderDiffTab() {
+      if (!state.diffReport) {
+        return el(
+          'div',
+          { className: 'sp-pub-log-item' },
+          '尚未执行回读核对。点击顶条「回读核对 Diff」可随时纯只读比对资料包预期值与页面当前值。',
+        );
+      }
+      const { summary, items } = state.diffReport;
+      const statusText = { match: '一致', mismatch: '差异', missing: '缺失' };
+      const statusClass = {
+        match: 'sp-pub-diff-match',
+        mismatch: 'sp-pub-diff-mismatch',
+        missing: 'sp-pub-diff-missing',
+      };
+
+      return el(
+        'div',
+        { className: 'sp-pub-drawer' },
+        el(
+          'div',
+          { className: 'sp-pub-row' },
+          el('span', { className: 'sp-pub-pill ok' }, `一致 ${summary.matched}`),
+          el('span', { className: 'sp-pub-pill danger' }, `差异 ${summary.mismatched}`),
+          el('span', { className: 'sp-pub-pill warn' }, `缺失 ${summary.missing}`),
+        ),
+        el(
+          'div',
+          { className: 'sp-pub-diff-wrap' },
+          el(
+            'table',
+            { className: 'sp-pub-diff-table' },
+            el(
+              'thead',
+              null,
+              el(
+                'tr',
+                null,
+                el('th', null, '核对字段'),
+                el('th', null, '资料包预期值'),
+                el('th', null, '页面当前实际值'),
+                el('th', null, '状态'),
+              ),
+            ),
+            el(
+              'tbody',
+              null,
+              ...items.map((item) =>
+                el(
+                  'tr',
+                  null,
+                  el('td', null, item.label),
+                  el('td', { style: { fontFamily: 'var(--sp-mono)' } }, item.expected || '—'),
+                  el('td', { style: { fontFamily: 'var(--sp-mono)' } }, item.actual || '—'),
+                  el('td', { className: statusClass[item.status] || '' }, statusText[item.status] || item.status),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    function renderDrawer() {
+      const metrics = gate.getMetrics(shopKey);
+      const tabHeader = el(
+        'div',
+        { className: 'sp-pub-tabs' },
+        el(
+          'div',
+          { className: 'sp-pub-row' },
+          el(
+            'button',
+            {
+              className: `sp-pub-btn ${state.activeTab === 'log' ? 'tab-active' : ''}`,
+              onClick: () => {
+                state.activeTab = 'log';
+                bar.setDrawerSize('compact');
+                renderDrawer();
+              },
+            },
+            '执行日志',
+          ),
+          el(
+            'button',
+            {
+              className: `sp-pub-btn ${state.activeTab === 'diff' ? 'tab-active' : ''}`,
+              onClick: () => {
+                state.activeTab = 'diff';
+                bar.setDrawerSize('wide');
+                renderDrawer();
+              },
+            },
+            '回读核对 Diff',
+          ),
+        ),
+        el('span', { className: 'sp-pub-pill' }, `人工终点：${platformInfo.endpointNote}`),
+      );
+
+      const tabBody = state.activeTab === 'diff' ? renderDiffTab() : renderLogTab(metrics);
+
+      const footer = el(
+        'div',
+        { className: 'sp-pub-footer' },
+        el('span', null, `请核对后人工点击「${platformInfo.endpointNote}」，严禁自动上架`),
+      );
+
+      bar.setDrawerContent(el('div', { className: 'sp-pub-drawer' }, tabHeader, tabBody, footer));
+    }
+
+    function renderBar() {
+      const metrics = gate.getMetrics(shopKey);
+      const readiness = getCurrentReadiness(metrics);
+      const actionStates = getPublishActionStates(readiness);
+      const topBadge = getTopBadgeSpec(readiness, {
+        listingStateLabel: getListingStateLabel(ctx.listingState),
+        riskReason: state.riskReason || metrics.breakReason,
+      });
+
+      // 状态 1：风控熔断态（最高阻断）
+      if (readiness.riskBroken) {
+        bar.setBadge(topBadge.text, topBadge.tone);
+        bar.setMidContent(
+          el('div', { className: 'sp-pub-lock-banner' }, '检测到风控/验证信号，已立即停止全部填充，严禁自动刷新或重试'),
+        );
+        bar.setActions(
+          el('button', { className: 'sp-pub-btn danger', onClick: handleManualRiskReset }, '人工处理完成后点击解除'),
+          el('button', { className: 'sp-pub-btn', onClick: () => bar.toggleDrawer() }, '日志'),
+        );
+        renderDrawer();
+        return;
+      }
+
+      // 状态 2：在售/审核中只读保护锁（禁止一切写入）
+      if (readiness.readOnlyLocked) {
+        bar.setBadge(topBadge.text, topBadge.tone);
+        bar.setMidContent(
+          el(
+            'div',
+            { className: 'sp-pub-lock-banner' },
+            state.lockReason || '检测到当前为在售/审核中商品，已锁定只读防止误改',
+          ),
+        );
+        bar.setActions(
+          el('button', { className: 'sp-pub-btn', 'data-action': 'basic', disabled: actionStates.basic }, '① 基础信息'),
+          el('button', { className: 'sp-pub-btn', 'data-action': 'skus', disabled: actionStates.skus }, '② SKU与价库'),
+          el('button', { className: 'sp-pub-btn', 'data-action': 'images', disabled: actionStates.images }, '③ 空间选图'),
+          el('button', { className: 'sp-pub-btn', 'data-action': 'videos', disabled: actionStates.videos }, '④ 空间视频'),
+          el('button', { className: 'sp-pub-btn primary', 'data-action': 'run_all', disabled: actionStates.runAll }, '按序填充全部'),
+          el('button', { className: 'sp-pub-btn', 'data-action': 'readback_diff', disabled: actionStates.diff, onClick: handleReadbackDiff }, '回读核对 Diff'),
+        );
+        renderDrawer();
+        return;
+      }
+
+      // 正常作业态（新建 / 草稿）
+      bar.setBadge(topBadge.text, topBadge.tone);
+
+      const selectEl = el(
+        'select',
+        {
+          className: 'sp-pub-select',
+          disabled: state.running,
+          onChange: (ev) => loadSelectedPack(ev.target.value),
+        },
+        el('option', { value: '' }, state.products.length ? '选择资料包...' : '暂无可用资料包'),
+        ...state.products.map((p) => {
+          const cid = String(p.core_id ?? p.coreId ?? '');
+          const missingPackHint = p.packs && p.packs[platform] == null ? ` (未生成${platformInfo.label}包)` : '';
+          const label = `${p.model_code || p.model || cid} · ${String(p.title || cid).slice(0, 16)}${missingPackHint}`;
+          return el('option', { value: cid, selected: cid === state.selectedCoreId }, label);
+        }),
+      );
+
+      const readinessBadge = renderReadinessPill(el, readiness, {
+        platformLabel: platformInfo.label,
+        onRetry: () => loadSelectedPack(state.selectedCoreId),
+        onOpenDashboard: openDashboardPackTab,
+        onOpenMaterialSpace: openMaterialSpaceTab,
+      });
+
+      bar.setMidContent(el('div', { className: 'sp-pub-row' }, selectEl, readinessBadge));
+
+      const actionNodes = [
+        el('button', { className: 'sp-pub-btn', 'data-action': 'basic', disabled: actionStates.basic, onClick: () => handleSingleAction('basic') }, '① 基础信息'),
+        el('button', { className: 'sp-pub-btn', 'data-action': 'skus', disabled: actionStates.skus, onClick: () => handleSingleAction('skus') }, '② SKU与价库'),
+        el('button', { className: 'sp-pub-btn', 'data-action': 'images', disabled: actionStates.images, onClick: () => handleSingleAction('images') }, '③ 空间选图'),
+        el('button', { className: 'sp-pub-btn', 'data-action': 'videos', disabled: actionStates.videos, onClick: () => handleSingleAction('videos') }, '④ 空间视频'),
+        el('button', { className: 'sp-pub-btn primary', 'data-action': 'run_all', disabled: actionStates.runAll, onClick: handleRunAll }, '按序填充全部'),
+      ];
+
+      if (state.running) {
+        actionNodes.push(
+          el(
+            'button',
+            {
+              className: 'sp-pub-btn warn',
+              onClick: () => {
+                state.paused = !state.paused;
+                pushLog({ tier: '流程控制', step: state.paused ? '暂停' : '继续', message: state.paused ? '已暂停队列' : '继续执行', tone: 'warn' });
+                renderBar();
+              },
+            },
+            state.paused ? '继续' : '暂停',
+          ),
+        );
+        actionNodes.push(
+          el(
+            'button',
+            {
+              className: 'sp-pub-btn danger',
+              onClick: () => {
+                state.stopRequested = true;
+                state.paused = false;
+                if (state.waitingSkipResolve) {
+                  state.waitingSkipResolve('stop');
+                  state.waitingSkipResolve = null;
+                }
+                pushLog({ tier: '流程控制', step: '急停', message: '用户触发急停', tone: 'danger' });
+                renderBar();
+              },
+            },
+            '急停',
+          ),
+        );
+      }
+
+      const unreadAlerts = bar.getAlertCount();
+      actionNodes.push(
+        el('button', { className: 'sp-pub-btn', 'data-action': 'readback_diff', disabled: actionStates.diff, onClick: handleReadbackDiff }, '回读核对 Diff'),
+        el('button', { className: 'sp-pub-btn', 'data-action': 'record_receipt', disabled: actionStates.receipt, onClick: handleRecordReceipt }, '记录草稿回执'),
+        el(
+          'button',
+          {
+            className: `sp-pub-btn ${bar.isDrawerOpen() ? 'tab-active' : ''}`,
+            onClick: () => {
+              bar.setDrawerSize(state.activeTab === 'diff' ? 'wide' : 'compact');
+              bar.toggleDrawer(undefined, { userInitiated: true });
+            },
+          },
+          '日志',
+          unreadAlerts > 0 ? el('span', { className: 'sb-alert-pill' }, String(unreadAlerts)) : null,
+        ),
+      );
+
+      bar.setActions(...actionNodes);
+      renderDrawer();
+    }
+
+    // 启动同步 SW 全局熔断状态
+    const riskResp = await sendSwMessage({ type: MSG.RISK_GET_STATE, shopKey, platform });
+    if (riskResp?.broken || riskResp?.data?.broken) {
+      state.riskBroken = true;
+      state.riskReason = riskResp.reason || riskResp.data?.reason || '该店铺处于全局风控熔断态';
+      gate.tripBreaker(shopKey, state.riskReason);
+    }
+
+    // 加载资料库列表
+    const prodResp = await sendSwMessage({ type: MSG.PRODUCTS_LIST, platform });
+    const rawList = Array.isArray(prodResp?.data)
+      ? prodResp.data
+      : (Array.isArray(prodResp)
+        ? prodResp
+        : (prodResp?.data?.items ?? prodResp?.data?.products ?? prodResp?.items ?? prodResp?.products ?? []));
+    state.products = Array.isArray(rawList) ? rawList : [];
+
+    let lastMappingsSyncAt = 0;
+    async function refreshMappingsOnly() {
+      if (state.running || !state.selectedCoreId || !state.pack) return;
+      const now = Date.now();
+      if (now - lastMappingsSyncAt < 1200) return;
+      lastMappingsSyncAt = now;
+      refreshPageContext({ rerender: false });
+      try {
+        const folderName = normalizeFolderPath(state.pack.folderName || '');
+        const mapResp = await sendSwMessage({
+          type: MSG.MATERIAL_MAPPINGS_GET,
+          platform,
+          shop_id: ctx.shopId,
+          core_id: state.selectedCoreId,
+          ...(folderName ? { folder_name: folderName } : {}),
+        });
+        if (mapResp?.ok === false) return;
+        const rawMappings = mapResp?.data ?? mapResp;
+        const nextMappings = Array.isArray(rawMappings)
+          ? rawMappings
+          : (Array.isArray(rawMappings?.mappings)
+            ? rawMappings.mappings
+            : (Array.isArray(rawMappings?.items) ? rawMappings.items : []));
+        state.mappings = nextMappings;
+        state.mappingsBySha = indexMappingsBySha(nextMappings);
+        state.mappingsError = '';
+        renderBar();
+      } catch {
+        // 切回标签页时的静默同步失败不覆盖现有界面
+      }
+    }
+
+    renderBar();
+    if (state.selectedCoreId) {
+      await loadSelectedPack(state.selectedCoreId);
+    }
+
+    // SPA 页面在 document_idle 后异步渲染页头标题与状态徽章，延迟复检一次上下文（及时解除「状态待确认」或升级只读锁）
+    const settleTimers = [
+      setTimeout(() => refreshPageContext({ rerender: true }), 800),
+      setTimeout(() => refreshPageContext({ rerender: true }), 2200),
+    ];
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshPageContext({ rerender: true });
+        void refreshMappingsOnly();
+      }
+    };
+    const onRouteChange = () => {
+      setTimeout(() => refreshPageContext({ rerender: true }), 300);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+
+    meterTimer = setInterval(() => {
+      if (state.running) {
+        renderBar();
+      }
+    }, 500);
+
+    window.addEventListener('beforeunload', () => {
+      if (meterTimer) clearInterval(meterTimer);
+      for (const t of settleTimers) clearTimeout(t);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+      sentinel.stop();
+    });
+  }
+
+  initPublishBar().catch((err) => {
+    console.error('[publish_bar] 初始化失败:', err);
+  });
+})();
