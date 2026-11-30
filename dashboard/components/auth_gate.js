@@ -28,6 +28,8 @@ export function renderAuthGateView({
     inviteCode: '',
     password: '',
     confirmPassword: '',
+    totpRequired: false,
+    totpCode: '',
     busy: false,
     error: '',
   };
@@ -94,9 +96,13 @@ export function renderAuthGateView({
         await onLogin({
           username,
           password,
+          totp_code: local.totpCode.trim(),
         });
       }
     } catch (err) {
+      if (err?.code === 'totp_required' || err?.payload?.totp_required) {
+        local.totpRequired = true;
+      }
       local.error = err?.message || (local.mode === 'register' ? '邀请码注册失败' : '登录失败');
       local.busy = false;
       draw();
@@ -182,6 +188,26 @@ export function renderAuthGateView({
       ),
     );
 
+    if (!isReg && local.totpRequired) {
+      formFields.push(
+        el(
+          'label',
+          { className: 'auth-field' },
+          el('span', { className: 'auth-label' }, '两步验证码（Authenticator 6 位动态码或恢复码） *'),
+          el('input', {
+            type: 'text',
+            className: 'dash-input',
+            placeholder: '输入 6 位动态码（如 123456）或 8 位恢复码',
+            autocomplete: 'one-time-code',
+            value: local.totpCode,
+            onInput: (e) => {
+              local.totpCode = e.target.value;
+            },
+          }),
+        ),
+      );
+    }
+
     if (isReg) {
       formFields.push(
         el(
@@ -218,7 +244,7 @@ export function renderAuthGateView({
           'button',
           {
             type: 'button',
-            className: `dash-btn ${!isReg ? 'primary' : ''}`,
+            className: `auth-mode-tab ${!isReg ? 'is-active' : ''}`,
             onClick: () => {
               local.mode = 'login';
               local.error = '';
@@ -231,7 +257,7 @@ export function renderAuthGateView({
           'button',
           {
             type: 'button',
-            className: `dash-btn ${isReg ? 'primary' : ''}`,
+            className: `auth-mode-tab ${isReg ? 'is-active' : ''}`,
             onClick: () => {
               local.mode = 'register';
               local.error = '';
@@ -250,7 +276,7 @@ export function renderAuthGateView({
           'button',
           {
             type: 'submit',
-            className: 'dash-btn primary auth-submit',
+            className: 'dash-btn dash-btn-primary auth-submit',
             disabled: local.busy,
           },
           local.busy
@@ -277,7 +303,7 @@ export function renderAuthGateView({
             'button',
             {
               type: 'button',
-              className: 'dash-btn sm',
+              className: 'dash-btn dash-btn-sm',
               disabled: local.checkingHealth,
               onClick: handleCheckHealth,
             },
@@ -294,7 +320,7 @@ export function renderAuthGateView({
 }
 
 export function renderMustChangePasswordModal({ user, onChangePassword, onLogout }) {
-  const host = el('div', { className: 'dash-modal-mask' });
+  const host = el('div', { className: 'dash-modal-backdrop' });
   const local = {
     currentPassword: '',
     newPassword: '',
@@ -404,7 +430,7 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
             ),
             el(
               'button',
-              { type: 'submit', className: 'dash-btn primary', disabled: local.busy },
+              { type: 'submit', className: 'dash-btn dash-btn-primary', disabled: local.busy },
               local.busy ? '提交中...' : '确认修改密码',
             ),
           ),

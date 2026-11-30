@@ -1684,7 +1684,7 @@ function renderSidebar() {
               'button',
               {
                 type: 'button',
-                className: 'dash-btn sm dash-logout-btn',
+                className: 'dash-btn dash-btn-sm dash-logout-btn',
                 onClick: async () => {
                   await sendSw(MSG.AUTH_LOGOUT);
                   resetTenantUiState();
@@ -3268,6 +3268,12 @@ function renderSettingsView() {
   let confirmPwd = '';
   let pwdBusy = false;
   let difyTokenPlain = '';
+  let totpSetup = null; // { secret, otpauth_uri }
+  let totpVerifyCode = '';
+  let totpRecoveryCodes = [];
+  let totpDisablePwd = '';
+  let totpDisableCode = '';
+  let totpBusy = false;
 
   const wrap = el('div', { className: 'dash-main' });
 
@@ -3372,7 +3378,7 @@ function renderSettingsView() {
               el(
                 'div',
                 { className: 'dash-form-actions' },
-                el('button', { type: 'submit', className: 'dash-btn primary', disabled: pwdBusy }, pwdBusy ? '保存中...' : '修改密码'),
+                el('button', { type: 'submit', className: 'dash-btn dash-btn-primary', disabled: pwdBusy }, pwdBusy ? '保存中...' : '修改密码'),
                 canAi
                   ? el(
                       'button',
@@ -3403,6 +3409,199 @@ function renderSettingsView() {
                   `本租户 Dify 回调 X-Ext-Token（仅展示一次）：${difyTokenPlain}`,
                 )
               : null,
+          )
+        : null,
+      user
+        ? el(
+            'section',
+            { className: 'dash-card' },
+            el('h3', { className: 'dash-card-heading' }, '两步验证（TOTP 2FA · 强烈建议管理员开启）'),
+            el(
+              'div',
+              { className: 'dash-muted', style: 'margin-bottom:10px' },
+              state.auth?.totp_enabled || user.totp_enabled
+                ? '状态：已开启（每次新设备登录需验证 Google Authenticator / 1Password / iCloud 钥匙串 6 位动态码）。'
+                : '状态：未开启。公网部署建议开启 TOTP 两步验证，即使密码泄露也无法登录后台。',
+            ),
+            totpRecoveryCodes.length > 0
+              ? el(
+                  'div',
+                  { className: 'dash-notice ok', style: 'margin-bottom:10px' },
+                  el('div', { style: 'font-weight:600;margin-bottom:6px' }, '请立即离线保存以下 8 个一次性恢复码（仅展示一次，丢失手机时可替代动态码登录）：'),
+                  el('div', { className: 'dash-mono', style: 'word-break:break-all' }, totpRecoveryCodes.join('  ·  ')),
+                )
+              : null,
+            !(state.auth?.totp_enabled || user.totp_enabled)
+              ? el(
+                  'div',
+                  null,
+                  !totpSetup
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-primary',
+                          disabled: totpBusy,
+                          onClick: async () => {
+                            totpBusy = true;
+                            draw();
+                            try {
+                              totpSetup = await swOrThrow(MSG.AUTH_TOTP_SETUP);
+                              totpVerifyCode = '';
+                              statusMsg = { tone: 'ok', text: '已生成绑定密钥，请在验证器 App 中手动输入密钥或粘贴 otpauth 链接后输入 6 位动态码确认启用。' };
+                            } catch (err) {
+                              statusMsg = { tone: 'err', text: err?.message || '初始化 2FA 失败' };
+                            } finally {
+                              totpBusy = false;
+                              draw();
+                            }
+                          },
+                        },
+                        totpBusy ? '生成中...' : '开启两步验证（生成密钥）',
+                      )
+                    : el(
+                        'div',
+                        { style: 'display:flex;flex-direction:column;gap:10px' },
+                        el(
+                          'div',
+                          { className: 'dash-notice dash-mono', style: 'word-break:break-all' },
+                          `1) 验证器密钥（Base32）：${totpSetup.secret}`,
+                        ),
+                        el(
+                          'div',
+                          { className: 'dash-muted dash-mono', style: 'font-size:12px;word-break:break-all' },
+                          `otpauth 链接：${totpSetup.otpauth_uri}`,
+                        ),
+                        el(
+                          'div',
+                          { className: 'dash-form-grid' },
+                          el(
+                            'label',
+                            { className: 'dash-field' },
+                            el('span', { className: 'dash-field-label' }, '2) 输入验证器当前显示的 6 位动态码'),
+                            el('input', {
+                              type: 'text',
+                              className: 'dash-input',
+                              placeholder: '例如 123456',
+                              autocomplete: 'one-time-code',
+                              value: totpVerifyCode,
+                              onInput: (e) => { totpVerifyCode = e.target.value; },
+                            }),
+                          ),
+                          el(
+                            'div',
+                            { className: 'dash-form-actions' },
+                            el(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dash-btn dash-btn-primary',
+                                disabled: totpBusy,
+                                onClick: async () => {
+                                  if (!totpVerifyCode.trim()) {
+                                    statusMsg = { tone: 'err', text: '请输入 6 位动态码' };
+                                    draw();
+                                    return;
+                                  }
+                                  totpBusy = true;
+                                  draw();
+                                  try {
+                                    const res = await swOrThrow(MSG.AUTH_TOTP_ENABLE, { code: totpVerifyCode.trim() });
+                                    if (res?.auth) state.auth = { checking: false, ...res.auth };
+                                    totpRecoveryCodes = Array.isArray(res?.recovery_codes) ? res.recovery_codes : [];
+                                    totpSetup = null;
+                                    totpVerifyCode = '';
+                                    statusMsg = { tone: 'ok', text: '两步验证已开启！请务必妥善保存下方 8 个一次性恢复码。' };
+                                  } catch (err) {
+                                    statusMsg = { tone: 'err', text: err?.message || '验证失败，请重试' };
+                                  } finally {
+                                    totpBusy = false;
+                                    draw();
+                                  }
+                                },
+                              },
+                              totpBusy ? '验证中...' : '验证并启用 2FA',
+                            ),
+                            el(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dash-btn',
+                                disabled: totpBusy,
+                                onClick: () => {
+                                  totpSetup = null;
+                                  totpVerifyCode = '';
+                                  draw();
+                                },
+                              },
+                              '取消',
+                            ),
+                          ),
+                        ),
+                      ),
+                )
+              : el(
+                  'form',
+                  {
+                    className: 'dash-form-grid',
+                    onSubmit: async (e) => {
+                      e.preventDefault();
+                      if (totpBusy) return;
+                      if (!totpDisablePwd || !totpDisableCode.trim()) {
+                        statusMsg = { tone: 'err', text: '关闭 2FA 需校验当前密码与 6 位动态码（或恢复码）' };
+                        draw();
+                        return;
+                      }
+                      totpBusy = true;
+                      draw();
+                      try {
+                        const updated = await swOrThrow(MSG.AUTH_TOTP_DISABLE, {
+                          current_password: totpDisablePwd,
+                          code: totpDisableCode.trim(),
+                        });
+                        state.auth = { checking: false, ...updated };
+                        totpDisablePwd = '';
+                        totpDisableCode = '';
+                        totpRecoveryCodes = [];
+                        statusMsg = { tone: 'ok', text: '已关闭当前账号的两步验证' };
+                      } catch (err) {
+                        statusMsg = { tone: 'err', text: err?.message || '关闭两步验证失败' };
+                      } finally {
+                        totpBusy = false;
+                        draw();
+                      }
+                    },
+                  },
+                  el(
+                    'label',
+                    { className: 'dash-field' },
+                    el('span', { className: 'dash-field-label' }, '当前密码'),
+                    el('input', {
+                      type: 'password',
+                      className: 'dash-input',
+                      autocomplete: 'current-password',
+                      value: totpDisablePwd,
+                      onInput: (e) => { totpDisablePwd = e.target.value; },
+                    }),
+                  ),
+                  el(
+                    'label',
+                    { className: 'dash-field' },
+                    el('span', { className: 'dash-field-label' }, '6 位动态码或恢复码'),
+                    el('input', {
+                      type: 'text',
+                      className: 'dash-input',
+                      autocomplete: 'one-time-code',
+                      value: totpDisableCode,
+                      onInput: (e) => { totpDisableCode = e.target.value; },
+                    }),
+                  ),
+                  el(
+                    'div',
+                    { className: 'dash-form-actions' },
+                    el('button', { type: 'submit', className: 'dash-btn dash-btn-danger', disabled: totpBusy }, totpBusy ? '处理中...' : '关闭两步验证'),
+                  ),
+                ),
           )
         : null,
       el(
@@ -3857,7 +4056,7 @@ function renderFeatureLockedView() {
           'button',
           {
             type: 'button',
-            className: 'dash-btn primary',
+            className: 'dash-btn dash-btn-primary',
             onClick: () => navigateTo(getFirstAllowedDashboardHash(state.auth)),
           },
           '返回可用页面',

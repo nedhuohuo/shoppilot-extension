@@ -18,9 +18,11 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
       features: {},
       feature_catalog: DEFAULT_FEATURE_CATALOG,
       must_change_password: false,
+      totp_enabled: false,
       bridgeUrl: bridgeUrl || '',
     };
   }
+  const totpEnabled = Boolean(profile.totp_enabled || profile.user.totp_enabled);
   return {
     authenticated: true,
     user: {
@@ -31,6 +33,7 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
       status: String(profile.user.status || 'active'),
       tenant_id: String(profile.user.tenant_id || ''),
       must_change_password: Boolean(profile.must_change_password || profile.user.must_change_password),
+      totp_enabled: totpEnabled,
     },
     tenant: profile.tenant
       ? {
@@ -44,6 +47,7 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
       ? profile.feature_catalog
       : DEFAULT_FEATURE_CATALOG,
     must_change_password: Boolean(profile.must_change_password || profile.user.must_change_password),
+    totp_enabled: totpEnabled,
     bridgeUrl: bridgeUrl || '',
   };
 }
@@ -75,6 +79,7 @@ export function createAuthMessageHandlers({
       t: sanitized?.user?.tenant_id || '',
       r: sanitized?.user?.role || '',
       m: Boolean(sanitized?.must_change_password),
+      t2: Boolean(sanitized?.totp_enabled),
       f: sanitized?.features || {},
     });
   }
@@ -163,6 +168,7 @@ export function createAuthMessageHandlers({
         body: {
           username: String(payload.username || '').trim(),
           password: String(payload.password || ''),
+          totp_code: String(payload.totp_code || payload.code || '').trim(),
           client_type: 'extension',
         },
         overrides: { sessionToken: '', bridgeToken: '' },
@@ -252,6 +258,47 @@ export function createAuthMessageHandlers({
     async [MSG.AUTH_ROTATE_DIFY_TOKEN](_payload, sender) {
       assertFirstParty(sender, '轮换 Dify 回调令牌');
       return bridge.requestJson(API_ENDPOINTS.authRotateDifyToken, { method: 'POST', body: {} });
+    },
+
+    async [MSG.AUTH_TOTP_SETUP](_payload, sender) {
+      assertFirstParty(sender, '初始化两步验证');
+      return bridge.requestJson(API_ENDPOINTS.authTotpSetup, { method: 'POST', body: {} });
+    },
+
+    async [MSG.AUTH_TOTP_ENABLE](payload = {}, sender) {
+      assertFirstParty(sender, '启用两步验证');
+      const data = await bridge.requestJson(API_ENDPOINTS.authTotpEnable, {
+        method: 'POST',
+        body: { code: String(payload.code || payload.totp_code || '').trim() },
+      });
+      const { recovery_codes: recoveryCodes = [], ...profile } = data || {};
+      const stored = await getStoredSession();
+      await saveSession({ sessionToken: stored.sessionToken, profile });
+      const sanitized = buildSanitizedAuthState(profile, {
+        hasSession: true,
+        bridgeUrl: stored.bridgeUrl,
+      });
+      await broadcastAuthState(sanitized, 'totp_changed');
+      return { auth: sanitized, recovery_codes: recoveryCodes };
+    },
+
+    async [MSG.AUTH_TOTP_DISABLE](payload = {}, sender) {
+      assertFirstParty(sender, '关闭两步验证');
+      const data = await bridge.requestJson(API_ENDPOINTS.authTotpDisable, {
+        method: 'POST',
+        body: {
+          current_password: String(payload.current_password || ''),
+          code: String(payload.code || payload.totp_code || '').trim(),
+        },
+      });
+      const stored = await getStoredSession();
+      await saveSession({ sessionToken: stored.sessionToken, profile: data });
+      const sanitized = buildSanitizedAuthState(data, {
+        hasSession: true,
+        bridgeUrl: stored.bridgeUrl,
+      });
+      await broadcastAuthState(sanitized, 'totp_changed');
+      return sanitized;
     },
 
     // ---- 管理员端点 ----

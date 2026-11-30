@@ -346,3 +346,92 @@ test('safeSendRuntimeMessage handles invalidated or missing chrome.runtime witho
     else globalThis.chrome = prevChrome;
   }
 });
+
+test('auth_handlers supports TOTP 2FA login code forwarding and first-party setup/enable/disable', async () => {
+  let stored = {
+    bridgeUrl: 'http://127.0.0.1:8000',
+    sessionToken: 'ps_admin_tok',
+    profile: {
+      user: { user_id: 'u_0', username: 'admin', role: 'admin', tenant_id: 'default', totp_enabled: false },
+      features: { data_capture: true, platform_publish: true, ai_chat: true, data_analytics: true },
+      totp_enabled: false,
+    },
+  };
+  const seenCalls = [];
+  const mockBridge = {
+    async requestJson(reqPath, opts = {}) {
+      seenCalls.push({ reqPath, body: opts.body });
+      if (reqPath === '/api/ext/v1/auth/login') {
+        return {
+          ok: true,
+          data: { token: 'ps_new_tok', ...stored.profile, totp_enabled: true, user: { ...stored.profile.user, totp_enabled: true } },
+        };
+      }
+      if (reqPath === '/api/ext/v1/auth/totp/setup') {
+        return { secret: 'JBSWY3DPEHPK3PXP', otpauth_uri: 'otpauth://totp/ShopPilot:admin?secret=JBSWY3DPEHPK3PXP' };
+      }
+      if (reqPath === '/api/ext/v1/auth/totp/enable') {
+        return { ...stored.profile, totp_enabled: true, user: { ...stored.profile.user, totp_enabled: true }, recovery_codes: ['AAAA-BBBB'] };
+      }
+      if (reqPath === '/api/ext/v1/auth/totp/disable') {
+        return { ...stored.profile, totp_enabled: false, user: { ...stored.profile.user, totp_enabled: false } };
+      }
+      return {};
+    },
+  };
+  const rt = createAuthMessageHandlers({
+    bridge: mockBridge,
+    rawBridge: mockBridge,
+    getStoredSession: async () => ({ ...stored }),
+    saveSession: async ({ sessionToken, profile }) => {
+      stored = { ...stored, sessionToken, profile };
+    },
+    clearSession: async () => {},
+    isFirstPartyExtensionSender: (s) => s?.firstParty === true,
+    broadcastAuthState: async () => {},
+  });
+
+  // Content script blocked from TOTP setup
+  await assert.rejects(
+    () => rt.handlers[MSG.AUTH_TOTP_SETUP]({}, { firstParty: false }),
+    (err) => err.code === 'FORBIDDEN_SENDER',
+  );
+
+  // First-party setup -> enable -> login with totp_code -> disable
+  const setupRes = await rt.handlers[MSG.AUTH_TOTP_SETUP]({}, { firstParty: true });
+  assert.equal(setupRes.secret, 'JBSWY3DPEHPK3PXP');
+
+  const enableRes = await rt.handlers[MSG.AUTH_TOTP_ENABLE]({ code: '123456' }, { firstParty: true });
+  assert.equal(enableRes.auth.totp_enabled, true);
+  assert.deepEqual(enableRes.recovery_codes, ['AAAA-BBBB']);
+
+  const loginRes = await rt.handlers[MSG.AUTH_LOGIN](
+    { username: 'admin', password: 'pw', totp_code: '654321' },
+    { firstParty: true },
+  );
+  assert.equal(loginRes.totp_enabled, true);
+  assert.equal(seenCalls.find((c) => c.reqPath === '/api/ext/v1/auth/login')?.body?.totp_code, '654321');
+
+  const disableRes = await rt.handlers[MSG.AUTH_TOTP_DISABLE](
+    { current_password: 'pw', code: '654321' },
+    { firstParty: true },
+  );
+  assert.equal(disableRes.totp_enabled, false);
+});
+
+test('dashboard auth gate spans full grid and auth/admin views use valid dashboard CSS classes', () => {
+  const css = fs.readFileSync(path.join(EXT_ROOT, 'dashboard/dashboard.css'), 'utf8');
+  const gateBlock = css.match(/\.auth-gate-wrap\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(gateBlock, /grid-column:\s*1\s*\/\s*-1/);
+
+  for (const rel of [
+    'dashboard/components/auth_gate.js',
+    'dashboard/components/admin_panel.js',
+    'dashboard/dashboard.js',
+  ]) {
+    const src = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');
+    assert.equal(/\bdash-modal-mask\b/.test(src), false, `${rel} must use .dash-modal-backdrop`);
+    assert.equal(/\bdash-btn\s+(?:primary|sm|danger)\b/.test(src), false, `${rel} must use .dash-btn-* modifiers`);
+    assert.equal(/\bdash-page-head\b/.test(src), false, `${rel} must use .dash-page-header`);
+  }
+});
