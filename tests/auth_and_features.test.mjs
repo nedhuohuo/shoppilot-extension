@@ -16,6 +16,8 @@ import {
   getFirstAllowedDashboardHash,
   getVisibleDashboardNavItems,
   isDashboardViewAllowed,
+  isRuntimeContextValid,
+  safeSendRuntimeMessage,
 } from '../shared/feature_gate.js';
 import { buildBridgeHeaders, createBridgeClient } from '../background/bridge_client.js';
 import { buildSanitizedAuthState, createAuthMessageHandlers } from '../background/auth_handlers.js';
@@ -292,5 +294,55 @@ test('fixed API binding config and build_release.mjs lock API_BASE_URL and stati
     assert.equal(fs.existsSync(path.join(outDir, 'scripts')), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('safeSendRuntimeMessage handles invalidated or missing chrome.runtime without throwing', async () => {
+  const prevChrome = globalThis.chrome;
+  try {
+    // 1) chrome is undefined
+    delete globalThis.chrome;
+    assert.equal(isRuntimeContextValid(), false);
+    const r1 = await safeSendRuntimeMessage({ type: 'PING' });
+    assert.equal(r1.ok, false);
+
+    // 2) chrome.runtime is undefined (orphaned content script after reload)
+    globalThis.chrome = {};
+    assert.equal(isRuntimeContextValid(), false);
+    const r2 = await safeSendRuntimeMessage({ type: 'PING' });
+    assert.equal(r2.ok, false);
+
+    // 3) chrome.runtime.id is undefined (MV3 context invalidated)
+    globalThis.chrome = { runtime: { id: undefined, sendMessage: () => {} } };
+    assert.equal(isRuntimeContextValid(), false);
+    const r3 = await safeSendRuntimeMessage({ type: 'PING' });
+    assert.equal(r3.ok, false);
+
+    // 4) chrome.runtime.sendMessage throws synchronously
+    globalThis.chrome = {
+      runtime: {
+        id: 'ext_id',
+        sendMessage: () => {
+          throw new Error('Extension context invalidated.');
+        },
+      },
+    };
+    const r4 = await safeSendRuntimeMessage({ type: 'PING' });
+    assert.equal(r4.ok, false);
+    assert.match(r4.error, /invalidated/i);
+
+    // 5) normal success
+    globalThis.chrome = {
+      runtime: {
+        id: 'ext_id',
+        sendMessage: (_msg, cb) => cb({ ok: true, data: { alive: true } }),
+      },
+    };
+    assert.equal(isRuntimeContextValid(), true);
+    const r5 = await safeSendRuntimeMessage({ type: 'PING' });
+    assert.deepEqual(r5, { ok: true, data: { alive: true } });
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
   }
 });

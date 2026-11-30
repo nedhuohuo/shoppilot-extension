@@ -52,6 +52,37 @@ export function getRequiredFeatureForView(viewKey) {
   return spec?.feature || '';
 }
 
+export function isRuntimeContextValid() {
+  if (typeof chrome === 'undefined' || !chrome.runtime || typeof chrome.runtime.sendMessage !== 'function') {
+    return false;
+  }
+  if ('id' in chrome.runtime && !chrome.runtime.id) {
+    return false;
+  }
+  return true;
+}
+
+export function safeSendRuntimeMessage(message) {
+  return new Promise((resolve) => {
+    if (!isRuntimeContextValid()) {
+      resolve({ ok: false, error: '扩展上下文已更新，请刷新当前页面' });
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(message, (response) => {
+        const lastErr = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+        if (lastErr) {
+          resolve({ ok: false, error: lastErr.message || '后台通信异常' });
+          return;
+        }
+        resolve(response || { ok: false, error: '后台无响应' });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: String(err?.message || err || '扩展上下文已失效，请刷新当前页面') });
+    }
+  });
+}
+
 /**
  * 供第三方电商页内容脚本浮条使用：
  * - 向 SW 请求脱敏登录态与 4 开关，绝不接触任何令牌；
@@ -72,20 +103,12 @@ export function watchContentFeatureGate({ featureKey, onChange }) {
     return latestState;
   }
 
-  function queryNow() {
-    return new Promise((resolve) => {
-      if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
-        resolve(emit({ authenticated: false, features: {} }));
-        return;
-      }
-      chrome.runtime.sendMessage({ type: MSG.AUTH_GET_STATE, payload: {} }, (resp) => {
-        if (chrome.runtime.lastError || !resp?.ok) {
-          resolve(emit({ authenticated: false, features: {} }));
-          return;
-        }
-        resolve(emit(resp.data));
-      });
-    });
+  async function queryNow() {
+    const resp = await safeSendRuntimeMessage({ type: MSG.AUTH_GET_STATE, payload: {} });
+    if (!resp?.ok) {
+      return emit({ authenticated: false, features: {} });
+    }
+    return emit(resp.data);
   }
 
   function listener(message) {
@@ -94,16 +117,24 @@ export function watchContentFeatureGate({ featureKey, onChange }) {
     }
   }
 
-  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-    chrome.runtime.onMessage.addListener(listener);
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener(listener);
+    }
+  } catch {
+    // ignore invalidated context
   }
 
   return {
     queryNow,
     getState: () => latestState,
     destroy: () => {
-      if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
-        chrome.runtime.onMessage.removeListener(listener);
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+          chrome.runtime.onMessage.removeListener(listener);
+        }
+      } catch {
+        // ignore invalidated context
       }
     },
   };

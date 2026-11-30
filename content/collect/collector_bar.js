@@ -6,6 +6,7 @@
  */
 
 (async () => {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
   if (window.__PDD_EXT_COLLECTOR_BAR_MOUNTED__) return;
   window.__PDD_EXT_COLLECTOR_BAR_MOUNTED__ = true;
 
@@ -18,7 +19,7 @@
   ]);
 
   const { FEATURE_KEYS, MSG } = protocolMod;
-  const { ensureContentFeatureOrWait } = featureGateMod;
+  const { ensureContentFeatureOrWait, isRuntimeContextValid, safeSendRuntimeMessage } = featureGateMod;
   const { el } = domMod;
   const { createShadowBar } = shadowBarMod;
   const {
@@ -38,16 +39,7 @@
     hostId: 'pdd-ext-tb-collector-bar',
   });
 
-  const sendMessage = (message) =>
-    new Promise((resolve) => {
-      chrome.runtime.sendMessage(message, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-          return;
-        }
-        resolve(response || { ok: false, error: '后台无响应' });
-      });
-    });
+  const sendMessage = safeSendRuntimeMessage;
 
   const collectScope = { ...DEFAULT_COLLECT_SCOPE };
   const SCOPE_OPTIONS = [
@@ -542,36 +534,42 @@
     onStateChange: render,
   });
 
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === MSG.COLLECT_JOB_PROGRESS) {
-      collector.handleProgressMessage(message);
-    } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
-      const cur = collector.getState();
-      if (
-        !cur.checking &&
-        [
-          COLLECT_STATES.IDLE,
-          COLLECT_STATES.FAILED,
-          COLLECT_STATES.COMPLETE,
-          COLLECT_STATES.SKIPPED,
-        ].includes(cur.status)
-      ) {
-        void collector.checkDedupe(itemId);
-      }
-    } else if (message?.type === MSG.RISK_STATE_CHANGED) {
-      const tbBreak = message.breaks?.['tb:collect'] || message.breaks?.tb;
-      if (tbBreak?.broken) {
-        render({
-          ...collector.getState(),
-          status: COLLECT_STATES.BLOCKED,
-          reason: tbBreak.reason || '全局风控熔断已触发',
-        });
-      }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener((message) => {
+        if (message?.type === MSG.COLLECT_JOB_PROGRESS) {
+          collector.handleProgressMessage(message);
+        } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
+          const cur = collector.getState();
+          if (
+            !cur.checking &&
+            [
+              COLLECT_STATES.IDLE,
+              COLLECT_STATES.FAILED,
+              COLLECT_STATES.COMPLETE,
+              COLLECT_STATES.SKIPPED,
+            ].includes(cur.status)
+          ) {
+            void collector.checkDedupe(itemId);
+          }
+        } else if (message?.type === MSG.RISK_STATE_CHANGED) {
+          const tbBreak = message.breaks?.['tb:collect'] || message.breaks?.tb;
+          if (tbBreak?.broken) {
+            render({
+              ...collector.getState(),
+              status: COLLECT_STATES.BLOCKED,
+              reason: tbBreak.reason || '全局风控熔断已触发',
+            });
+          }
+        }
+      });
     }
-  });
+  } catch {
+    // ignore invalidated context
+  }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible' || !isRuntimeContextValid()) return;
     const cur = collector.getState();
     if (!cur.checking && cur.status === COLLECT_STATES.IDLE && cur.dedupe?.status === 'unreachable') {
       void collector.checkDedupe(itemId);

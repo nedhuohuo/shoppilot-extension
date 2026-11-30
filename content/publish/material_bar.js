@@ -30,9 +30,14 @@
   function sendSwMessage(payload) {
     return new Promise((resolve) => {
       try {
+        if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage || ('id' in chrome.runtime && !chrome.runtime.id)) {
+          resolve({ ok: false, error: '扩展上下文已更新，请刷新当前页面' });
+          return;
+        }
         chrome.runtime.sendMessage(payload, (resp) => {
-          if (chrome.runtime.lastError) {
-            resolve({ ok: false, error: chrome.runtime.lastError.message });
+          const lastErr = typeof chrome !== 'undefined' ? chrome.runtime?.lastError : null;
+          if (lastErr) {
+            resolve({ ok: false, error: lastErr.message });
             return;
           }
           resolve(resp || { ok: false, error: 'empty_response' });

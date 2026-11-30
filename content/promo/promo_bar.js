@@ -9,6 +9,7 @@
  */
 
 (async () => {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
   if (window.top !== window) return;
   if (window.__PDD_EXT_PROMO_BAR_MOUNTED__) return;
   window.__PDD_EXT_PROMO_BAR_MOUNTED__ = true;
@@ -55,7 +56,11 @@
 
   const platform = matchPromoPlatform(window.location.href);
   if (!platform) return;
-  const { ensureContentFeatureOrWait } = await load('shared/feature_gate.js');
+  const {
+    ensureContentFeatureOrWait,
+    isRuntimeContextValid,
+    safeSendRuntimeMessage,
+  } = await load('shared/feature_gate.js');
   await ensureContentFeatureOrWait({
     featureKey: protocolMod.FEATURE_KEYS.DATA_ANALYTICS,
     hostId: 'pdd-ext-promo-bar',
@@ -65,16 +70,7 @@
   const CAPTURE_KEY = `promoCaptureEnabled:${platform}`;
   const TAG = '__pddExtPromo';
 
-  const sendMessage = (message) =>
-    new Promise((resolve) => {
-      chrome.runtime.sendMessage(message, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-          return;
-        }
-        resolve(response || { ok: false, error: '后台无响应' });
-      });
-    });
+  const sendMessage = safeSendRuntimeMessage;
 
   const storageGet = (keys) =>
     new Promise((resolve) => {
@@ -1403,6 +1399,7 @@
   // SPA 页头异步渲染：首屏未识别店铺时稍后再只读识别一次（用户手动确认的店铺不覆盖）
   for (const delay of [2000, 6000]) {
     setTimeout(() => {
+      if (!isRuntimeContextValid()) return;
       const st = collector.getState();
       if (st.shop.source !== 'none') return;
       const detected = detectShopFromDom(document, platformMeta);
@@ -1417,7 +1414,12 @@
 
   // SPA 路由变化：缓冲为空时按新路由重新识别报表并刷新范围
   let lastHref = window.location.href;
-  setInterval(() => {
+  const routeTimer = setInterval(() => {
+    if (!isRuntimeContextValid()) {
+      clearInterval(routeTimer);
+      sentinel.stop();
+      return;
+    }
     if (window.location.href === lastHref) return;
     lastHref = window.location.href;
     const st = collector.getState();
@@ -1427,30 +1429,36 @@
     if (resolved.spec && resolved.spec.id !== st.specId) void collector.setSpec(resolved.spec.id, { manual: false });
   }, 1500);
 
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message?.type === MSG.RISK_STATE_CHANGED) {
-      const brk = message.breaks?.[PROMO_RISK_SHOP_KEY(platform)];
-      if (brk?.broken) collector.block(brk.reason);
-      else if (collector.getState().status === PROMO_STATES.BLOCKED) {
-        sentinel.reset();
-        collector.resetBlocked();
-      }
-    } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
-      void collector.refreshPlan();
-    } else if (message?.type === MSG.DATASOURCE_DATA_UPDATED) {
-      if (
-        (!message.platform || message.platform === platform) &&
-        (!message.kind || message.kind === 'promo')
-      ) {
-        void collector.refreshPlan();
-      }
-    } else if (message?.type === MSG.DATASOURCE_TARGET_HINT_UPDATED) {
-      const next = parseTargetHint(message.hint);
-      if (next) {
-        ui.targetHint = next;
-        bar.toggleDrawer(true, { userInitiated: true });
-        render(collector.getState());
-      }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener((message) => {
+        if (message?.type === MSG.RISK_STATE_CHANGED) {
+          const brk = message.breaks?.[PROMO_RISK_SHOP_KEY(platform)];
+          if (brk?.broken) collector.block(brk.reason);
+          else if (collector.getState().status === PROMO_STATES.BLOCKED) {
+            sentinel.reset();
+            collector.resetBlocked();
+          }
+        } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
+          void collector.refreshPlan();
+        } else if (message?.type === MSG.DATASOURCE_DATA_UPDATED) {
+          if (
+            (!message.platform || message.platform === platform) &&
+            (!message.kind || message.kind === 'promo')
+          ) {
+            void collector.refreshPlan();
+          }
+        } else if (message?.type === MSG.DATASOURCE_TARGET_HINT_UPDATED) {
+          const next = parseTargetHint(message.hint);
+          if (next) {
+            ui.targetHint = next;
+            bar.toggleDrawer(true, { userInitiated: true });
+            render(collector.getState());
+          }
+        }
+      });
     }
-  });
+  } catch {
+    // ignore invalidated context
+  }
 })();

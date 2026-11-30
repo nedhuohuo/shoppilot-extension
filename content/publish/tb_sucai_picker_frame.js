@@ -42,10 +42,11 @@
 
     const registerFrame = () => {
       try {
+        if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
         chrome.runtime.sendMessage(
           { type: MSG.TB_PICKER_REGISTER, pickerType, url: href },
           () => {
-            void chrome.runtime.lastError;
+            void chrome?.runtime?.lastError;
           },
         );
       } catch {
@@ -55,6 +56,7 @@
 
     registerFrame();
 
+    if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return;
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || message.type !== MSG.TB_PICKER_SELECT) return false;
       const reqType = message.pickerType === 'video' ? 'video' : 'pic';

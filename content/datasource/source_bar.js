@@ -9,6 +9,7 @@
  */
 
 (async () => {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.getURL) return;
   if (window.top !== window) return;
   if (window.__PDD_EXT_SOURCE_BAR_MOUNTED__) return;
   window.__PDD_EXT_SOURCE_BAR_MOUNTED__ = true;
@@ -46,7 +47,11 @@
     return;
   }
 
-  const { ensureContentFeatureOrWait } = await load('shared/feature_gate.js');
+  const {
+    ensureContentFeatureOrWait,
+    isRuntimeContextValid,
+    safeSendRuntimeMessage,
+  } = await load('shared/feature_gate.js');
   await ensureContentFeatureOrWait({
     featureKey: protocolMod.FEATURE_KEYS.DATA_ANALYTICS,
     hostId: 'pdd-ext-source-bar',
@@ -54,16 +59,7 @@
 
   const PLATFORM_LABELS = { pdd: '拼多多', tb: '淘宝/天猫' };
 
-  const sendMessage = (message) =>
-    new Promise((resolve) => {
-      chrome.runtime.sendMessage(message, (response) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-          return;
-        }
-        resolve(response || { ok: false, error: '后台无响应' });
-      });
-    });
+  const sendMessage = safeSendRuntimeMessage;
 
   const storageGet = (keys) =>
     new Promise((resolve) => {
@@ -1152,6 +1148,7 @@
   // SPA 页头异步渲染：首屏未识别店铺时延迟重试只读识别
   const detectTimers = [2000, 6000].map((delay) =>
     setTimeout(() => {
+      if (!isRuntimeContextValid()) return;
       if (state.shop.source !== 'none') return;
       const detected = detectShopFromDom(document, source);
       if (hasShopIdentity(detected)) {
@@ -1192,18 +1189,36 @@
       }
     }
   };
-  chrome.runtime.onMessage.addListener(onRuntimeMessage);
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+      chrome.runtime.onMessage.addListener(onRuntimeMessage);
+    }
+  } catch {
+    // ignore invalidated context
+  }
 
   // SPA 路由监听：若切到另一财务数据源则切换上下文；若离开订单/售后路径（例如跳往发布页）立即卸载避免冲突
   let lastHref = window.location.href;
   const routeTimer = setInterval(() => {
+    if (!isRuntimeContextValid()) {
+      clearInterval(routeTimer);
+      for (const t of detectTimers) clearTimeout(t);
+      sentinel.stop();
+      return;
+    }
     if (window.location.href === lastHref) return;
     lastHref = window.location.href;
     const nextSource = matchDatasourceByUrl(lastHref);
     if (!nextSource || nextSource.importer !== 'finance') {
       clearInterval(routeTimer);
       for (const t of detectTimers) clearTimeout(t);
-      chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+          chrome.runtime.onMessage.removeListener(onRuntimeMessage);
+        }
+      } catch {
+        // ignore invalidated context
+      }
       coverageSeq += 1;
       sentinel.stop();
       bar.destroy();
