@@ -9,6 +9,37 @@
 
 import { el } from '../../shared/dom_primitives.js';
 
+export const QUICK_DATE_PRESETS = Object.freeze([7, 14, 30]);
+
+export function computeQuickDateRange(days, anchorToday = '') {
+  const n = Math.max(1, Number(days) || 7);
+  let baseMs;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(anchorToday || ''))) {
+    const [y, m, d] = anchorToday.split('-').map(Number);
+    baseMs = Date.UTC(y, m - 1, d) - 86400000; // 截止昨天，避免含今日未落盘缺口
+  } else {
+    const nowUtc8 = Date.now() + 8 * 3600000;
+    const dt = new Date(nowUtc8);
+    baseMs = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()) - 86400000;
+  }
+  const endDt = new Date(baseMs);
+  const startDt = new Date(baseMs - (n - 1) * 86400000);
+  const fmt = (d) =>
+    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+  return { startDate: fmt(startDt), endDate: fmt(endDt) };
+}
+
+export function detectActiveDatePreset(startDate, endDate, anchorToday = '') {
+  const s = String(startDate || '').trim();
+  const e = String(endDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e)) return null;
+  for (const days of QUICK_DATE_PRESETS) {
+    const expected = computeQuickDateRange(days, anchorToday);
+    if (expected.startDate === s && expected.endDate === e) return days;
+  }
+  return null;
+}
+
 export const ANALYTICS_SCENES = Object.freeze([
   { key: 'brief', label: '📋 经营总结 / 周报' },
   { key: 'refund', label: '↩️ 退货归因' },
@@ -337,6 +368,7 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations, onF
 export function renderAnalyticsChatPanel({
   analyticsState,
   shops = [],
+  anchorToday = '',
   onFilterChange = () => {},
   onSceneChange = () => {},
   onMarginRateChange = null,
@@ -355,6 +387,11 @@ export function renderAnalyticsChatPanel({
   const shopList = Array.isArray(shops) ? shops : [];
   const rawMargin = st.completeness?.default_gross_margin_rate ?? st.defaultGrossMarginRate ?? 0.4;
   const marginPct = Math.round(Number(rawMargin) * 1000) / 10;
+  const effectiveStart = st.startDate || st.completeness?.range_start || '';
+  const effectiveEnd = st.endDate || st.completeness?.range_end || '';
+  const activePreset = detectActiveDatePreset(effectiveStart, effectiveEnd, anchorToday);
+  const isCustomStart = Boolean(effectiveStart && activePreset === null);
+  const isCustomEnd = Boolean(effectiveEnd && activePreset === null);
 
   const shopSelect = el(
     'select',
@@ -397,35 +434,37 @@ export function renderAnalyticsChatPanel({
         shopSelect,
         el('input', {
           type: 'date',
-          className: 'dash-input ana-date-input',
+          className: `dash-input ana-date-input${isCustomStart ? ' is-active' : ''}`,
           'aria-label': '开始日期',
-          value: st.startDate || '',
+          value: effectiveStart,
           onChange: (e) => onFilterChange({ startDate: e.target.value }),
         }),
         el('span', { className: 'dash-muted' }, '至'),
         el('input', {
           type: 'date',
-          className: 'dash-input ana-date-input',
+          className: `dash-input ana-date-input${isCustomEnd ? ' is-active' : ''}`,
           'aria-label': '结束日期',
-          value: st.endDate || '',
+          value: effectiveEnd,
           onChange: (e) => onFilterChange({ endDate: e.target.value }),
         }),
         onQuickDatePreset
           ? el(
               'div',
               { className: 'ana-preset-group' },
-              ...[7, 14, 30].map((d) =>
-                el(
+              ...QUICK_DATE_PRESETS.map((d) => {
+                const isActive = activePreset === d;
+                return el(
                   'button',
                   {
                     type: 'button',
-                    className: 'ana-preset-btn',
+                    className: `ana-preset-btn${isActive ? ' is-active' : ''}`,
+                    'aria-pressed': isActive ? 'true' : 'false',
                     disabled: Boolean(!st.shopKey),
                     onClick: () => onQuickDatePreset(d),
                   },
                   `近${d}天`,
-                ),
-              ),
+                );
+              }),
             )
           : null,
         onMarginRateChange

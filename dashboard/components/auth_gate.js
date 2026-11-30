@@ -235,7 +235,7 @@ export function renderAuthGateView({
       el(
         'div',
         { className: 'auth-gate-sub' },
-        '多租户独立数据空间 · 按管理员分配的 4 大流程开关生效（数据抓取 / 平台发布 / AI 聊天 / 数据分析）',
+        '多租户独立数据空间 · 登录后自动进入已授权工作台',
       ),
       el(
         'div',

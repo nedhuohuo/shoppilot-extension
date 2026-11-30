@@ -341,7 +341,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             'button',
             {
               type: 'button',
-              className: 'dash-btn primary',
+              className: 'dash-btn dash-btn-primary',
               onClick: () => {
                 local.createModalOpen = true;
                 draw();
@@ -429,7 +429,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                   'button',
                   {
                     type: 'button',
-                    className: 'dash-btn sm',
+                    className: 'dash-btn dash-btn-sm',
                     onClick: () => {
                       local.resetPwdUser = { user_id: selected.user_id, username: selected.username };
                       local.resetPwdDraft = '';
@@ -442,7 +442,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                   'button',
                   {
                     type: 'button',
-                    className: 'dash-btn sm',
+                    className: 'dash-btn dash-btn-sm',
                     onClick: () => handleRevokeSessions(selected),
                   },
                   '踢下线',
@@ -452,7 +452,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                       'button',
                       {
                         type: 'button',
-                        className: `dash-btn sm ${selected.status === 'active' ? 'danger' : 'primary'}`,
+                        className: `dash-btn dash-btn-sm ${selected.status === 'active' ? 'dash-btn-danger' : 'dash-btn-primary'}`,
                         onClick: () => handleToggleUserStatus(selected),
                       },
                       selected.status === 'active' ? '禁用账号' : '启用账号',
@@ -473,7 +473,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                       'button',
                       {
                         type: 'button',
-                        className: 'dash-btn sm',
+                        className: 'dash-btn dash-btn-sm',
                         onClick: () => {
                           for (const spec of local.catalog) {
                             local.featureDraft[spec.key] = 'inherit';
@@ -487,7 +487,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                       'button',
                       {
                         type: 'button',
-                        className: 'dash-btn sm primary',
+                        className: 'dash-btn dash-btn-sm dash-btn-primary',
                         disabled: local.savingFeatures,
                         onClick: saveSelectedUserFeatures,
                       },
@@ -633,7 +633,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         el(
           'div',
           { style: 'margin-top:12px' },
-          el('button', { type: 'submit', className: 'dash-btn primary' }, '生成邀请码'),
+          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '生成邀请码'),
         ),
       ),
       el(
@@ -684,7 +684,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                       'button',
                       {
                         type: 'button',
-                        className: 'dash-btn sm',
+                        className: 'dash-btn dash-btn-sm',
                         onClick: async () => {
                           await navigator.clipboard?.writeText?.(inv.code).catch(() => {});
                           notify('ok', `已复制邀请码：${inv.code}`);
@@ -697,7 +697,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                           'button',
                           {
                             type: 'button',
-                            className: 'dash-btn sm danger',
+                            className: 'dash-btn dash-btn-sm dash-btn-danger',
                             onClick: () => handleRevokeInvite(inv),
                           },
                           '作废',
@@ -756,7 +756,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         { style: 'margin-top:14px' },
         el(
           'button',
-          { type: 'button', className: 'dash-btn primary', onClick: handleSaveSystemDefaults },
+          { type: 'button', className: 'dash-btn dash-btn-primary', onClick: handleSaveSystemDefaults },
           '保存系统默认模板',
         ),
       ),
@@ -794,7 +794,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     return el(
       'div',
       {
-        className: 'dash-modal-mask',
+        className: 'dash-modal-backdrop',
         onClick: (e) => {
           if (e.target === e.currentTarget) {
             local.createModalOpen = false;
@@ -917,7 +917,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             },
             '取消',
           ),
-          el('button', { type: 'submit', className: 'dash-btn primary' }, '确认创建'),
+          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '确认创建'),
         ),
       ),
     );
@@ -928,7 +928,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     return el(
       'div',
       {
-        className: 'dash-modal-mask',
+        className: 'dash-modal-backdrop',
         onClick: (e) => {
           if (e.target === e.currentTarget) {
             local.resetPwdUser = null;
@@ -965,7 +965,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             },
             '取消',
           ),
-          el('button', { type: 'submit', className: 'dash-btn primary' }, '确认重置'),
+          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '确认重置'),
         ),
       ),
     );
@@ -976,11 +976,11 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     host.appendChild(
       el(
         'div',
-        { className: 'dash-page-head' },
+        { className: 'dash-page-header' },
         el(
           'div',
           null,
-          el('h1', null, '🛡️ 用户与权限管理'),
+          el('h1', { className: 'dash-page-title' }, '🛡️ 用户与权限管理'),
           el(
             'p',
             { className: 'dash-muted' },
@@ -1006,7 +1006,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             'button',
             {
               type: 'button',
-              className: `dash-btn ${local.tab === t.key ? 'primary' : ''}`,
+              className: `dash-btn ${local.tab === t.key ? 'dash-btn-primary' : ''}`,
               onClick: () => {
                 local.tab = t.key;
                 draw();
@@ -1031,7 +1031,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             'button',
             {
               type: 'button',
-              className: 'dash-btn sm',
+              className: 'dash-btn dash-btn-sm',
               onClick: () => {
                 local.notice = null;
                 draw();

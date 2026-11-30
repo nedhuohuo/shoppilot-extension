@@ -13,10 +13,14 @@ import { fileURLToPath } from 'node:url';
 import { API_BASE_URL, APP_NAME } from '../shared/config.js';
 import { DEFAULT_BRIDGE_URL, FEATURE_KEYS, MSG, hasFeature } from '../shared/protocol.js';
 import {
+  buildSidepanelIdleHint,
   getFirstAllowedDashboardHash,
   getVisibleDashboardNavItems,
+  getVisibleFeatureSpecs,
+  getWorkspaceSubtitle,
   isDashboardViewAllowed,
   isRuntimeContextValid,
+  resolveLandingDashboardHash,
   safeSendRuntimeMessage,
 } from '../shared/feature_gate.js';
 import { buildBridgeHeaders, createBridgeClient } from '../background/bridge_client.js';
@@ -434,4 +438,84 @@ test('dashboard auth gate spans full grid and auth/admin views use valid dashboa
     assert.equal(/\bdash-btn\s+(?:primary|sm|danger)\b/.test(src), false, `${rel} must use .dash-btn-* modifiers`);
     assert.equal(/\bdash-page-head\b/.test(src), false, `${rel} must use .dash-page-header`);
   }
+});
+
+test('first-entry routing redirects disallowed or unknown hashes and hides unallocated features from members', () => {
+  const analyticsOnly = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u_analyst', username: 'analyst_demo', role: 'user', tenant_id: 't_aaaa1111bbbb' },
+      features: {
+        [FEATURE_KEYS.DATA_CAPTURE]: false,
+        [FEATURE_KEYS.PLATFORM_PUBLISH]: false,
+        [FEATURE_KEYS.AI_CHAT]: false,
+        [FEATURE_KEYS.DATA_ANALYTICS]: true,
+      },
+    },
+    { hasSession: true },
+  );
+
+  // 1) Initial entry with empty, #products, #admin, or unknown hash auto-lands on #profit (never a locked/unsupported page)
+  assert.equal(resolveLandingDashboardHash('products', '', analyticsOnly), '#profit');
+  assert.equal(resolveLandingDashboardHash('products', '#products', analyticsOnly), '#profit');
+  assert.equal(resolveLandingDashboardHash('admin', '#admin', analyticsOnly), '#profit');
+  assert.equal(resolveLandingDashboardHash('__unknown__', '#bogus', analyticsOnly), '#profit');
+  assert.equal(isDashboardViewAllowed('__unknown__', analyticsOnly), false);
+  assert.equal(resolveLandingDashboardHash('profit', '#profit', analyticsOnly), '');
+  assert.equal(resolveLandingDashboardHash('settings', '#settings', analyticsOnly), '');
+
+  // 2) Zero-feature member safely lands on #settings
+  const zeroFeatures = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u_zero', username: 'zero', role: 'user', tenant_id: 't_000000000000' },
+      features: {
+        [FEATURE_KEYS.DATA_CAPTURE]: false,
+        [FEATURE_KEYS.PLATFORM_PUBLISH]: false,
+        [FEATURE_KEYS.AI_CHAT]: false,
+        [FEATURE_KEYS.DATA_ANALYTICS]: false,
+      },
+    },
+    { hasSession: true },
+  );
+  assert.equal(resolveLandingDashboardHash('products', '#products', zeroFeatures), '#settings');
+  assert.deepEqual(getVisibleFeatureSpecs(zeroFeatures), []);
+
+  // 3) Member only sees their enabled features (no disabled feature pills, subtitles, or sidepanel hints)
+  assert.deepEqual(
+    analyticsOnly.feature_catalog.map((s) => s.key),
+    [FEATURE_KEYS.DATA_ANALYTICS],
+  );
+  assert.deepEqual(
+    getVisibleFeatureSpecs(analyticsOnly).map((s) => s.key),
+    [FEATURE_KEYS.DATA_ANALYTICS],
+  );
+  const subtitle = getWorkspaceSubtitle(analyticsOnly);
+  assert.match(subtitle, /经营利润/);
+  assert.doesNotMatch(subtitle, /发布|PDD|千牛|京东/);
+
+  const idleHint = buildSidepanelIdleHint(analyticsOnly);
+  assert.match(idleHint, /推广|订单|售后/);
+  assert.doesNotMatch(idleHint, /淘宝\/天猫商品页|小红书|抖音|发布页|素材空间/);
+
+  // 4) Admin keeps full catalog & publish subtitle; unauthenticated state exposes no catalog
+  const adminState = buildSanitizedAuthState(
+    {
+      user: { user_id: 'u_admin', username: 'admin', role: 'admin', tenant_id: 'default' },
+      features: {
+        [FEATURE_KEYS.DATA_CAPTURE]: true,
+        [FEATURE_KEYS.PLATFORM_PUBLISH]: true,
+        [FEATURE_KEYS.AI_CHAT]: true,
+        [FEATURE_KEYS.DATA_ANALYTICS]: true,
+      },
+    },
+    { hasSession: true },
+  );
+  assert.equal(getVisibleFeatureSpecs(adminState).length, 4);
+  assert.match(getWorkspaceSubtitle(adminState), /人工确认发布/);
+
+  const loggedOut = buildSanitizedAuthState(null, { hasSession: false });
+  assert.deepEqual(loggedOut.feature_catalog, []);
+
+  // 5) Install hook and sidepanel entry points must not hardcode #products
+  const swSrc = fs.readFileSync(path.join(EXT_ROOT, 'background/service_worker.js'), 'utf8');
+  assert.equal(swSrc.includes("openDashboardTab('#products')"), false);
 });

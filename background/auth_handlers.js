@@ -16,12 +16,23 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
       user: null,
       tenant: null,
       features: {},
-      feature_catalog: DEFAULT_FEATURE_CATALOG,
+      feature_catalog: [],
       must_change_password: false,
       totp_enabled: false,
       bridgeUrl: bridgeUrl || '',
     };
   }
+  const role = String(profile.user.role || 'user');
+  const features = { ...(profile.features || {}) };
+  const rawCatalog = Array.isArray(profile.feature_catalog)
+    ? profile.feature_catalog
+    : DEFAULT_FEATURE_CATALOG;
+  const visibleCatalog =
+    role === 'admin'
+      ? rawCatalog.length > 0
+        ? rawCatalog
+        : DEFAULT_FEATURE_CATALOG
+      : rawCatalog.filter((spec) => spec && features[spec.key] === true);
   const totpEnabled = Boolean(profile.totp_enabled || profile.user.totp_enabled);
   return {
     authenticated: true,
@@ -29,7 +40,7 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
       user_id: String(profile.user.user_id || ''),
       username: String(profile.user.username || ''),
       display_name: String(profile.user.display_name || profile.user.username || ''),
-      role: String(profile.user.role || 'user'),
+      role,
       status: String(profile.user.status || 'active'),
       tenant_id: String(profile.user.tenant_id || ''),
       must_change_password: Boolean(profile.must_change_password || profile.user.must_change_password),
@@ -42,10 +53,8 @@ export function buildSanitizedAuthState(profile, { hasSession = false, bridgeUrl
           status: String(profile.tenant.status || 'active'),
         }
       : null,
-    features: { ...(profile.features || {}) },
-    feature_catalog: Array.isArray(profile.feature_catalog) && profile.feature_catalog.length
-      ? profile.feature_catalog
-      : DEFAULT_FEATURE_CATALOG,
+    features,
+    feature_catalog: visibleCatalog,
     must_change_password: Boolean(profile.must_change_password || profile.user.must_change_password),
     totp_enabled: totpEnabled,
     bridgeUrl: bridgeUrl || '',

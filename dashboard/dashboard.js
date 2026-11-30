@@ -23,9 +23,11 @@ import {
 } from '../shared/protocol.js';
 import {
   getFirstAllowedDashboardHash,
-  getRequiredFeatureForView,
   getVisibleDashboardNavItems,
+  getVisibleFeatureSpecs,
+  getWorkspaceSubtitle,
   isDashboardViewAllowed,
+  resolveLandingDashboardHash,
 } from '../shared/feature_gate.js';
 import { appendChildren, clearNode, el } from '../shared/dom_primitives.js';
 import { renderAuthGateView, renderMustChangePasswordModal } from './components/auth_gate.js';
@@ -35,6 +37,7 @@ import { openMediaLightbox } from './components/media_lightbox.js';
 import { createProfitAnalyticsState, renderProfitAnalyticsView } from './components/profit_analytics.js';
 import {
   ANALYTICS_SCENES,
+  computeQuickDateRange,
   createAnalyticsChatState,
   renderAnalyticsChatPanel,
 } from './components/analytics_chat.js';
@@ -346,7 +349,9 @@ function parseHashRoute() {
     }
     state.detailMode =
       state.detailTab === 'packs' && prodMatch[4] === 'edit' ? 'edit' : 'view';
+    return;
   }
+  state.view = '__unknown__';
 }
 
 function navigateTo(hash) {
@@ -587,13 +592,19 @@ async function refreshRouteData() {
     render();
     return;
   }
-  // 默认首页若未开通对应开关，自动跳转到该用户的第一个已开通模块
-  const rawHash = String(window.location.hash || '').replace(/^#/, '');
-  if (!rawHash && !isDashboardViewAllowed(state.view, state.auth)) {
-    const firstHash = getFirstAllowedDashboardHash(state.auth);
-    if (firstHash && firstHash !== '#products') {
-      navigateTo(firstHash);
-      return;
+  // 首次进入、空路由、未知路由或当前路由未授权时，自动跳转到该用户的第一个已开通模块
+  const landingHash = resolveLandingDashboardHash(state.view, window.location.hash, state.auth);
+  if (landingHash) {
+    if (window.location.hash !== landingHash) {
+      if (window.history?.replaceState) {
+        window.history.replaceState(null, '', landingHash);
+        parseHashRoute();
+      } else {
+        navigateTo(landingHash);
+        return;
+      }
+    } else if (!isDashboardViewAllowed(state.view, state.auth)) {
+      parseHashRoute();
     }
   }
   if (!isDashboardViewAllowed(state.view, state.auth)) {
@@ -773,24 +784,6 @@ let analyticsCompSeq = 0;
 let analyticsChatSeq = 0;
 let aiSummarySeq = 0;
 let datasourceDirty = false;
-
-function computeQuickDateRange(days, anchorToday = '') {
-  const n = Math.max(1, Number(days) || 7);
-  let baseMs;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(anchorToday || ''))) {
-    const [y, m, d] = anchorToday.split('-').map(Number);
-    baseMs = Date.UTC(y, m - 1, d) - 86400000; // 截止昨天，避免含今日未落盘缺口
-  } else {
-    const nowUtc8 = Date.now() + 8 * 3600000;
-    const dt = new Date(nowUtc8);
-    baseMs = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()) - 86400000;
-  }
-  const endDt = new Date(baseMs);
-  const startDt = new Date(baseMs - (n - 1) * 86400000);
-  const fmt = (d) =>
-    `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-  return { startDate: fmt(startDt), endDate: fmt(endDt) };
-}
 
 async function saveShopGrossMarginRate(shopKey, pct) {
   if (!shopKey) return;
@@ -1638,7 +1631,7 @@ function renderSidebar() {
       'div',
       { className: 'dash-brand' },
       el('div', { className: 'dash-brand-title' }, APP_NAME),
-      el('div', { className: 'dash-brand-sub' }, 'PDD → 淘宝千牛 → 京东 · 人工确认发布'),
+      el('div', { className: 'dash-brand-sub' }, getWorkspaceSubtitle(state.auth)),
     ),
     el(
       'nav',
@@ -1986,13 +1979,22 @@ export function renderProductRowActions(
 }
 
 function renderProductsView() {
+  const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
+  const canAi = hasFeature(state.auth, FEATURE_KEYS.AI_CHAT);
   const filterPills = [
     { key: 'all', label: '全部' },
-    { key: 'unpacked', label: '待整理' },
-    { key: 'incomplete', label: '有缺项' },
-    { key: 'updated', label: '核心有更新' },
-    { key: 'unbound_kb', label: '未绑定知识库' },
+    ...(canPublish
+      ? [
+          { key: 'unpacked', label: '待整理' },
+          { key: 'incomplete', label: '有缺项' },
+          { key: 'updated', label: '核心有更新' },
+        ]
+      : []),
+    ...(canAi ? [{ key: 'unbound_kb', label: '未绑定知识库' }] : []),
   ];
+  if (!filterPills.some((p) => p.key === state.productFilter)) {
+    state.productFilter = 'all';
+  }
 
   const resetAllFilters = () => {
     state.productSearch = '';
@@ -2255,24 +2257,26 @@ function renderProductsView() {
               )
             : null,
         ),
-        el(
-          'div',
-          { className: 'dam-role-tabs' },
-          ...filterPills.map((f) =>
-            el(
-              'button',
-              {
-                type: 'button',
-                className: `dash-pill-btn ${state.productFilter === f.key ? 'is-active' : ''}`,
-                onClick: () => {
-                  state.productFilter = f.key;
-                  void loadProducts().then(render);
-                },
-              },
-              f.label,
-            ),
-          ),
-        ),
+        filterPills.length > 1
+          ? el(
+              'div',
+              { className: 'dam-role-tabs' },
+              ...filterPills.map((f) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `dash-pill-btn ${state.productFilter === f.key ? 'is-active' : ''}`,
+                    onClick: () => {
+                      state.productFilter = f.key;
+                      void loadProducts().then(render);
+                    },
+                  },
+                  f.label,
+                ),
+              ),
+            )
+          : null,
       ),
       selectedProducts.length > 0 && batchTargetCtrl
         ? el(
@@ -2375,9 +2379,9 @@ function renderProductsView() {
                 ),
                 el('th', { className: 'col-info' }, '商品信息'),
                 el('th', { className: 'col-stats' }, '素材统计'),
-                el('th', { className: 'col-plat' }, '拼多多'),
-                el('th', { className: 'col-plat' }, '淘宝'),
-                el('th', { className: 'col-plat' }, '京东'),
+                canPublish ? el('th', { className: 'col-plat' }, '拼多多') : null,
+                canPublish ? el('th', { className: 'col-plat' }, '淘宝') : null,
+                canPublish ? el('th', { className: 'col-plat' }, '京东') : null,
                 el('th', { className: 'col-actions' }, '操作'),
               ),
             ),
@@ -2441,9 +2445,9 @@ function renderProductsView() {
                     ),
                   ),
                   el('td', { className: 'col-stats' }, renderAssetStatsCell(st)),
-                  el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'pdd')),
-                  el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'tb')),
-                  el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'jd')),
+                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'pdd')) : null,
+                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'tb')) : null,
+                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'jd')) : null,
                   el(
                     'td',
                     { className: 'col-actions' },
@@ -2863,6 +2867,10 @@ function renderHistoryTab(product) {
 }
 
 function renderProductDetailView() {
+  const canCapture = hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
+  const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
+  const canAi = hasFeature(state.auth, FEATURE_KEYS.AI_CHAT);
+  const backHash = canCapture ? '#products' : getFirstAllowedDashboardHash(state.auth);
   const product = state.currentProduct;
   if (!product) {
     return el(
@@ -2871,7 +2879,7 @@ function renderProductDetailView() {
       el(
         'div',
         { className: 'dash-page-header' },
-        el('button', { type: 'button', className: 'dash-btn', onClick: () => navigateTo('#products') }, '← 返回商品资料总览'),
+        el('button', { type: 'button', className: 'dash-btn', onClick: () => navigateTo(backHash) }, '← 返回列表'),
       ),
       state.notice
         ? el('div', { className: `dash-notice ${state.notice.tone}` }, state.notice.text)
@@ -2880,8 +2888,6 @@ function renderProductDetailView() {
   }
 
   const coreId = product.core_id || product.id;
-  const canCapture = hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
-  const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
   const tabs = [
     ...(canCapture ? [{ key: 'dam', label: '原始素材' }] : []),
     ...(canPublish ? [{ key: 'packs', label: '三方平台' }] : []),
@@ -2958,7 +2964,7 @@ function renderProductDetailView() {
         ? (payload) => swOrThrow(MSG.AI_PROPOSAL_CONFIRM, payload)
         : null,
       onOpenExternalUrl: (url) => void sendSw(MSG.OPEN_URL_TAB, { url }),
-      onOpenDam: () => navigateTo(`#product/${encodeURIComponent(coreId)}/dam`),
+      onOpenDam: canCapture ? () => navigateTo(`#product/${encodeURIComponent(coreId)}/dam`) : null,
       loadLocalMediaUrl,
       loadAiConfig: hasFeature(state.auth, FEATURE_KEYS.AI_CHAT)
         ? () => swOrThrow(MSG.AI_CONFIG_GET)
@@ -3028,7 +3034,7 @@ function renderProductDetailView() {
             )
           : el(
               'button',
-              { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => navigateTo('#products') },
+              { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => navigateTo(backHash) },
               '← 返回列表',
             ),
         el(
@@ -3043,15 +3049,19 @@ function renderProductDetailView() {
           const detailBrand = product.brand || findBrandById(state.brands, product.brand_id);
           return renderBrandBadge(detailBrand, {
             compact: true,
-            title: detailBrand?.brand_id
-              ? `点击进入「${detailBrand.name}」独立知识库`
-              : '未设置品牌 · 点击进入通用知识库',
-            onClick: () =>
-              navigateTo(
-                detailBrand?.brand_id
-                  ? `#kb/${encodeURIComponent(detailBrand.brand_id)}`
-                  : `#kb/${encodeURIComponent(GLOBAL_KB_PARTITION_ID)}`,
-              ),
+            title: canCapture
+              ? detailBrand?.brand_id
+                ? `点击进入「${detailBrand.name}」独立知识库`
+                : '未设置品牌 · 点击进入通用知识库'
+              : detailBrand?.name || '未设置品牌',
+            onClick: canCapture
+              ? () =>
+                  navigateTo(
+                    detailBrand?.brand_id
+                      ? `#kb/${encodeURIComponent(detailBrand.brand_id)}`
+                      : `#kb/${encodeURIComponent(GLOBAL_KB_PARTITION_ID)}`,
+                  )
+              : null,
           });
         })(),
         el(
@@ -3093,7 +3103,9 @@ function renderProductDetailView() {
               {
                 type: 'button',
                 className: 'dash-btn dash-btn-sm',
-                title: '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理 Dify 重复文档）',
+                title: canAi
+                  ? '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理 Dify 重复文档）'
+                  : '与其他同型号或手工新建档案事后无损合并（保留留档素材）',
                 onClick: () => void openMergeProductModal([product]),
               },
               '🔀 合并档案',
@@ -3281,7 +3293,9 @@ function renderSettingsView() {
     clearNode(wrap);
     const activeBreaks = Object.values(state.riskBreaks || {}).filter((b) => b?.broken);
     const user = state.auth?.user || null;
+    const isAdmin = user?.role === 'admin';
     const canAi = hasFeature(state.auth, FEATURE_KEYS.AI_CHAT);
+    const visibleFeatures = getVisibleFeatureSpecs(state.auth);
 
     appendChildren(wrap,
       el('div', { className: 'dash-page-header' }, el('h1', { className: 'dash-page-title' }, '系统与连接设置')),
@@ -3294,19 +3308,21 @@ function renderSettingsView() {
             el(
               'div',
               { className: 'dash-muted' },
-              `账号：${user.display_name || user.username} (@${user.username}) · 角色：${user.role === 'admin' ? '管理员' : '普通用户'} · 独立租户：${user.tenant_id || 'default'}`,
+              `账号：${user.display_name || user.username} (@${user.username}) · 角色：${isAdmin ? '管理员' : '普通用户'} · 独立租户：${user.tenant_id || 'default'}`,
             ),
-            el(
-              'div',
-              { className: 'admin-entry-tags', style: 'margin:10px 0 12px' },
-              ...(state.auth?.feature_catalog || []).map((spec) =>
-                el(
-                  'span',
-                  { className: `admin-pill ${hasFeature(state.auth, spec.key) ? 'ok' : 'muted'}` },
-                  `${spec.label}：${hasFeature(state.auth, spec.key) ? '已开启' : '未开启'}`,
-                ),
-              ),
-            ),
+            visibleFeatures.length > 0
+              ? el(
+                  'div',
+                  { className: 'admin-entry-tags', style: 'margin:10px 0 12px' },
+                  ...visibleFeatures.map((spec) =>
+                    el(
+                      'span',
+                      { className: `admin-pill ${hasFeature(state.auth, spec.key) ? 'ok' : 'muted'}` },
+                      `${spec.label}：${hasFeature(state.auth, spec.key) ? '已开启' : '未开启'}`,
+                    ),
+                  ),
+                )
+              : null,
             el(
               'form',
               {
@@ -3415,7 +3431,7 @@ function renderSettingsView() {
         ? el(
             'section',
             { className: 'dash-card' },
-            el('h3', { className: 'dash-card-heading' }, '两步验证（TOTP 2FA · 强烈建议管理员开启）'),
+            el('h3', { className: 'dash-card-heading' }, isAdmin ? '两步验证（TOTP 2FA · 强烈建议管理员开启）' : '两步验证（TOTP 2FA）'),
             el(
               'div',
               { className: 'dash-muted', style: 'margin-bottom:10px' },
@@ -3691,8 +3707,14 @@ function renderAiChatView() {
   if (!state.difyChat) {
     state.difyChat = { mode: 'dify', conversationId: '', messages: [], sending: false, error: '' };
   }
+  const canCapture = hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
+  const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
+  const canLocalAssistant = canCapture || canPublish;
   const canAnalytics = hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
   if (state.difyChat.mode === 'analytics' && !canAnalytics) {
+    state.difyChat.mode = 'dify';
+  }
+  if (state.difyChat.mode === 'local' && !canLocalAssistant) {
     state.difyChat.mode = 'dify';
   }
   const mode = state.difyChat.mode || 'dify';
@@ -3713,20 +3735,22 @@ function renderAiChatView() {
             render();
           },
         },
-        '🤖 Dify 资料库问答（查视频/图片/说明书）',
+        '🤖 Dify 智能问答',
       ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `dash-btn dash-btn-sm ${mode === 'local' ? 'dash-btn-primary' : ''}`,
-          onClick: () => {
-            state.difyChat.mode = 'local';
-            render();
-          },
-        },
-        '✨ 内置整理助手（改图/SKU/发包提案）',
-      ),
+      canLocalAssistant
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: `dash-btn dash-btn-sm ${mode === 'local' ? 'dash-btn-primary' : ''}`,
+              onClick: () => {
+                state.difyChat.mode = 'local';
+                render();
+              },
+            },
+            canPublish ? '✨ 内置整理助手（改图/SKU/发包提案）' : '✨ 内置资料整理助手',
+          )
+        : null,
       canAnalytics
         ? el(
             'button',
@@ -3747,6 +3771,7 @@ function renderAiChatView() {
       ? renderAnalyticsChatPanel({
           analyticsState: state.analytics,
           shops: state.profit.overview?.shops || [],
+          anchorToday: state.profit.overview?.today || '',
           onFilterChange: (patch) => {
             const shopChanged = 'shopKey' in patch && patch.shopKey !== state.analytics.shopKey;
             Object.assign(state.analytics, patch);
@@ -3833,17 +3858,21 @@ function renderAiChatView() {
             return res;
           },
           onOpenAiSettings: () => navigateTo('#ai'),
-          onOpenProduct: (coreId, tab = 'core', platform = '') => {
-            const safeTab = ['core', 'dam', 'packs', 'history'].includes(tab) ? tab : 'core';
-            const platSuffix =
-              safeTab === 'packs' && ['pdd', 'tb', 'jd'].includes(platform) ? `/${platform}` : '';
-            navigateTo(`#product/${encodeURIComponent(coreId)}/${safeTab}${platSuffix}`);
-          },
-          onOpenKbDoc: (src) => {
-            if (!src?.doc_id) return;
-            const pid = src.partition_id || GLOBAL_KB_PARTITION_ID;
-            navigateTo(`#kb/${encodeURIComponent(pid)}/doc/${encodeURIComponent(src.doc_id)}`);
-          },
+          onOpenProduct: canLocalAssistant
+            ? (coreId, tab = 'core', platform = '') => {
+                const safeTab = ['core', 'dam', 'packs', 'history'].includes(tab) ? tab : 'core';
+                const platSuffix =
+                  safeTab === 'packs' && ['pdd', 'tb', 'jd'].includes(platform) ? `/${platform}` : '';
+                navigateTo(`#product/${encodeURIComponent(coreId)}/${safeTab}${platSuffix}`);
+              }
+            : null,
+          onOpenKbDoc: canCapture
+            ? (src) => {
+                if (!src?.doc_id) return;
+                const pid = src.partition_id || GLOBAL_KB_PARTITION_ID;
+                navigateTo(`#kb/${encodeURIComponent(pid)}/doc/${encodeURIComponent(src.doc_id)}`);
+              }
+            : null,
         }),
   );
 }
@@ -4038,17 +4067,14 @@ function renderKbView() {
 }
 
 function renderFeatureLockedView() {
-  const reqKey = getRequiredFeatureForView(state.view);
-  const spec = (state.auth?.feature_catalog || []).find((f) => f.key === reqKey);
-  const label = state.view === 'admin' ? '管理员权限' : spec ? `「${spec.label}」开关` : '该功能开关';
   return el(
     'div',
     { className: 'dash-main' },
     el(
       'div',
       { className: 'dash-card', style: 'max-width:560px;margin:48px auto;text-align:center;padding:32px' },
-      el('h2', null, '🔒 当前账号未开通该流程功能'),
-      el('p', { className: 'dash-muted' }, `访问此页面需要开启 ${label}，请联系管理员在权限后台为你启用。`),
+      el('h2', null, '当前页面不可用'),
+      el('p', { className: 'dash-muted' }, '请返回您当前账号已授权的工作台页面。'),
       el(
         'div',
         { style: 'margin-top:16px' },
@@ -4260,7 +4286,7 @@ if (rootEl && typeof window !== 'undefined' && typeof chrome !== 'undefined' && 
       state.auth = nextAuth;
       if (!state.auth.authenticated || state.auth.must_change_password) {
         render();
-      } else if (!prevAuthed || prevUserId !== nextUserId) {
+      } else if (!prevAuthed || prevUserId !== nextUserId || !isDashboardViewAllowed(state.view, state.auth)) {
         void refreshRouteData();
       } else {
         render();

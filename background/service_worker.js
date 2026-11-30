@@ -812,11 +812,12 @@ async function openDashboardTab(hash = '') {
 
   const existingTabs = await chrome.tabs.query({ url: `${baseUrl}*` });
   if (existingTabs.length > 0 && typeof existingTabs[0].id === 'number') {
-    await chrome.tabs.update(existingTabs[0].id, { active: true, url: targetUrl });
+    const updateProps = cleanHash ? { active: true, url: targetUrl } : { active: true };
+    await chrome.tabs.update(existingTabs[0].id, updateProps);
     if (typeof existingTabs[0].windowId === 'number') {
       await chrome.windows.update(existingTabs[0].windowId, { focused: true }).catch(() => {});
     }
-    return { tabId: existingTabs[0].id, url: targetUrl };
+    return { tabId: existingTabs[0].id, url: cleanHash ? targetUrl : existingTabs[0].url || targetUrl };
   }
   const created = await chrome.tabs.create({ url: targetUrl, active: true });
   return { tabId: created.id, url: targetUrl };
@@ -1615,7 +1616,7 @@ if (typeof chrome !== 'undefined' && chrome.sidePanel?.setPanelBehavior) {
 if (typeof chrome !== 'undefined' && chrome.runtime?.onInstalled) {
   chrome.runtime.onInstalled.addListener((details) => {
     if (details?.reason === 'install') {
-      void openDashboardTab('#products').catch(() => {});
+      void openDashboardTab('').catch(() => {});
     }
   });
 }

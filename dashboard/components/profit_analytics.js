@@ -3,7 +3,12 @@
  */
 
 import { el } from '../../shared/dom_primitives.js';
-import { renderCompletenessBanner, renderMarkdownBlocks } from './analytics_chat.js';
+import {
+  QUICK_DATE_PRESETS,
+  detectActiveDatePreset,
+  renderCompletenessBanner,
+  renderMarkdownBlocks,
+} from './analytics_chat.js';
 
 export function createProfitAnalyticsState(overrides = {}) {
   return {
@@ -245,76 +250,79 @@ function renderOverviewTab(ps, callbacks) {
     );
   });
 
-  const aiCard = el(
-    'div',
-    { className: 'dash-card profit-ai-summary-card' },
-    el(
-      'div',
-      { className: 'profit-card-head', style: { marginBottom: '0' } },
-      el(
-        'div',
-        null,
-        el('span', { className: 'profit-card-title' }, '🤖 AI 利润与退货率总结'),
-        ps.aiSummary?.engine
-          ? el(
-              'span',
-              { className: 'dash-muted', style: { marginLeft: '8px', fontSize: '12px' } },
-              ps.aiSummary.engine === 'dify'
-                ? '来源：Dify 经营分析'
-                : ps.aiSummary.engine === 'byok'
-                  ? '来源：内置 AI 兜底'
-                  : '数据缺口拦截',
-            )
-          : null,
-      ),
-      el(
-        'div',
-        { className: 'profit-form-row' },
-        callbacks.onGenerateAiSummary
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-primary dash-btn-sm',
-                disabled: Boolean(ps.aiSummaryLoading),
-                onClick: () => callbacks.onGenerateAiSummary(),
-              },
-              ps.aiSummaryLoading ? 'AI 总结中…' : ps.aiSummary ? '重新生成 AI 总结' : '生成本期 AI 总结',
-            )
-          : null,
-        callbacks.onAskAiDetail
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-sm',
-                onClick: () => callbacks.onAskAiDetail(),
-              },
-              '进入 AI 深度追问 →',
-            )
-          : null,
-      ),
-    ),
-    ps.aiSummaryError ? el('div', { className: 'profit-banner err' }, ps.aiSummaryError) : null,
-    ps.aiSummary
+  const aiCard =
+    callbacks.onGenerateAiSummary || callbacks.onAskAiDetail
       ? el(
           'div',
-          { className: 'profit-section-stack' },
-          renderMarkdownBlocks(ps.aiSummary.answer_md || ''),
-          Array.isArray(ps.aiSummary.citations) && ps.aiSummary.citations.length > 0
+          { className: 'dash-card profit-ai-summary-card' },
+          el(
+            'div',
+            { className: 'profit-card-head', style: { marginBottom: '0' } },
+            el(
+              'div',
+              null,
+              el('span', { className: 'profit-card-title' }, '🤖 AI 利润与退货率总结'),
+              ps.aiSummary?.engine
+                ? el(
+                    'span',
+                    { className: 'dash-muted', style: { marginLeft: '8px', fontSize: '12px' } },
+                    ps.aiSummary.engine === 'dify'
+                      ? '来源：Dify 经营分析'
+                      : ps.aiSummary.engine === 'byok'
+                        ? '来源：内置 AI 兜底'
+                        : '数据缺口拦截',
+                  )
+                : null,
+            ),
+            el(
+              'div',
+              { className: 'profit-form-row' },
+              callbacks.onGenerateAiSummary
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-primary dash-btn-sm',
+                      disabled: Boolean(ps.aiSummaryLoading),
+                      onClick: () => callbacks.onGenerateAiSummary(),
+                    },
+                    ps.aiSummaryLoading ? 'AI 总结中…' : ps.aiSummary ? '重新生成 AI 总结' : '生成本期 AI 总结',
+                  )
+                : null,
+              callbacks.onAskAiDetail
+                ? el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      onClick: () => callbacks.onAskAiDetail(),
+                    },
+                    '进入 AI 深度追问 →',
+                  )
+                : null,
+            ),
+          ),
+          ps.aiSummaryError ? el('div', { className: 'profit-banner err' }, ps.aiSummaryError) : null,
+          ps.aiSummary
             ? el(
                 'div',
-                { className: 'dash-muted', style: { fontSize: '11.5px' } },
-                `已核验 ${ps.aiSummary.citations.length} 项指标（所有数字均由代码计算校验，非模型编造）。`,
+                { className: 'profit-section-stack' },
+                renderMarkdownBlocks(ps.aiSummary.answer_md || ''),
+                Array.isArray(ps.aiSummary.citations) && ps.aiSummary.citations.length > 0
+                  ? el(
+                      'div',
+                      { className: 'dash-muted', style: { fontSize: '11.5px' } },
+                      `已核验 ${ps.aiSummary.citations.length} 项指标（所有数字均由代码计算校验，非模型编造）。`,
+                    )
+                  : null,
               )
-            : null,
+            : el(
+                'div',
+                { className: 'dash-muted', style: { fontSize: '12.5px' } },
+                '点击「生成本期 AI 总结」，直接按当前店铺与日期输出 3–5 条利润、发货前秒退率、发货后真实退货率及亏损单品核心结论（有缺口会在顶部标明）。',
+              ),
         )
-      : el(
-          'div',
-          { className: 'dash-muted', style: { fontSize: '12.5px' } },
-          '点击「生成本期 AI 总结」，直接按当前店铺与日期输出 3–5 条利润、发货前秒退率、发货后真实退货率及亏损单品核心结论（有缺口会在顶部标明）。',
-        ),
-  );
+      : null;
 
   return el(
     'div',
@@ -980,6 +988,11 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
   const allShops = ps.overview?.shops || [];
   const filteredShops =
     ps.platformFilter === 'all' ? allShops : allShops.filter((s) => s.platform === ps.platformFilter);
+  const effectiveStart = ps.startDate || ps.analysis?.range?.start || '';
+  const effectiveEnd = ps.endDate || ps.analysis?.range?.end || '';
+  const activePreset = detectActiveDatePreset(effectiveStart, effectiveEnd, ps.overview?.today || '');
+  const isCustomStart = Boolean(effectiveStart && activePreset === null);
+  const isCustomEnd = Boolean(effectiveEnd && activePreset === null);
 
   return el(
     'main',
@@ -1057,35 +1070,37 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
         { className: 'profit-toolbar-group' },
         el('input', {
           type: 'date',
-          className: 'dash-input profit-date-input',
+          className: `dash-input profit-date-input${isCustomStart ? ' is-active' : ''}`,
           'aria-label': '开始日期',
-          value: ps.startDate || ps.analysis?.range?.start || '',
+          value: effectiveStart,
           onChange: (e) => callbacks.onFilterChange({ startDate: e.target.value }),
         }),
         el('span', { className: 'dash-muted' }, '至'),
         el('input', {
           type: 'date',
-          className: 'dash-input profit-date-input',
+          className: `dash-input profit-date-input${isCustomEnd ? ' is-active' : ''}`,
           'aria-label': '结束日期',
-          value: ps.endDate || ps.analysis?.range?.end || '',
+          value: effectiveEnd,
           onChange: (e) => callbacks.onFilterChange({ endDate: e.target.value }),
         }),
         callbacks.onQuickDatePreset
           ? el(
               'div',
               { className: 'ana-preset-group' },
-              ...[7, 14, 30].map((d) =>
-                el(
+              ...QUICK_DATE_PRESETS.map((d) => {
+                const isActive = activePreset === d;
+                return el(
                   'button',
                   {
                     type: 'button',
-                    className: 'ana-preset-btn',
+                    className: `ana-preset-btn${isActive ? ' is-active' : ''}`,
+                    'aria-pressed': isActive ? 'true' : 'false',
                     disabled: !ps.shopKey || ps.loading,
                     onClick: () => callbacks.onQuickDatePreset(d),
                   },
                   `近${d}天`,
-                ),
-              ),
+                );
+              }),
             )
           : null,
       ),

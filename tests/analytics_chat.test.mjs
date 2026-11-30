@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 import { createAnalyticsMessageHandlers, isFirstPartyAnalyticsSender } from '../background/analytics_handlers.js';
 import {
+  computeQuickDateRange,
   createAnalyticsChatState,
+  detectActiveDatePreset,
   renderAnalyticsChatPanel,
   renderCompletenessBanner,
   renderMarkdownBlocks,
@@ -254,6 +256,20 @@ test('profit analytics view renders completeness banner and inline AI summary ca
   btns.find((b) => collectText(b).includes('进入 AI 深度追问')).listeners.click[0]();
   assert.equal(summarized, 1);
   assert.equal(jumped, 1);
+
+  // When AI_CHAT is disabled (both AI callbacks null), AI summary card must be hidden completely
+  const noAiView = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onFilterChange: () => {},
+      onRefresh: () => {},
+      onSortChange: () => {},
+      onGenerateAiSummary: null,
+      onAskAiDetail: null,
+    },
+  });
+  assert.doesNotMatch(collectText(noAiView), /AI 利润与退货率总结|生成本期 AI 总结|进入 AI 深度追问/);
 });
 
 test('new analytics JS modules contain zero innerHTML usage', () => {
@@ -359,4 +375,58 @@ test('analytics chat panel supports dynamic default gross margin, quick presets,
   overlapBtn.listeners.click[0]();
   assert.deepEqual(appliedOverlap, { start: '2026-11-21', end: '2026-11-29', days: 9 });
 });
+
+test('date range selection highlights matching quick preset or custom date inputs', () => {
+  installMiniDom();
+  const anchorToday = '2026-11-30';
+  assert.deepEqual(computeQuickDateRange(7, anchorToday), { startDate: '2026-11-23', endDate: '2026-11-29' });
+  assert.equal(detectActiveDatePreset('2026-11-23', '2026-11-29', anchorToday), 7);
+  assert.equal(detectActiveDatePreset('2026-11-16', '2026-11-29', anchorToday), 14);
+  assert.equal(detectActiveDatePreset('2026-10-31', '2026-11-29', anchorToday), 30);
+  // 历史 7 天（非截止昨天）与自定义长区间不应误亮快捷预设
+  assert.equal(detectActiveDatePreset('2026-11-01', '2026-11-07', anchorToday), null);
+  assert.equal(detectActiveDatePreset('2026-08-30', '2026-11-29', anchorToday), null);
+
+  // 1) 命中「近30天」预设：近30天按钮高亮，日期输入框保持常规样式
+  const presetPanel = renderAnalyticsChatPanel({
+    analyticsState: createAnalyticsChatState({
+      shopKey: 'pdd:1',
+      startDate: '2026-10-31',
+      endDate: '2026-11-29',
+    }),
+    shops: [{ shop_key: 'pdd:1', platform: 'pdd', shop_name: '千万里户外运动' }],
+    anchorToday,
+    onQuickDatePreset: () => {},
+  });
+  const btn7 = findNodes(presetPanel, (n) => n.tagName === 'BUTTON' && collectText(n).trim() === '近7天')[0];
+  const btn14 = findNodes(presetPanel, (n) => n.tagName === 'BUTTON' && collectText(n).trim() === '近14天')[0];
+  const btn30 = findNodes(presetPanel, (n) => n.tagName === 'BUTTON' && collectText(n).trim() === '近30天')[0];
+  assert.equal(btn7.className.includes('is-active'), false);
+  assert.equal(btn7.attributes['aria-pressed'], 'false');
+  assert.equal(btn14.className.includes('is-active'), false);
+  assert.equal(btn30.className.includes('is-active'), true);
+  assert.equal(btn30.attributes['aria-pressed'], 'true');
+  const presetDateInputs = findNodes(presetPanel, (n) => n.tagName === 'INPUT' && n.attributes.type === 'date');
+  assert.equal(presetDateInputs.length, 2);
+  assert.equal(presetDateInputs.every((inp) => !inp.className.includes('is-active')), true);
+
+  // 2) 自定义日期区间：快捷预设均不高亮，起止日期输入框高亮强调色
+  const customPanel = renderAnalyticsChatPanel({
+    analyticsState: createAnalyticsChatState({
+      shopKey: 'pdd:1',
+      startDate: '2026-08-30',
+      endDate: '2026-11-29',
+    }),
+    shops: [{ shop_key: 'pdd:1', platform: 'pdd', shop_name: '千万里户外运动' }],
+    anchorToday,
+    onQuickDatePreset: () => {},
+  });
+  const customPresetBtns = findNodes(customPanel, (n) => n.tagName === 'BUTTON' && n.className.includes('ana-preset-btn'));
+  assert.equal(customPresetBtns.length, 3);
+  assert.equal(customPresetBtns.every((b) => !b.className.includes('is-active') && b.attributes['aria-pressed'] === 'false'), true);
+  const customDateInputs = findNodes(customPanel, (n) => n.tagName === 'INPUT' && n.attributes.type === 'date');
+  assert.equal(customDateInputs.length, 2);
+  assert.equal(customDateInputs.every((inp) => inp.className.includes('is-active')), true);
+});
+
 

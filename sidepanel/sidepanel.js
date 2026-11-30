@@ -15,6 +15,10 @@ import {
   hasFeature,
   isLoopbackBridgeUrl,
 } from '../shared/protocol.js';
+import {
+  buildSidepanelIdleHint,
+  getFirstAllowedDashboardHash,
+} from '../shared/feature_gate.js';
 import { clearNode, el } from '../shared/dom_primitives.js';
 import { PLATFORM_LABELS } from '../shared/redparse/url.js';
 import { buildDownloadFilename, sanitizeFilenamePart } from '../shared/redparse/filename.js';
@@ -931,9 +935,14 @@ function renderHeader() {
           {
             type: 'button',
             className: 'sp-btn sp-btn-primary sp-btn-sm',
-            onClick: () => openDashboard('#products'),
+            onClick: () =>
+              openDashboard(
+                state.auth?.authenticated && !state.auth?.must_change_password
+                  ? getFirstAllowedDashboardHash(state.auth)
+                  : '',
+              ),
           },
-          '全屏资料库',
+          '全屏工作台',
         ),
       ),
     ),
@@ -1400,12 +1409,12 @@ function renderActiveTabCard() {
         'div',
         { className: 'sp-card-title-row' },
         el('span', { className: 'sp-card-title' }, '当前标签页'),
-        el('span', { className: 'sp-pill' }, '未命中电商工作页'),
+        el('span', { className: 'sp-pill' }, '未命中工作页'),
       ),
       el(
         'div',
         { className: 'sp-muted' },
-        '打开淘宝/天猫商品页可采集入库；打开拼多多 / 千牛 / 京东素材空间或发布页可自动唤醒悬浮作业条；打开推广 / 订单 / 售后报表页可半自动采集与导入经营数据；打开小红书 / 抖音视频页可无水印解析并存入产品留档区。',
+        buildSidepanelIdleHint(state.auth),
       ),
     );
   }
@@ -1481,7 +1490,13 @@ function renderActiveTabCard() {
             { className: 'sp-muted' },
             `原始素材：主图 ${stats.main ?? 0} · SKU ${stats.sku ?? 0} · 详情 ${stats.detail ?? 0} · 视频 ${stats.video ?? 0}`,
           )
-        : el('div', { className: 'sp-muted' }, '请在页面顶部悬浮采集条点击「开始采集」，入库后可手动整理三平台包。'),
+        : el(
+            'div',
+            { className: 'sp-muted' },
+            hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH)
+              ? '请在页面顶部悬浮采集条点击「开始采集」，入库后可手动整理三平台包。'
+              : '请在页面顶部悬浮采集条点击「开始采集」入库。',
+          ),
       coreId && hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH)
         ? el(
             'div',
@@ -1572,49 +1587,64 @@ function renderActiveTabCard() {
         },
         '查看发布台账',
       ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'sp-btn sp-btn-sm',
-          onClick: () => openDashboard('#products'),
-        },
-        '选择其他资料包',
-      ),
+      hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE)
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-btn sp-btn-sm',
+              onClick: () => openDashboard('#products'),
+            },
+            '选择其他资料包',
+          )
+        : null,
     ),
   );
 }
 
 function renderAiShortcutCard() {
+  const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
   return el(
     'section',
     { className: 'sp-card' },
     el(
       'div',
       { className: 'sp-card-title-row' },
-      el('span', { className: 'sp-card-title' }, '✨ AI 固定技能快捷入口'),
-      el('span', { className: 'sp-pill' }, '人工卡片确认'),
+      el('span', { className: 'sp-card-title' }, canPublish ? '✨ AI 固定技能快捷入口' : '✨ AI 助手快捷入口'),
+      el('span', { className: 'sp-pill' }, canPublish ? '人工卡片确认' : '智能问答'),
     ),
     el(
       'div',
       { className: 'sp-muted' },
-      '所有 AI 新增/替换/排除建议均受固定 Skill 规范校验，并在全屏工作台以显著对比卡片供您逐项勾选确认。',
+      canPublish
+        ? '所有 AI 新增/替换/排除建议均受固定 Skill 规范校验，并在全屏工作台以显著对比卡片供您逐项勾选确认。'
+        : '进入全屏工作台即可使用 AI 智能问答与模型能力配置。',
     ),
     el(
       'div',
       { className: 'sp-ai-row' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'sp-btn sp-btn-sm',
-          onClick: () => {
-            const coreId = state.activeProduct?.core_id || state.products[0]?.core_id;
-            openDashboard(coreId ? `#product/${encodeURIComponent(coreId)}/packs/pdd` : '#ai');
-          },
-        },
-        '按规范预整理资料包',
-      ),
+      canPublish
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-btn sp-btn-sm',
+              onClick: () => {
+                const coreId = state.activeProduct?.core_id || state.products[0]?.core_id;
+                openDashboard(coreId ? `#product/${encodeURIComponent(coreId)}/packs/pdd` : '#ai');
+              },
+            },
+            '按规范预整理资料包',
+          )
+        : el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-btn sp-btn-sm',
+              onClick: () => openDashboard('#chat'),
+            },
+            '打开 AI 助手',
+          ),
       el(
         'button',
         {
@@ -1674,12 +1704,12 @@ function renderProductThumb(prod, { thumbLoader = defaultCoverThumbLoader } = {}
 
 export function renderLibraryProductItem(
   prod,
-  { onOpen = openDashboard, thumbLoader = defaultCoverThumbLoader } = {},
+  { onOpen = openDashboard, thumbLoader = defaultCoverThumbLoader, showPackBadges = true } = {},
 ) {
   const coreId = prod.core_id || prod.id;
-  const pBadge = getPackBadgeStatus(prod, 'pdd');
-  const tBadge = getPackBadgeStatus(prod, 'tb');
-  const jBadge = getPackBadgeStatus(prod, 'jd');
+  const pBadge = showPackBadges ? getPackBadgeStatus(prod, 'pdd') : null;
+  const tBadge = showPackBadges ? getPackBadgeStatus(prod, 'tb') : null;
+  const jBadge = showPackBadges ? getPackBadgeStatus(prod, 'jd') : null;
   return el(
     'div',
     {
@@ -1697,13 +1727,15 @@ export function renderLibraryProductItem(
         `${prod.source_shop_name || '其他'}${prod.specific_model ? ` · ${prod.specific_model}` : ''}`,
       ),
     ),
-    el(
-      'div',
-      { className: 'sp-ptj' },
-      el('span', { className: `sp-ptj-badge ${pBadge.cls}`, title: pBadge.title }, 'P'),
-      el('span', { className: `sp-ptj-badge ${tBadge.cls}`, title: tBadge.title }, 'T'),
-      el('span', { className: `sp-ptj-badge ${jBadge.cls}`, title: jBadge.title }, 'J'),
-    ),
+    showPackBadges
+      ? el(
+          'div',
+          { className: 'sp-ptj' },
+          el('span', { className: `sp-ptj-badge ${pBadge.cls}`, title: pBadge.title }, 'P'),
+          el('span', { className: `sp-ptj-badge ${tBadge.cls}`, title: tBadge.title }, 'T'),
+          el('span', { className: `sp-ptj-badge ${jBadge.cls}`, title: jBadge.title }, 'J'),
+        )
+      : null,
   );
 }
 
@@ -1751,7 +1783,11 @@ function renderLibrarySearchCard() {
       : el(
           'div',
           { className: 'sp-list' },
-          ...state.products.map((prod) => renderLibraryProductItem(prod)),
+          ...state.products.map((prod) =>
+            renderLibraryProductItem(prod, {
+              showPackBadges: hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH),
+            }),
+          ),
         ),
   );
 }
@@ -1818,7 +1854,7 @@ function renderSidepanelAuthCard() {
       ),
       el(
         'button',
-        { type: 'button', className: 'sp-btn sp-btn-primary', onClick: () => openDashboard('#settings') },
+        { type: 'button', className: 'sp-btn sp-btn-primary', onClick: () => openDashboard('') },
         '前往工作台修改密码',
       ),
     );
@@ -1885,7 +1921,7 @@ function renderSidepanelAuthCard() {
       { className: 'sp-ai-row', style: { marginTop: '8px' } },
       el(
         'button',
-        { type: 'button', className: 'sp-btn sp-btn-sm', onClick: () => openDashboard('#products') },
+        { type: 'button', className: 'sp-btn sp-btn-sm', onClick: () => openDashboard('') },
         '使用邀请码注册新账号',
       ),
     ),

@@ -227,6 +227,57 @@ test('经营利润工作台视图：渲染 KPI、单品退货率与利润、缺�
   assert.equal(quickEdited?.item_id, '1031577400251');
 });
 
+test('经营利润工作台视图：时间选中强调色（快捷预设命中 vs 自定义区间）', () => {
+  const baseOverview = {
+    today: '2026-11-30',
+    shops: [{ shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' }],
+    imports: [],
+  };
+  const noopCallbacks = {
+    onTabChange: () => {},
+    onSortChange: () => {},
+    onFilterChange: () => {},
+    onRefresh: () => {},
+    onQuickDatePreset: () => {},
+  };
+
+  // 1) 命中近14天预设
+  const presetView = renderProfitAnalyticsView({
+    state: createProfitAnalyticsState({
+      shopKey: 'pdd:n_abc',
+      startDate: '2026-11-16',
+      endDate: '2026-11-29',
+      overview: baseOverview,
+    }),
+    callbacks: noopCallbacks,
+  });
+  const btn14 = findAll(presetView, (n) => n.tagName === 'BUTTON' && n.textContent === '近14天')[0];
+  const btn7 = findAll(presetView, (n) => n.tagName === 'BUTTON' && n.textContent === '近7天')[0];
+  assert.ok(btn14.className.includes('is-active'), '近14天按钮应带 is-active 强调色');
+  assert.equal(btn14.attrs.get('aria-pressed'), 'true');
+  assert.ok(!btn7.className.includes('is-active'));
+  const presetInputs = findAll(presetView, (n) => n.tagName === 'INPUT' && n.attrs.get('type') === 'date');
+  assert.equal(presetInputs.length, 2);
+  assert.ok(presetInputs.every((inp) => !inp.className.includes('is-active')));
+
+  // 2) 自定义日期区间（如 08/30 ~ 11/29）
+  const customView = renderProfitAnalyticsView({
+    state: createProfitAnalyticsState({
+      shopKey: 'pdd:n_abc',
+      startDate: '2026-08-30',
+      endDate: '2026-11-29',
+      overview: baseOverview,
+    }),
+    callbacks: noopCallbacks,
+  });
+  const customBtns = findAll(customView, (n) => n.tagName === 'BUTTON' && n.className.includes('ana-preset-btn'));
+  assert.equal(customBtns.length, 3);
+  assert.ok(customBtns.every((b) => !b.className.includes('is-active') && b.attrs.get('aria-pressed') === 'false'));
+  const customInputs = findAll(customView, (n) => n.tagName === 'INPUT' && n.attrs.get('type') === 'date');
+  assert.equal(customInputs.length, 2);
+  assert.ok(customInputs.every((inp) => inp.className.includes('is-active')), '自定义区间起止日期输入框应带 is-active 强调色');
+});
+
 test('经营利润模块静态安全检查：禁止 innerHTML 与 Token 泄露', () => {
   for (const rel of ['background/finance_handlers.js', 'dashboard/components/profit_analytics.js']) {
     const src = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');

@@ -35,7 +35,7 @@ export function isDashboardViewAllowed(viewKey, authState) {
     return hasFeature(authState, FEATURE_KEYS.DATA_CAPTURE) || hasFeature(authState, FEATURE_KEYS.PLATFORM_PUBLISH);
   }
   const spec = DASHBOARD_NAV_SPECS.find((item) => item.key === viewKey);
-  if (!spec) return true;
+  if (!spec) return false;
   if (spec.alwaysVisible) return true;
   if (spec.adminOnly) return authState.user?.role === 'admin';
   return spec.feature ? hasFeature(authState, spec.feature) : true;
@@ -44,6 +44,55 @@ export function isDashboardViewAllowed(viewKey, authState) {
 export function getFirstAllowedDashboardHash(authState) {
   const visible = getVisibleDashboardNavItems(authState);
   return visible.length > 0 ? visible[0].hash : '#settings';
+}
+
+export function resolveLandingDashboardHash(viewKey, currentHash, authState) {
+  if (!authState?.authenticated || authState?.must_change_password) return '';
+  const cleanHash = String(currentHash || '').replace(/^#/, '').trim();
+  if (!cleanHash || !isDashboardViewAllowed(viewKey, authState)) {
+    return getFirstAllowedDashboardHash(authState);
+  }
+  return '';
+}
+
+export function getVisibleFeatureSpecs(authState) {
+  if (!authState?.authenticated) return [];
+  const catalog = Array.isArray(authState.feature_catalog) ? authState.feature_catalog : [];
+  if (authState.user?.role === 'admin') return catalog;
+  return catalog.filter((spec) => spec && hasFeature(authState, spec.key));
+}
+
+export function getWorkspaceSubtitle(authState) {
+  if (!authState?.authenticated) return '多租户独立工作台';
+  if (hasFeature(authState, FEATURE_KEYS.PLATFORM_PUBLISH)) {
+    return 'PDD → 淘宝千牛 → 京东 · 人工确认发布';
+  }
+  const enabled = [];
+  if (hasFeature(authState, FEATURE_KEYS.DATA_CAPTURE)) enabled.push('商品资料');
+  if (hasFeature(authState, FEATURE_KEYS.DATA_ANALYTICS)) enabled.push('经营分析');
+  if (hasFeature(authState, FEATURE_KEYS.AI_CHAT)) enabled.push('AI 助手');
+  if (enabled.length === 1) {
+    if (enabled[0] === '经营分析') return '经营利润与退货分析工作台';
+    if (enabled[0] === '商品资料') return '商品资料与品牌知识库工作台';
+    return 'AI 智能助手工作台';
+  }
+  if (enabled.length > 1) return `${enabled.join(' · ')}工作台`;
+  return '多租户独立工作台';
+}
+
+export function buildSidepanelIdleHint(authState) {
+  const parts = [];
+  if (hasFeature(authState, FEATURE_KEYS.DATA_CAPTURE)) {
+    parts.push('打开淘宝/天猫商品页可采集入库；打开小红书/抖音视频页可无水印解析并存入产品留档区');
+  }
+  if (hasFeature(authState, FEATURE_KEYS.PLATFORM_PUBLISH)) {
+    parts.push('打开拼多多 / 千牛 / 京东素材空间或发布页可自动唤醒悬浮作业条');
+  }
+  if (hasFeature(authState, FEATURE_KEYS.DATA_ANALYTICS)) {
+    parts.push('打开拼多多或淘宝推广 / 订单 / 售后报表页可半自动采集与导入经营数据');
+  }
+  if (parts.length > 0) return `${parts.join('；')}。`;
+  return '点击上方「全屏工作台」进入当前账号已开通的功能页面。';
 }
 
 export function getRequiredFeatureForView(viewKey) {
