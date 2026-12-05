@@ -3,7 +3,7 @@
  *
  * 规则：
  * - 按角色分区：核心发布区（1:1 主图 / 3:4 主图 / SKU 图 / 详情图 / 主图视频）+ 方案 A 双其他区：
- *   1) 空间补充区（上传，role='supplement'）：支持图片与视频，会上传至平台素材空间（不自动填主图/SKU/详情槽位），保存时按型号规范重命名；
+ *   1) 空间补充区（上传，role='supplement'）：支持图片与视频，会上传至平台素材空间（不自动填主图/SKU/详情槽位），自由命名（同商品防重名）；
  *   2) 本地留档区（不上传，role='backup'）：支持图片与视频，仅留存本地永不上传、不打包，自由命名（同商品防重名）；
  * - 从核心发布区弃用素材时默认移入「空间补充区（上传）」，同时提供「本地留档」与两区互转/移回原区；
  * - 迁移、排序与处置在本地暂存，显式点击「保存变更并同步文件名」后一次性原子落盘并同步文件名；
@@ -39,7 +39,7 @@ const SECTION_SPECS = [
   {
     key: 'supplement',
     label: '空间补充区（上传）',
-    hint: '支持图片与视频 · 会上传至平台素材空间（不自动填主图/SKU/详情槽位），点击保存按型号规范重命名',
+    hint: '支持图片与视频 · 会上传至平台素材空间（不自动填主图/SKU/详情槽位），自由命名（自动防重名）',
     alwaysShow: true,
     allowQuickUpload: true,
   },
@@ -53,6 +53,16 @@ const SECTION_SPECS = [
 ];
 
 const ROLE_ORDER = ['main', 'main_3x4', 'sku', 'detail', 'video', 'supplement', 'backup'];
+// 空间补充区与本地留档区统一采用自由命名并支持行内改名
+const FREE_NAME_ROLES = new Set(['supplement', 'backup']);
+
+function isFreeNameRole(role) {
+  return FREE_NAME_ROLES.has(role);
+}
+
+function getFreeNameLabel(role) {
+  return role === 'backup' ? '留档素材' : '补充素材';
+}
 
 const ROLE_NAMES = {
   main: '1:1 主图',
@@ -210,9 +220,9 @@ export function renderDamGallery({
       : null;
   let draggingId = null;
   let backingUpAssetId = null;
-  let editingBackupAssetId = null;
-  let editingBackupStem = '';
-  let renamingBackup = false;
+  let editingAssetId = null;
+  let editingAssetStem = '';
+  let renamingAsset = false;
   let closeOpenCardMoreMenu = null;
   let deleteModal = null; // { mode: 'single' | 'zone', role: 'supplement' | 'backup', targets: [...], deleteFile: true, deleting: false, error: '' }
   let skuImageModal = null; // { skuId: string, skuSpec: string, currentAssetId: string | null }
@@ -288,26 +298,28 @@ export function renderDamGallery({
     }
   }
 
-  function startBackupRename(asset) {
-    if (!asset || asset.role !== 'backup') return;
+  function startAssetRename(asset) {
+    if (!asset || !isFreeNameRole(asset.role) || saving || renamingAsset) return;
     const { stem } = splitFilenameExt(asset.filename);
-    editingBackupAssetId = asset.asset_id;
-    editingBackupStem = stem;
-    render({ anchorRole: 'backup' });
+    editingAssetId = asset.asset_id;
+    editingAssetStem = stem;
+    render({ anchorRole: asset.role });
   }
 
-  function cancelBackupRename() {
-    editingBackupAssetId = null;
-    editingBackupStem = '';
-    render({ anchorRole: 'backup' });
+  function cancelAssetRename(anchorRole = '') {
+    editingAssetId = null;
+    editingAssetStem = '';
+    render({ anchorRole });
   }
 
-  async function commitBackupRename(asset) {
-    if (!asset || asset.role !== 'backup' || renamingBackup) return;
-    const cleanStem = String(editingBackupStem || '').trim();
+  async function commitAssetRename(asset) {
+    if (!asset || !isFreeNameRole(asset.role) || renamingAsset) return;
+    const targetRole = asset.role;
+    const itemLabel = getFreeNameLabel(targetRole);
+    const cleanStem = String(editingAssetStem || '').trim();
     if (!cleanStem) {
-      statusNotice = { tone: 'err', text: '留档素材名称不能为空' };
-      render({ anchorRole: 'backup' });
+      statusNotice = { tone: 'err', text: `${itemLabel}名称不能为空` };
+      render({ anchorRole: targetRole });
       return;
     }
     const { ext } = splitFilenameExt(asset.filename);
@@ -315,23 +327,23 @@ export function renderDamGallery({
       ext && cleanStem.toLowerCase().endsWith(ext.toLowerCase()) ? cleanStem : `${cleanStem}${ext}`;
 
     if (nextFilename === asset.filename) {
-      editingBackupAssetId = null;
-      editingBackupStem = '';
-      render({ anchorRole: 'backup' });
+      editingAssetId = null;
+      editingAssetStem = '';
+      render({ anchorRole: targetRole });
       return;
     }
 
-    if (asset.persisted_role === 'backup' && onSaveAssets) {
-      renamingBackup = true;
+    if (asset.persisted_role === targetRole && onSaveAssets) {
+      renamingAsset = true;
       statusNotice = null;
-      render({ anchorRole: 'backup' });
+      render({ anchorRole: targetRole });
       try {
         const savedRes = await onSaveAssets({
           assets: [
             {
               asset_id: asset.asset_id,
               sha256: asset.sha256,
-              role: 'backup',
+              role: targetRole,
               position: asset.ordinal,
               ordinal: asset.ordinal,
               disposition: 'use',
@@ -348,27 +360,27 @@ export function renderDamGallery({
             : null;
         const fresh = updatedList?.find((u) => String(u.asset_id || u.id || '') === String(asset.asset_id));
         asset.filename = fresh?.filename || nextFilename;
-        editingBackupAssetId = null;
-        editingBackupStem = '';
-        statusNotice = { tone: 'ok', text: `已将留档素材重命名为「${asset.filename}」` };
+        editingAssetId = null;
+        editingAssetStem = '';
+        statusNotice = { tone: 'ok', text: `已将${itemLabel}重命名为「${asset.filename}」` };
       } catch (error) {
         statusNotice = { tone: 'err', text: `重命名失败：${error?.message || error}` };
       } finally {
-        renamingBackup = false;
-        render({ anchorRole: 'backup' });
+        renamingAsset = false;
+        render({ anchorRole: targetRole });
       }
       return;
     }
 
     asset.filename = nextFilename;
-    editingBackupAssetId = null;
-    editingBackupStem = '';
+    editingAssetId = null;
+    editingAssetStem = '';
     hasUnsavedChanges = true;
     statusNotice = {
       tone: 'ok',
-      text: `已暂存留档名称「${nextFilename}」，点击「保存变更并同步文件名」落盘生效`,
+      text: `已暂存${itemLabel}名称「${nextFilename}」，点击「保存变更并同步文件名」落盘生效`,
     };
-    render({ anchorRole: 'backup' });
+    render({ anchorRole: targetRole });
   }
 
   function openSkuImageModal({ sku = null, asset = null } = {}) {
@@ -781,6 +793,10 @@ export function renderDamGallery({
     if ((nextRole === 'supplement' || nextRole === 'backup') && prevRole !== 'supplement' && prevRole !== 'backup') {
       target.origin_role = prevRole;
     }
+    if (editingAssetId === assetId && !isFreeNameRole(nextRole)) {
+      editingAssetId = null;
+      editingAssetStem = '';
+    }
     target.role = nextRole;
     if (nextRole === 'sku') {
       const explicitSpec = String(skuSpec || '').trim();
@@ -820,7 +836,9 @@ export function renderDamGallery({
     const renameHint =
       nextRole === 'backup'
         ? '点击「保存变更并同步文件名」落盘生效（本地留档区不上传，保持自由命名且自动防重名）'
-        : '点击「保存变更并同步文件名」后将同步按型号规范重命名并落盘';
+        : nextRole === 'supplement'
+          ? '点击「保存变更并同步文件名」落盘生效（空间补充区会随资料包上传，保持自由命名且自动防重名）'
+          : '点击「保存变更并同步文件名」后将同步按型号规范重命名并落盘';
     const targetLabel =
       nextRole === 'sku' && target.spec
         ? `${ROLE_NAMES[nextRole] || nextRole}（${target.spec}）`
@@ -897,7 +915,7 @@ export function renderDamGallery({
           disposition: 'use',
           exclude_reason: '',
           sku_spec: a.role === 'sku' ? (a.spec || null) : null,
-          ...(a.role === 'backup' ? { filename: a.filename } : {}),
+          ...(isFreeNameRole(a.role) ? { filename: a.filename } : {}),
         })),
       };
       const savedRes = await onSaveAssets?.(payload);
@@ -931,7 +949,7 @@ export function renderDamGallery({
           ? `已保存素材变更、同步规整文件名，并同步删除 ${deletedCount} 个 SKU 至三平台（原图均保留在补充区）`
           : wasSkusDirty
             ? '已保存素材分区、排序与 SKU 启用状态，并同步规整文件名与三平台'
-            : '已保存素材分区、采用状态与排序，并同步规整上传区文件名（原始文件均完整保留）',
+            : '已保存素材分区、采用状态与排序，核心发布区已同步规范文件名（补充区/留档区保持自由命名，原件均完整保留）',
       };
     } catch (error) {
       statusNotice = { tone: 'err', text: `保存失败：${error?.message || error}` };
@@ -1149,7 +1167,7 @@ export function renderDamGallery({
           {
             type: 'button',
             className: 'dash-btn dash-btn-sm',
-            title: '不采用：从当前发布区移入「空间补充区（上传）」，保存时自动规范重命名',
+            title: '不采用：从当前发布区移入「空间补充区（上传）」（保持自由命名，仍随资料包上传）',
             onClick: () => moveAssetToRole(asset.asset_id, 'supplement'),
           },
           '弃用→补充',
@@ -1301,30 +1319,32 @@ export function renderDamGallery({
           el('div', { className: 'dam-order-btns' }, ...moveButtons, moreControl),
         );
 
-    const isEditingName = isBackup && editingBackupAssetId === asset.asset_id;
+    const canFreeRename = isFreeNameRole(asset.role);
+    const isEditingName = canFreeRename && editingAssetId === asset.asset_id;
     const renderFilenameNode = () => {
-      if (!isBackup) {
+      if (!canFreeRename) {
         return el('div', { className: 'dam-filename dash-mono', title: asset.filename }, asset.filename);
       }
+      const itemLabel = getFreeNameLabel(asset.role);
       if (isEditingName) {
         const { ext } = splitFilenameExt(asset.filename);
         const inputEl = el('input', {
           type: 'text',
           className: 'dash-input dam-rename-input',
-          value: editingBackupStem,
-          'aria-label': '编辑留档素材名称',
+          value: editingAssetStem,
+          'aria-label': `编辑${itemLabel}名称`,
           placeholder: '输入名称',
-          disabled: renamingBackup,
+          disabled: renamingAsset,
           onInput: (e) => {
-            editingBackupStem = e.target.value;
+            editingAssetStem = e.target.value;
           },
           onKeydown: (e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
-              void commitBackupRename(asset);
+              void commitAssetRename(asset);
             } else if (e.key === 'Escape') {
               e.preventDefault();
-              cancelBackupRename();
+              cancelAssetRename(asset.role);
             }
           },
         });
@@ -1343,8 +1363,8 @@ export function renderDamGallery({
               type: 'button',
               className: 'dash-btn dash-btn-primary dash-btn-sm dam-rename-action',
               title: '保存名称',
-              disabled: renamingBackup,
-              onClick: () => void commitBackupRename(asset),
+              disabled: renamingAsset,
+              onClick: () => void commitAssetRename(asset),
             },
             '✓',
           ),
@@ -1354,8 +1374,8 @@ export function renderDamGallery({
               type: 'button',
               className: 'dash-btn dash-btn-sm dam-rename-action',
               title: '取消',
-              disabled: renamingBackup,
-              onClick: cancelBackupRename,
+              disabled: renamingAsset,
+              onClick: () => cancelAssetRename(asset.role),
             },
             '✕',
           ),
@@ -1369,7 +1389,7 @@ export function renderDamGallery({
           {
             className: 'dam-filename dash-mono is-editable',
             title: `${asset.filename}（点击编辑名称）`,
-            onClick: () => startBackupRename(asset),
+            onClick: () => startAssetRename(asset),
           },
           asset.filename,
         ),
@@ -1378,10 +1398,10 @@ export function renderDamGallery({
           {
             type: 'button',
             className: 'dam-rename-btn',
-            title: '重命名留档素材',
+            title: `重命名${itemLabel}`,
             'aria-label': `重命名 ${asset.filename}`,
-            disabled: saving || renamingBackup,
-            onClick: () => startBackupRename(asset),
+            disabled: saving || renamingAsset,
+            onClick: () => startAssetRename(asset),
           },
           '✎',
         ),
@@ -1802,7 +1822,7 @@ export function renderDamGallery({
                 isBackupSection
                   ? '暂无本地留档素材（支持图片与视频）。仅留本地不上传，可点卡片「留档」、拖入此区或点右侧按钮上传。'
                   : isSupplementSection
-                    ? '暂无空间补充素材（支持图片与视频）。从上方弃用的素材会默认落入此区并随资料包上传，保存时自动规范重命名。'
+                    ? '暂无空间补充素材（支持图片与视频）。从上方弃用的素材会默认落入此区并随资料包上传，支持自由命名与点击改名。'
                     : isSkuSection
                       ? '当前暂无 SKU。可点击右上角「+ 新增 SKU」创建规格并同步至三平台。'
                       : `当前「${spec.label}」暂无素材。`,
@@ -1865,7 +1885,7 @@ export function renderDamGallery({
           'p',
           { className: 'dash-muted', style: { margin: '0', lineHeight: '1.5' } },
           modal.role === 'supplement'
-            ? '「空间补充区（上传）」的素材会随资料包上传；删除后将自动重新整理剩余补充区编号，并提示三平台重新生成资料包。'
+            ? '「空间补充区（上传）」的素材会随资料包上传；删除后其余补充素材名称保持不变，并提示三平台重新生成资料包。'
             : '「本地留档区（不上传）」仅留存本地，删除后不影响三平台已生成的资料包。',
         ),
         unsavedCoreCount > 0
@@ -2146,7 +2166,7 @@ export function renderDamGallery({
       el(
         'div',
         { className: 'dam-guard-banner' },
-        '🔒 核心发布区原件受保护 · 「空间补充区（上传）」随资料包上传并按型号规范重命名，「本地留档区（不上传）」仅存本地且自动防重名（两区均支持删除不需要的素材）· 迁移/排序后请点击「保存变更并同步文件名」生效',
+        '🔒 核心发布区原件受保护 · 「空间补充区（上传）」随资料包上传，「本地留档区（不上传）」仅存本地，两区均支持自由命名（自动防重名）与删除 · 迁移/排序后请点击「保存变更并同步文件名」生效',
       ),
       el(
         'div',

@@ -30,7 +30,8 @@ import { createFinanceMessageHandlers } from './finance_handlers.js';
 import { createAnalyticsMessageHandlers } from './analytics_handlers.js';
 import { createAuthMessageHandlers } from './auth_handlers.js';
 import { matchPromoPlatform } from '../shared/promo/page_specs.js';
-import { matchDatasourceByUrl } from '../shared/datasources/registry.js';
+import { matchesShopIdentity, shopStorageKey } from '../content/promo/shop_context.js';
+import { isFinanceDatasourcePageUrl, matchDatasourceByUrl } from '../shared/datasources/registry.js';
 
 const STORAGE_KEYS = Object.freeze({
   BRIDGE_URL: 'bridgeUrl',
@@ -144,6 +145,21 @@ const bridge = {
   subscribeSse: (path, options) => rawBridge.subscribeSse(path, options),
 };
 
+async function mountSourceBarIfNeeded(tabId, url) {
+  // 千牛 / 拼多多后台 SPA 菜单切换仅改变 pushState URL，不会重新触发 manifest content_scripts；
+  // source_bar.js 内置 __PDD_EXT_SOURCE_BAR_MOUNTED__ 幂等守卫，重复注入安全无副作用
+  if (typeof tabId !== 'number' || !isFinanceDatasourcePageUrl(url)) return;
+  if (!chrome.scripting?.executeScript) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content/datasource/source_bar.js'],
+    });
+  } catch {
+    // 页面跳转中或无权限时忽略
+  }
+}
+
 async function openOrFocusDatasourceTab(url, ds) {
   try {
     const tabs = await chrome.tabs.query({});
@@ -158,6 +174,9 @@ async function openOrFocusDatasourceTab(url, ds) {
       await chrome.tabs.update(hit.id, { active: true });
       if (typeof hit.windowId === 'number' && chrome.windows?.update) {
         await chrome.windows.update(hit.windowId, { focused: true }).catch(() => {});
+      }
+      if (ds?.importer === 'finance') {
+        void mountSourceBarIfNeeded(hit.id, hit.url);
       }
       return hit;
     }
@@ -192,10 +211,45 @@ const promoHandlers = createPromoMessageHandlers({
   bridge,
   onDataUpdated: notifyDatasourceDataUpdated,
 });
+/** 仅当本地锁定项或补采提示指向已合并的 sourceShop 时才原子迁移，绝不误切同平台其他店铺。 */
+async function syncMergedShopStorage({ platform, sourceShop, targetShop } = {}) {
+  if (!platform || !sourceShop || !chrome.storage?.local) return;
+  const ovKey = shopStorageKey(platform);
+  try {
+    const stored = await chrome.storage.local.get([ovKey, 'datasourceTargetHint']);
+    const updates = {};
+    const prevOverride = stored?.[ovKey];
+    if (
+      prevOverride &&
+      matchesShopIdentity(prevOverride, sourceShop) &&
+      (targetShop?.shop_name || targetShop?.shop_id)
+    ) {
+      updates[ovKey] = {
+        shop_name: targetShop.shop_name || '',
+        shop_id: targetShop.shop_id || '',
+      };
+    }
+    const prevHint = stored?.datasourceTargetHint;
+    if (
+      prevHint &&
+      (!prevHint.platform || prevHint.platform === platform) &&
+      matchesShopIdentity(prevHint, sourceShop, { currentShopKey: prevHint.shop_key })
+    ) {
+      updates.datasourceTargetHint = null;
+    }
+    if (Object.keys(updates).length > 0) {
+      await chrome.storage.local.set(updates);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const financeHandlers = createFinanceMessageHandlers({
   bridge,
   openTab: openOrFocusDatasourceTab,
   onDataUpdated: notifyDatasourceDataUpdated,
+  onShopMerged: syncMergedShopStorage,
   saveTargetHint: saveDatasourceTargetHint,
 });
 const analyticsHandlers = createAnalyticsMessageHandlers({ bridge });
@@ -478,7 +532,11 @@ export function classifyTabContext(tab) {
         return { ...base, kind: 'publish_page', platform: 'pdd' };
       }
     }
-    if (host === 'sucai.wangpu.taobao.com' || (host === 'qn.taobao.com' && path.includes('material'))) {
+    if (
+      host === 'sucai.wangpu.taobao.com' ||
+      (host === 'qn.taobao.com' &&
+        (path.startsWith('/home.htm/material') || path.startsWith('/home.htm/sucai-video')))
+    ) {
       return { ...base, kind: 'material_space', platform: 'tb' };
     }
     if (host === 'item.upload.taobao.com' && path.includes('publish')) {
@@ -1247,6 +1305,17 @@ async function handleMessage(message, sender) {
       });
     }
 
+    case MSG.PACK_UPLOAD_RECORD: {
+      const coreId = payload.core_id || payload.coreId;
+      const platform = payload.platform;
+      if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      const { core_id: _a, coreId: _b, platform: _p, ...body } = payload;
+      return bridge.requestJson(API_ENDPOINTS.packUploads(coreId, platform), {
+        method: 'POST',
+        body,
+      });
+    }
+
     case MSG.MATERIAL_MAPPINGS_GET:
       return bridge.requestJson(API_ENDPOINTS.materialMappings, {
         method: 'GET',
@@ -1589,6 +1658,26 @@ async function forwardToTbPickerFrame(tabId, pickerType, message) {
 if (typeof chrome !== 'undefined' && chrome.tabs?.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
     tbPickerFramesByTab.delete(tabId);
+  });
+}
+
+if (typeof chrome !== 'undefined' && chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    const nextUrl = changeInfo?.url || (changeInfo?.status === 'complete' ? tab?.url : '');
+    if (!nextUrl) return;
+    if (tab?.status === 'complete' && isFinanceDatasourcePageUrl(nextUrl)) {
+      void mountSourceBarIfNeeded(tabId, nextUrl);
+      return;
+    }
+    // 仅在千牛工作台页面已就绪（SPA pushState 切页时 tab.status === 'complete'）时补注 material_bar.js，
+    // 避免整页 loading 阶段抢先在 document.body 之前注入导致 MutationObserver 失效
+    if (
+      tab?.status === 'complete' &&
+      /^https:\/\/qn\.taobao\.com\/home\.htm\/(?:material|sucai-video)/i.test(nextUrl) &&
+      chrome.scripting?.executeScript
+    ) {
+      chrome.scripting.executeScript({ target: { tabId }, files: ['content/publish/material_bar.js'] }).catch(() => {});
+    }
   });
 }
 

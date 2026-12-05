@@ -14,6 +14,12 @@
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import {
+  filterSectionChanges,
+  findChangeShortLabel,
+  findPlatformPendingState,
+  formatSyncBadge,
+} from '../../shared/platform_sync_notice.js';
 import { renderAiDiffCards } from './ai_diff_cards.js';
 import { attachLocalMediaFallback, openMediaLightbox } from './media_lightbox.js';
 import {
@@ -47,6 +53,42 @@ const OPTIONAL_ATTR_PRESETS = [
   { key: '适配范围', placeholder: '例如：折叠车 / 公路车 / 山地车' },
 ];
 
+const UPLOAD_TYPE_LABELS = {
+  material_upload: '素材空间上传',
+  publish_fill: '发布页填充',
+  publish_receipt: '发布回执',
+};
+
+const UPLOAD_STATUS_META = {
+  completed: { label: '已完成', cls: 'tag-ok' },
+  partial: { label: '部分完成', cls: 'tag-warn' },
+  failed: { label: '失败', cls: 'tag-danger' },
+};
+
+function formatUploadTime(isoStr) {
+  const raw = String(isoStr || '').trim();
+  if (!raw) return '—';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 19).replace('T', ' ');
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatUploadItemsTooltip(record) {
+  const items = Array.isArray(record?.items) ? record.items : [];
+  if (items.length === 0) return String(record?.summary || '');
+  const lines = items
+    .slice(0, 12)
+    .map((it) => {
+      if (it?.filename) return `[${it.role || '素材'}] ${it.filename}`;
+      if (it?.label || it?.step) return `${it.label || it.step}${it.status ? ` (${it.status})` : ''}`;
+      return '';
+    })
+    .filter(Boolean);
+  if (items.length > 12) lines.push(`... 共 ${items.length} 项`);
+  return lines.join('\n');
+}
+
 function getAssetPreviewUrl(asset, resolveMediaUrl) {
   return (
     asset?.preview_url ||
@@ -69,6 +111,22 @@ function sortByPosition(list) {
   );
 }
 
+/**
+ * 在发生变更的平台内容区块标题旁展示醒目白话徽标（如「详情更新，待同步」）。
+ */
+function renderSectionUpdateTag(sectionChanges) {
+  if (!Array.isArray(sectionChanges) || sectionChanges.length === 0) return null;
+  const detailText = sectionChanges
+    .map((c) => String(c.label || '').trim() || findChangeShortLabel(c))
+    .filter(Boolean)
+    .join('；');
+  return el(
+    'span',
+    { className: 'dash-tag tag-sync-alert', title: detailText },
+    formatSyncBadge(sectionChanges),
+  );
+}
+
 export function renderPlatformPacks({
   product,
   initialPlatform = 'pdd',
@@ -78,6 +136,7 @@ export function renderPlatformPacks({
   hideInlineBackBtn = false,
   loadLatestPack,
   loadMappings,
+  onSyncStatusLoaded = null,
   onSaveDraft,
   onSaveCoreSkus = null,
   onCompilePack,
@@ -141,6 +200,16 @@ export function renderPlatformPacks({
 
   const packCache = {};
   const mappingCache = {};
+  const uploadCache = {};
+  const syncCache = {};
+  for (const plat of PLATFORM_ORDER) {
+    if (Array.isArray(product?.platform_uploads?.[plat])) {
+      uploadCache[plat] = product.platform_uploads[plat];
+    }
+    if (product?.platform_sync?.[plat] && typeof product.platform_sync[plat] === 'object') {
+      syncCache[plat] = product.platform_sync[plat];
+    }
+  }
   const draftState = {};
   const proposalsByPlatform = {};
   const packPendingByPlatform = { pdd: false, tb: false, jd: false };
@@ -160,6 +229,7 @@ export function renderPlatformPacks({
   let categoryPaths = [...DEFAULT_CATEGORY_PATHS];
   let activeCategoryField = null;
   let mappingsExpanded = false;
+  let uploadsShowAll = false;
 
   async function initCategoryPaths() {
     try {
@@ -276,6 +346,13 @@ export function renderPlatformPacks({
             ? latest.pack
             : (latest.pack_id || latest.version ? latest : null);
         if (resolvedPack) packCache[platform] = resolvedPack;
+        if (Array.isArray(latest.uploads)) {
+          uploadCache[platform] = latest.uploads;
+        }
+        if (latest.sync_status && typeof latest.sync_status === 'object') {
+          syncCache[platform] = latest.sync_status;
+          onSyncStatusLoaded?.(platform, latest.sync_status, uploadCache[platform] || [], resolvedPack);
+        }
         const innerDraft =
           latest.draft?.draft && typeof latest.draft.draft === 'object'
             ? latest.draft.draft
@@ -689,7 +766,7 @@ export function renderPlatformPacks({
   /**
    * 区块 1（浏览态）：商品资料（纯只读信息展示，必填 / 选填分组）
    */
-  function renderInfoViewSection(platInfo, draft) {
+  function renderInfoViewSection(platInfo, draft, { sectionChanges = [] } = {}) {
     const attrs =
       draft.attributes && typeof draft.attributes === 'object' && !Array.isArray(draft.attributes)
         ? draft.attributes
@@ -814,9 +891,13 @@ export function renderPlatformPacks({
       ),
     );
 
+    const hasInfoUpdate = sectionChanges.length > 0;
     return el(
       'section',
-      { className: 'dash-card packs-section is-view-section', dataset: { section: 'info' } },
+      {
+        className: `dash-card packs-section is-view-section ${hasInfoUpdate ? 'has-update-alert' : ''}`,
+        dataset: { section: 'info' },
+      },
       el(
         'div',
         { className: 'packs-section-header' },
@@ -825,6 +906,7 @@ export function renderPlatformPacks({
           { className: 'packs-section-title-wrap' },
           el('span', { className: 'packs-step-num' }, '1'),
           el('h3', { className: 'dash-card-heading' }, '商品资料'),
+          renderSectionUpdateTag(sectionChanges),
           el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '信息浏览视图 · 必填项与选填项分离'),
         ),
       ),
@@ -836,7 +918,7 @@ export function renderPlatformPacks({
   /**
    * 区块 1（编辑态）：商品资料（必填 / 选填）
    */
-  function renderInfoSection(platInfo, draft, categoryField, pddPriceHelper) {
+  function renderInfoSection(platInfo, draft, categoryField, pddPriceHelper, { sectionChanges = [] } = {}) {
     if (!draft.attributes || typeof draft.attributes !== 'object') {
       draft.attributes = normalizeAttributes(null);
     }
@@ -1147,9 +1229,13 @@ export function renderPlatformPacks({
       ),
     );
 
+    const hasInfoUpdate = sectionChanges.length > 0;
     return el(
       'section',
-      { className: 'dash-card packs-section', dataset: { section: 'info' } },
+      {
+        className: `dash-card packs-section ${hasInfoUpdate ? 'has-update-alert' : ''}`,
+        dataset: { section: 'info' },
+      },
       el(
         'div',
         { className: 'packs-section-header' },
@@ -1158,6 +1244,7 @@ export function renderPlatformPacks({
           { className: 'packs-section-title-wrap' },
           el('span', { className: 'packs-step-num' }, '1'),
           el('h3', { className: 'dash-card-heading' }, '商品资料'),
+          renderSectionUpdateTag(sectionChanges),
           el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '必填项与选填项分离，按当前平台独立保存'),
         ),
       ),
@@ -1169,7 +1256,7 @@ export function renderPlatformPacks({
   /**
    * 区块 2：主图、SKU 图与 SKU 资料（支持信息浏览态与编辑态）
    */
-  function renderMainAndSkuSection(draft, { editable = true } = {}) {
+  function renderMainAndSkuSection(draft, { editable = true, sectionChanges = [] } = {}) {
     const allAssets = Array.isArray(product?.assets) ? product.assets : [];
     const activeAssets = allAssets.filter((a) => a && a.disposition !== 'exclude');
 
@@ -1702,9 +1789,13 @@ export function renderPlatformPacks({
       syncSkuFooter();
     }
 
+    const hasMainSkuUpdate = sectionChanges.length > 0;
     return el(
       'section',
-      { className: 'dash-card packs-section', dataset: { section: 'main_and_sku' } },
+      {
+        className: `dash-card packs-section ${hasMainSkuUpdate ? 'has-update-alert' : ''}`,
+        dataset: { section: 'main_and_sku' },
+      },
       el(
         'div',
         { className: 'packs-section-header' },
@@ -1713,6 +1804,7 @@ export function renderPlatformPacks({
           { className: 'packs-section-title-wrap' },
           el('span', { className: 'packs-step-num' }, '2'),
           el('h3', { className: 'dash-card-heading' }, '主图、SKU 图与 SKU 资料'),
+          renderSectionUpdateTag(sectionChanges),
           el(
             'span',
             { className: 'dash-muted', style: { fontSize: '12px' } },
@@ -1918,15 +2010,19 @@ export function renderPlatformPacks({
   /**
    * 区块 3：详情图
    */
-  function renderDetailSection({ editable = true } = {}) {
+  function renderDetailSection({ editable = true, sectionChanges = [] } = {}) {
     const allAssets = Array.isArray(product?.assets) ? product.assets : [];
     const detailAll = allAssets.filter((a) => a && a.role === 'detail');
     const detailActive = sortByPosition(detailAll.filter((a) => a.disposition !== 'exclude'));
     const excludedCount = detailAll.length - detailActive.length;
+    const hasDetailUpdate = sectionChanges.length > 0;
 
     return el(
       'section',
-      { className: 'dash-card packs-section', dataset: { section: 'detail_images' } },
+      {
+        className: `dash-card packs-section ${hasDetailUpdate ? 'has-update-alert' : ''}`,
+        dataset: { section: 'detail_images' },
+      },
       el(
         'div',
         { className: 'packs-section-header' },
@@ -1935,6 +2031,7 @@ export function renderPlatformPacks({
           { className: 'packs-section-title-wrap' },
           el('span', { className: 'packs-step-num' }, '3'),
           el('h3', { className: 'dash-card-heading' }, `详情图 (${detailActive.length})`),
+          renderSectionUpdateTag(sectionChanges),
           excludedCount > 0
             ? el('span', { className: 'dash-tag' }, `已排除 ${excludedCount} 张`)
             : null,
@@ -2018,6 +2115,248 @@ export function renderPlatformPacks({
     );
   }
 
+  function renderPlatformAlertBanner(platInfo, syncStatus, pendingState, { isEditMode }) {
+    if (!pendingState?.needsSync) return null;
+    const { uploadNeedsSync, packNeedsSync, materialStale, publishStale, changes, badgeText } = pendingState;
+
+    // 已上传场景下，优先展示实际落后的阶段记录（避免仅发布页落后时误显示已同步的素材上传记录）
+    let lastUp = null;
+    if (uploadNeedsSync && syncStatus) {
+      lastUp = syncStatus.last_upload || null;
+      if (!materialStale && publishStale && syncStatus.last_publish_upload) {
+        lastUp = syncStatus.last_publish_upload;
+      } else if (materialStale && !publishStale && syncStatus.last_material_upload) {
+        lastUp = syncStatus.last_material_upload;
+      } else if (
+        materialStale &&
+        publishStale &&
+        syncStatus.last_material_upload &&
+        syncStatus.last_publish_upload
+      ) {
+        const matTs = String(syncStatus.last_material_upload.created_at || '');
+        const pubTs = String(syncStatus.last_publish_upload.created_at || '');
+        lastUp = matTs && pubTs && matTs <= pubTs ? syncStatus.last_material_upload : syncStatus.last_publish_upload;
+      }
+    }
+    const lastTime = formatUploadTime(lastUp?.created_at);
+    const lastTypeLabel = lastUp?.upload_type_label || UPLOAD_TYPE_LABELS[lastUp?.upload_type] || '上传';
+    const lastLocation = [lastUp?.shop_name || lastUp?.shop_id, lastUp?.folder_name]
+      .filter((v) => v && String(v).trim())
+      .join(' / ');
+
+    const headline = uploadNeedsSync
+      ? `⚠ ${badgeText} · ${platInfo.label}`
+      : `⚠ ${badgeText} · ${platInfo.label}资料包`;
+
+    let guidance = '';
+    if (packNeedsSync) {
+      if (uploadNeedsSync) {
+        guidance = isEditMode
+          ? `原始资料已改，请先点底部「确认保存并生成 ${platInfo.label} 资料包」（已填价格、类目、商家编码会保留），再去 ${platInfo.label} 同步更新。`
+          : `原始资料已改，请先更新 ${platInfo.label} 资料包，再去 ${platInfo.label} 同步最新内容。`;
+      } else {
+        guidance = isEditMode
+          ? `原始资料已改，请点底部「确认保存并生成 ${platInfo.label} 资料包」同步最新内容（已填价格、类目、商家编码会保留）。`
+          : `原始资料已改，当前 ${platInfo.label} 资料包还是旧内容，请点击右侧按钮重新保存同步。`;
+      }
+    } else if (materialStale && publishStale) {
+      guidance = `请前往 ${platInfo.label} 素材空间补传变动素材，并在发布页同步更新。`;
+    } else if (materialStale) {
+      guidance = `请前往 ${platInfo.label} 素材空间补传或替换变动素材。`;
+    } else {
+      guidance = `请前往 ${platInfo.label} 发布页同步更新最新商品资料。`;
+    }
+
+    return el(
+      'div',
+      {
+        className: 'packs-upload-alert',
+        role: 'status',
+        dataset: { alert: uploadNeedsSync ? 'upload_update' : 'pack_update' },
+      },
+      el(
+        'div',
+        { className: 'packs-upload-alert-head' },
+        el('div', { className: 'packs-upload-alert-title' }, headline),
+        el(
+          'div',
+          { className: 'packs-upload-alert-tags' },
+          packNeedsSync
+            ? el('span', { className: 'dash-tag tag-danger' }, '资料包待更新')
+            : null,
+          materialStale
+            ? el('span', { className: 'dash-tag tag-sync-alert' }, '素材空间待补传')
+            : null,
+          publishStale
+            ? el('span', { className: 'dash-tag tag-sync-alert' }, '发布页待同步')
+            : null,
+        ),
+      ),
+      lastUp
+        ? el(
+            'div',
+            { className: 'packs-upload-alert-meta' },
+            `上次同步：${lastTime} · ${lastTypeLabel}`,
+            lastLocation ? ` · ${lastLocation}` : '',
+          )
+        : null,
+      changes.length > 0
+        ? el(
+            'div',
+            { className: 'packs-change-chips' },
+            ...changes.map((c) =>
+              el(
+                'span',
+                {
+                  className: `packs-change-chip ${c.scope === 'pack' ? 'is-pack' : 'is-core'}`,
+                },
+                el('span', { className: 'packs-change-dot', 'aria-hidden': 'true' }),
+                String(c.label || '').trim() || findChangeShortLabel(c) || '原始资料已更新',
+              ),
+            ),
+          )
+        : null,
+      el(
+        'div',
+        { className: 'packs-upload-alert-foot' },
+        el('div', { className: 'packs-upload-alert-hint' }, guidance),
+        !isEditMode && packNeedsSync
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm packs-alert-cta-btn',
+                onClick: () => switchMode('edit', activePlatform),
+              },
+              '去更新资料包 →',
+            )
+          : null,
+      ),
+    );
+  }
+
+  function renderUploadHistorySection(platInfo, uploads, pendingState, currentCoreRev) {
+    const list = Array.isArray(uploads) ? uploads : [];
+    const visibleList = uploadsShowAll ? list : list.slice(0, 5);
+    const hasMore = list.length > 5;
+
+    return el(
+      'section',
+      { className: 'dash-card packs-uploads-card', dataset: { card: 'upload_history' } },
+      el(
+        'div',
+        { className: 'packs-section-header', style: { marginBottom: list.length > 0 ? '10px' : '6px' } },
+        el(
+          'div',
+          { className: 'packs-section-title-wrap' },
+          el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `平台上传记录 (${list.length})`),
+          pendingState.uploadNeedsSync
+            ? el('span', { className: 'dash-tag tag-sync-alert' }, '待同步更新')
+            : pendingState.packNeedsSync
+              ? el('span', { className: 'dash-tag tag-danger' }, '资料包待更新')
+              : pendingState.hasUploaded
+                ? el('span', { className: 'dash-tag tag-ok' }, '已同步最新资料')
+                : el('span', { className: 'dash-tag' }, '尚未上传'),
+        ),
+        hasMore
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => {
+                  uploadsShowAll = !uploadsShowAll;
+                  render();
+                },
+              },
+              uploadsShowAll ? '仅看最近 5 次' : `展开全部 (${list.length})`,
+            )
+          : null,
+      ),
+      list.length === 0
+        ? el(
+            'div',
+            { className: 'dash-muted', style: { fontSize: '12px' } },
+            `暂无 ${platInfo.label} 上传记录。在素材空间上传素材，或在发布页执行填充 / 记录草稿回执后，系统会自动记录上传时间与目录。`,
+          )
+        : el(
+            'table',
+            { className: 'dash-table dash-table-compact packs-uploads-table' },
+            el(
+              'thead',
+              null,
+              el(
+                'tr',
+                null,
+                el('th', null, '上传时间'),
+                el('th', null, '操作类型'),
+                el('th', null, '店铺 / 目录'),
+                el('th', null, '资料时效'),
+                el('th', null, '数量 / 摘要'),
+                el('th', null, '状态'),
+              ),
+            ),
+            el(
+              'tbody',
+              null,
+              ...visibleList.map((rec) => {
+                const typeLabel = rec.upload_type_label || UPLOAD_TYPE_LABELS[rec.upload_type] || rec.upload_type || '上传';
+                const statusMeta = UPLOAD_STATUS_META[rec.status] || {
+                  label: rec.status_label || rec.status || '已完成',
+                  cls: 'tag-ok',
+                };
+                const shopText = rec.shop_name || rec.shop_id || '';
+                const folderText = rec.folder_name || '';
+                const locText = [shopText, folderText].filter(Boolean).join(' · ') || '—';
+                const recRev = Number(rec.core_revision || 0);
+                const versionText =
+                  recRev > 0 && currentCoreRev > 0
+                    ? recRev >= currentCoreRev
+                      ? '当前资料'
+                      : '旧版资料'
+                    : '—';
+                const versionTitle =
+                  recRev > 0 && currentCoreRev > 0
+                    ? recRev >= currentCoreRev
+                      ? '本次上传时原始资料与当前一致'
+                      : '本次上传后原始资料已有新改动'
+                    : '';
+                const countText =
+                  rec.summary ||
+                  (rec.total_count > 0
+                    ? `${rec.uploaded_count}/${rec.total_count} 项${rec.failed_count > 0 ? `（失败 ${rec.failed_count}）` : ''}`
+                    : '—');
+                return el(
+                  'tr',
+                  null,
+                  el('td', { className: 'dash-mono dash-muted' }, formatUploadTime(rec.created_at)),
+                  el(
+                    'td',
+                    null,
+                    el(
+                      'span',
+                      { className: `dash-tag packs-upload-type-${rec.upload_type || 'other'}` },
+                      typeLabel,
+                    ),
+                  ),
+                  el('td', { className: 'dash-mono', title: locText }, locText),
+                  el(
+                    'td',
+                    {
+                      className: recRev > 0 && currentCoreRev > 0 && recRev < currentCoreRev ? 'dash-muted' : '',
+                      title: versionTitle,
+                    },
+                    versionText,
+                  ),
+                  el('td', { title: formatUploadItemsTooltip(rec) }, countText),
+                  el('td', null, el('span', { className: `dash-tag ${statusMeta.cls}` }, statusMeta.label)),
+                );
+              }),
+            ),
+          ),
+    );
+  }
+
   function render() {
     clearNode(root);
     const isEditMode = mode === 'edit';
@@ -2029,6 +2368,8 @@ export function renderPlatformPacks({
     const packInner = pack?.pack && typeof pack.pack === 'object' ? pack.pack : (pack || {});
     const diag = pack?.diagnostics && typeof pack.diagnostics === 'object' ? pack.diagnostics : {};
     const mappings = mappingCache[activePlatform] || [];
+    const uploads = uploadCache[activePlatform] || product?.platform_uploads?.[activePlatform] || [];
+    const syncStatus = syncCache[activePlatform] || product?.platform_sync?.[activePlatform] || null;
     const activeProposal = isEditMode ? proposalsByPlatform[activePlatform] || null : null;
 
     const passedChecks = pack?.passed_checks || diag.passed || [];
@@ -2090,9 +2431,12 @@ export function renderPlatformPacks({
       }
     }
     const blockingGaps = [...rawBlockingGaps, ...livePddSpecGaps];
-    const currentCoreRev = Number(product?.revision || 0);
-    const packCoreRev = Number(packInner?.core_revision || pack?.core_revision || 0);
-    const isCoreStale = Boolean(pack && currentCoreRev > 0 && packCoreRev > 0 && currentCoreRev > packCoreRev);
+    const currentCoreRev = Number(syncStatus?.current_core_revision || product?.revision || 0);
+    const activePending = findPlatformPendingState(product, activePlatform, { pack, syncStatus });
+    const isCoreStale = activePending.packNeedsSync;
+    const infoSectionChanges = filterSectionChanges(activePending.changes, 'info');
+    const mainSkuSectionChanges = filterSectionChanges(activePending.changes, 'main_and_sku');
+    const detailSectionChanges = filterSectionChanges(activePending.changes, 'detail_images');
     const folderName =
       draft.folder_name ||
       packInner?.folder_name ||
@@ -2150,14 +2494,39 @@ export function renderPlatformPacks({
           { className: 'packs-subtabs' },
           ...PLATFORM_ORDER.map((plat, idx) => {
             const info = PLATFORM_URLS[plat];
-            const hasPlatPack = Boolean(packCache[plat] || product?.packs?.[plat]);
+            const platPack = packCache[plat] || product?.packs?.[plat] || null;
+            const platSync = syncCache[plat] || product?.platform_sync?.[plat] || null;
+            const platPending = findPlatformPendingState(product, plat, {
+              pack: platPack,
+              syncStatus: platSync,
+            });
+            const statusNode = platPending.needsSync
+              ? el(
+                  'span',
+                  {
+                    className: 'packs-subtab-badge is-warn',
+                    title: platPending.summaryText,
+                  },
+                  platPending.badgeText,
+                )
+              : platPending.hasUploaded
+                ? el(
+                    'span',
+                    {
+                      className: 'packs-subtab-badge is-synced',
+                      title: platPending.summaryText || `已上传 ${platPending.uploadCount} 次`,
+                    },
+                    `已上传(${platPending.uploadCount})`,
+                  )
+                : el('span', { className: 'dash-mono dash-muted' }, platPending.hasPack ? '已保存' : '未生成');
             return el(
               'button',
               {
                 type: 'button',
-                className: `packs-subtab ${activePlatform === plat ? 'is-active' : ''}`,
+                className: `packs-subtab ${activePlatform === plat ? 'is-active' : ''} ${platPending.needsSync ? 'has-update-alert' : ''}`,
                 onClick: () => {
                   if (plat === activePlatform) return;
+                  uploadsShowAll = false;
                   if (typeof onNavigateMode === 'function') {
                     switchMode(mode, plat);
                     return;
@@ -2171,22 +2540,14 @@ export function renderPlatformPacks({
               },
               el('span', { className: `plat-dot plat-${plat}` }),
               `${idx + 1}. ${info.label}`,
-              el('span', { className: 'dash-mono dash-muted' }, hasPlatPack ? '已保存' : '未生成'),
+              statusNode,
             );
           }),
         ),
 
         noticeEl,
 
-        isCoreStale
-          ? el(
-              'div',
-              { className: 'dash-notice warn' },
-              isEditMode
-                ? `检测到原始素材或基础资料已更新（核心 r${currentCoreRev} > 资料包 r${packCoreRev}）：请点击底部「确认保存并生成 ${platInfo.label} 资料包」同步最新原件（不会覆盖已填价格/类目/商家编码）。若该商品已发布，可先点下方「切换 v2 目录」隔离新版素材空间目录。`
-                : `检测到原始素材或基础资料已更新（核心 r${currentCoreRev} > 资料包 r${packCoreRev}）：请点击右上角「编辑」进入编辑页同步最新原件并重新生成资料包。`,
-            )
-          : null,
+        renderPlatformAlertBanner(platInfo, syncStatus, activePending, { isEditMode }),
 
         // 顶部工作区栏：浏览态展示「编辑」入口；编辑态展示返回浏览 + AI 规范预整理
         // 单行极简操作栏（合并状态、目录、两阶段入口与编辑/AI 动作，告别双卡堆叠与重复文案）
@@ -2228,16 +2589,25 @@ export function renderPlatformPacks({
                     '✓ 就绪',
                   )
                 : el('span', { className: 'dash-tag' }, loadingPack ? '加载中...' : '未生成'),
-            isCoreStale
+            activePending.needsSync
               ? el(
                   'span',
                   {
-                    className: 'dash-tag tag-warn dash-mono',
-                    title: `核心资料库已更新至 r${currentCoreRev}，当前资料包基于 r${packCoreRev}，请重新整理以同步最新素材/文件名`,
+                    className: 'dash-tag tag-sync-alert',
+                    title: activePending.summaryText,
                   },
-                  `原件已变更 (r${currentCoreRev} > r${packCoreRev})`,
+                  activePending.badgeText,
                 )
-              : null,
+              : activePending.hasUploaded
+                ? el(
+                    'span',
+                    {
+                      className: 'dash-tag tag-ok',
+                      title: activePending.summaryText || `已上传 ${activePending.uploadCount} 次`,
+                    },
+                    `已上传 ${activePending.uploadCount} 次`,
+                  )
+                : null,
             ...(isEditMode
               ? [
                   el('input', {
@@ -2416,14 +2786,17 @@ export function renderPlatformPacks({
 
         // ① 商品资料（必填 / 选填）
         isEditMode
-          ? renderInfoSection(platInfo, draft, categoryField, pddPriceHelper)
-          : renderInfoViewSection(platInfo, draft),
+          ? renderInfoSection(platInfo, draft, categoryField, pddPriceHelper, { sectionChanges: infoSectionChanges })
+          : renderInfoViewSection(platInfo, draft, { sectionChanges: infoSectionChanges }),
 
         // ② 主图、SKU 图与 SKU 资料
-        renderMainAndSkuSection(draft, { editable: isEditMode }),
+        renderMainAndSkuSection(draft, { editable: isEditMode, sectionChanges: mainSkuSectionChanges }),
 
         // ③ 详情图
-        renderDetailSection({ editable: isEditMode }),
+        renderDetailSection({ editable: isEditMode, sectionChanges: detailSectionChanges }),
+
+        // 平台每次上传记录（自动记录素材空间上传、发布页填充与草稿回执）
+        renderUploadHistorySection(platInfo, uploads, activePending, currentCoreRev),
 
         // 底部轻量折叠区：素材空间远端映射
         el(
@@ -2515,7 +2888,7 @@ export function renderPlatformPacks({
                   floatingHintEl.textContent = !pack
                     ? `● 尚未生成 ${platInfo.label} 资料包，核对完资料后请点右侧确认生成`
                     : isCoreStale
-                      ? `● 原始素材已更新 (r${currentCoreRev} > r${packCoreRev})，请点击右侧重新保存并生成`
+                      ? `● ${activePending.badgeText}，请点击右侧保存并更新资料包`
                       : hasUnsaved
                         ? `● 有未保存修改，点击右侧统一保存商品资料、SKU 价库并生成资料包`
                         : `${platInfo.label} 资料包已就绪`;

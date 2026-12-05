@@ -144,7 +144,7 @@ test('completeness banner is non-collapsible and lists every gap with action but
   assert.deepEqual(fixed, ['g1', 'g2']);
 });
 
-test('analytics chat panel renders messages with gap banner, warn badges, and citations', () => {
+test('analytics chat panel shows gap banner only at top, never inside message bubbles', () => {
   installMiniDom();
   const st = createAnalyticsChatState({
     shopKey: 'pdd:1',
@@ -165,9 +165,9 @@ test('analytics chat panel renders messages with gap banner, warn badges, and ci
           level: 'partial',
           gaps: [{ id: 'g1', text: '售后数据覆盖滞后', action_source_id: 'pdd.refunds' }],
         },
-        answer_md: '- 全店净利 **¥4,228.58 ⚠（受第1项影响）**\n- 建议你在平台上手动调整预算',
+        answer_md: '- 全店净利 **¥4,228.58**\n- 假设退货率 30%，保本 ROI 测算约 3.57',
         citations: [{ id: 'shop.estimated_profit', label: '店铺估算净利', formatted: '¥4,228.58', description: '估算净利' }],
-        violations: [],
+        violations: ['unknown_metric:shop.fake'],
       },
     ],
     expandedCitations: { 1: true },
@@ -180,10 +180,17 @@ test('analytics chat panel renders messages with gap banner, warn badges, and ci
   const txt = collectText(panel);
   assert.match(txt, /千万里户外运动/);
   assert.match(txt, /售后数据覆盖滞后/);
+  assert.doesNotMatch(txt, /结论带 ⚠ 标注/);
   assert.match(txt, /¥4,228\.58/);
-  assert.match(txt, /受第1项影响/);
   assert.match(txt, /shop\.estimated_profit/);
-  assert.ok(findNodes(panel, (n) => n.className === 'ana-warn-mark').length >= 1);
+  // 顶部仅展示 1 个完整度横幅，消息气泡内绝不渲染警告横幅、警示条或行内 ⚠ 徽章
+  assert.equal(findNodes(panel, (n) => n.className.includes('ana-gap-banner')).length, 1);
+  const assistantBubbles = findNodes(panel, (n) => n.className === 'ana-msg-bubble is-assistant');
+  assert.equal(assistantBubbles.length, 1);
+  assert.equal(findNodes(assistantBubbles[0], (n) => n.className.includes('ana-gap-banner')).length, 0);
+  assert.equal(findNodes(assistantBubbles[0], (n) => n.className === 'ana-violation-note').length, 0);
+  assert.equal(findNodes(assistantBubbles[0], (n) => n.className === 'ana-warn-mark').length, 0);
+  assert.doesNotMatch(collectText(assistantBubbles[0]), /售后数据覆盖滞后/);
 });
 
 test('profit analytics view renders completeness banner and inline AI summary card', () => {
@@ -285,14 +292,30 @@ test('new analytics JS modules contain zero innerHTML usage', () => {
   }
 });
 
-test('renderMarkdownBlocks handles headings, lists, and blockquotes safely', () => {
+test('renderMarkdownBlocks handles headings, lists, blockquotes, and GFM tables safely', () => {
   installMiniDom();
-  const node = renderMarkdownBlocks('## 标题\n> 引用\n- 条目 **粗体**\n1. 步骤一');
+  const node = renderMarkdownBlocks(
+    '## 标题\n> 引用\n- 条目 **粗体**\n1. 步骤一\n| 项目 | 金额 |\n|---|---|\n| **毛利** | ¥2,614.53 |',
+  );
   const txt = collectText(node);
   assert.match(txt, /标题/);
   assert.match(txt, /引用/);
   assert.match(txt, /条目/);
   assert.match(txt, /步骤一/);
+  const tables = findNodes(node, (n) => n.tagName === 'TABLE');
+  assert.equal(tables.length, 1);
+  assert.equal(findNodes(tables[0], (n) => n.tagName === 'TH').length, 2);
+  assert.equal(findNodes(tables[0], (n) => n.tagName === 'TD').length, 2);
+  assert.match(collectText(tables[0]), /¥2,614\.53/);
+
+  // 转义 `\|` 与行内代码 `` `a|b` `` 不得误切列或截断尾列；分隔行列数不匹配时不误渲染为表格
+  const edge = renderMarkdownBlocks(
+    '| 口径 | 表达式 | 结论 |\n|---|---|---|\n| 净 \\| 毛 | `a|b` | 正常 |\n\n| A | B |\n|---|\n| 1 | 2 |',
+  );
+  const edgeTables = findNodes(edge, (n) => n.tagName === 'TABLE');
+  assert.equal(edgeTables.length, 1);
+  const edgeCells = findNodes(edgeTables[0], (n) => n.tagName === 'TD').map((td) => collectText(td).trim());
+  assert.deepEqual(edgeCells, ['净 | 毛', 'a|b', '正常']);
 });
 
 test('typing in analytics textarea enables send button without full re-render', () => {
@@ -374,6 +397,33 @@ test('analytics chat panel supports dynamic default gross margin, quick presets,
   const overlapBtn = findNodes(panel, (n) => n.tagName === 'BUTTON' && collectText(n).includes('改看已齐区间'))[0];
   overlapBtn.listeners.click[0]();
   assert.deepEqual(appliedOverlap, { start: '2026-11-21', end: '2026-11-29', days: 9 });
+
+  // promo_lag（无操作按钮）在存在可切换重合区间时仍提供「改看已齐区间」快捷入口
+  let lagOverlap = null;
+  const lagBanner = renderCompletenessBanner(
+    {
+      level: 'partial',
+      range_start: '2026-11-24',
+      range_end: '2026-11-30',
+      available_overlap: { start: '2026-11-24', end: '2026-11-27', days: 4 },
+      gaps: [
+        {
+          id: 'g1',
+          kind: 'promo_lag',
+          text: '推广数据 2026-11-28 ~ 2026-11-30 处于平台正常出数延迟期',
+          action_source_id: null,
+        },
+      ],
+    },
+    { onApplyOverlapRange: (ov) => (lagOverlap = ov) },
+  );
+  const lagText = collectText(lagBanner);
+  assert.match(lagText, /平台正常出数延迟期/);
+  assert.doesNotMatch(lagText, /去采集推广/);
+  const lagBtn = findNodes(lagBanner, (n) => n.tagName === 'BUTTON' && collectText(n).includes('改看已齐区间'))[0];
+  assert.ok(lagBtn, 'promo_lag 存在已齐区间时应渲染快捷切换按钮');
+  lagBtn.listeners.click[0]();
+  assert.deepEqual(lagOverlap, { start: '2026-11-24', end: '2026-11-27', days: 4 });
 });
 
 test('date range selection highlights matching quick preset or custom date inputs', () => {
@@ -427,6 +477,49 @@ test('date range selection highlights matching quick preset or custom date input
   const customDateInputs = findNodes(customPanel, (n) => n.tagName === 'INPUT' && n.attributes.type === 'date');
   assert.equal(customDateInputs.length, 2);
   assert.equal(customDateInputs.every((inp) => inp.className.includes('is-active')), true);
+});
+
+test('profit analytics view renders duplicate-shop merge panel when same platform has >= 2 shops', () => {
+  installMiniDom();
+  const mergedCalls = [];
+  let panelPatch = null;
+  const ps = createProfitAnalyticsState({
+    shopKey: 'tb:n_main',
+    mergeOpen: true,
+    overview: {
+      today: '2026-12-01',
+      shops: [
+        { shop_key: 'tb:n_main', platform: 'tb', shop_name: 'Rhinowalk犀牛漫步骑行馆', finance: { order_lines: 99, refund_count: 28 }, last_collected_at: null },
+        { shop_key: 'tb:n_dup', platform: 'tb', shop_name: 'tb677295860823', finance: { order_lines: 0, refund_count: 0 }, last_collected_at: '2026-12-01T08:00:00+08:00' },
+      ],
+    },
+  });
+  const view = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onFilterChange: () => {},
+      onRefresh: () => {},
+      onSortChange: () => {},
+      onMergePanelChange: (p) => {
+        panelPatch = p;
+      },
+      onMergeShops: (src, dst) => {
+        mergedCalls.push([src, dst]);
+      },
+    },
+  });
+  const txt = collectText(view);
+  assert.match(txt, /合并同平台重复店铺/);
+  assert.match(txt, /tb677295860823（含推广数据）/);
+  assert.match(txt, /Rhinowalk犀牛漫步骑行馆（订单 99 行 · 售后 28 条）/);
+  const confirmBtn = findNodes(view, (n) => n.tagName === 'BUTTON' && collectText(n).includes('确认合并店铺'))[0];
+  assert.ok(confirmBtn);
+  confirmBtn.listeners.click[0]();
+  assert.deepEqual(mergedCalls, [['tb:n_dup', 'tb:n_main']]);
+  const toggleBtn = findNodes(view, (n) => n.tagName === 'BUTTON' && collectText(n).includes('收起合并'))[0];
+  toggleBtn.listeners.click[0]();
+  assert.equal(panelPatch.mergeOpen, false);
 });
 
 

@@ -22,6 +22,7 @@ import {
   isForbiddenSubmitElement,
   isRootOrDefaultFolder,
   normalizeFolderName,
+  normalizeFolderPath,
   normalizePack,
   parseUrlParams,
   queryAllFirst,
@@ -1776,6 +1777,419 @@ function normalizeImageUrlPath(url) {
   }
 }
 
+const PDD_EMPTY_FOLDER_HINT_RE = /^(该分组暂无文件|暂无文件|暂无素材|暂无图片|暂无视频|当前目录暂无文件)/;
+
+function isEllipsizedLabel(s) {
+  return /\.{3}$|…$/.test(String(s || ''));
+}
+
+function dispatchEnterKey(input) {
+  if (!input || typeof input.dispatchEvent !== 'function') return;
+  const KeyEvt = globalThis.KeyboardEvent || globalThis.Event;
+  for (const type of ['keydown', 'keypress', 'keyup']) {
+    try {
+      input.dispatchEvent(
+        new KeyEvt(type, {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function matchBoundedSubstring(haystack, needle) {
+  const text = String(haystack || '');
+  const term = String(needle || '');
+  if (!text || term.length < 4) return false;
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i').test(text);
+}
+
+// 目录名紧凑归一：仅去除连字符/下划线/空格并转小写，绝不剥离 .v1/.v2 等版本后缀
+function compactFolderSegKey(seg) {
+  return String(seg || '')
+    .toLowerCase()
+    .replace(/[-_\s]+/g, '')
+    .trim();
+}
+
+function matchPddFolderSegment(label, seg) {
+  const cleanLabel = normalizeFolderName(label);
+  const cleanSeg = normalizeFolderName(seg);
+  if (!cleanLabel || !cleanSeg) return 0;
+  if (cleanLabel === cleanSeg) return 2;
+  const segCompact = compactFolderSegKey(cleanSeg);
+  if (segCompact && compactFolderSegKey(cleanLabel) === segCompact) return 1;
+  return 0;
+}
+
+// 仅用于未锁定历史占位目录（如 BCT0208_tb_123）的型号词边界匹配，避免 BCT0208 误命中 BCT02080/BCT0208PRO
+function matchPddModelKeywordToken(label, keyword) {
+  const lbl = normalizeFolderName(label);
+  const kw = String(keyword || '').trim();
+  if (!lbl || !kw || lbl.length > 40) return false;
+  const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i').test(lbl);
+}
+
+function isPddTreeNodeElement(el) {
+  if (!el) return false;
+  const tid = String(el.getAttribute?.('data-testid') || '');
+  if (tid === 'beast-core-tree-treeNode' || tid === 'picker-folder-item') return true;
+  return /Tree_treeNode|picker-folder-item|folder-tree-item/i.test(String(el.className || ''));
+}
+
+// 判断子元素是否直接归属当前 treeNode（避免嵌套树结构中父节点误读子目录节点的选中态或折叠箭头）
+function belongsToOwnPddTreeNode(el, ownerNode) {
+  if (!el || !ownerNode) return false;
+  if (el === ownerNode) return true;
+  let cur = el;
+  while (cur && cur !== ownerNode) {
+    if (isPddTreeNodeElement(cur)) return false;
+    cur = cur.parentElement;
+  }
+  return cur === ownerNode;
+}
+
+function queryOwnInPddTreeNode(node, selector) {
+  if (!node || typeof node.querySelectorAll !== 'function') return null;
+  try {
+    const list = Array.from(node.querySelectorAll(selector) || []);
+    return list.find((el) => belongsToOwnPddTreeNode(el, node)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function getPddParentTreeNode(node, boundaryEl) {
+  if (!node) return null;
+  let cur = node.parentElement;
+  while (cur && cur !== boundaryEl) {
+    if (isPddTreeNodeElement(cur)) return cur;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function getPddTreeNodeLabel(node) {
+  if (!node) return '';
+  const lbl =
+    queryOwnInPddTreeNode(node, '[class*="Tree_labelWrapper"]') ||
+    queryOwnInPddTreeNode(node, '[class*="Tree_title"], [class*="Tree_label"]');
+  const lblText = lbl ? normalizeFolderName(lbl.textContent || '') : '';
+  if (lblText && !isEllipsizedLabel(lblText)) return lblText;
+  const lblTitle = lbl
+    ? normalizeFolderName(lbl.getAttribute?.('title') || lbl.querySelector?.('[title]')?.getAttribute?.('title') || '')
+    : '';
+  if (lblTitle) return lblTitle;
+
+  const attrName = normalizeFolderName(node.getAttribute?.('data-folder-name') || '');
+  if (attrName) return attrName;
+
+  const contentRow = queryOwnInPddTreeNode(node, '[class*="Tree_contentWrapper"], [class*="Tree_nodeContent"]');
+  const parentTitle = normalizeFolderName(
+    contentRow?.getAttribute?.('title') || node.getAttribute?.('title') || '',
+  );
+  if (parentTitle) return parentTitle;
+  if (lblText) return lblText;
+  return normalizeFolderName(contentRow?.textContent || node.textContent || '');
+}
+
+function isPddTreeNodeSelected(node) {
+  if (!node) return false;
+  if (/Tree_treeSelected|is-active|selected/i.test(String(node.className || ''))) return true;
+  if (String(node.getAttribute?.('aria-selected') || '').toLowerCase() === 'true') return true;
+  const ownSelected = queryOwnInPddTreeNode(
+    node,
+    '[class*="Tree_treeSelected"], [class*="Tree_selected"], [aria-selected="true"]',
+  );
+  return Boolean(ownSelected);
+}
+
+function findPddTreeExpandIcon(node) {
+  if (!node || typeof node.querySelectorAll !== 'function') return null;
+  return (
+    queryOwnInPddTreeNode(node, '[class*="Tree_iconWrapper"]') ||
+    queryOwnInPddTreeNode(node, '[class*="Tree_switcher"], [class*="switcher"], [data-testid*="switcher"]') ||
+    queryOwnInPddTreeNode(node, 'svg[data-testid*="caret"], svg[class*="Tree_iconArrow"], svg[class*="Tree_"]')
+  );
+}
+
+function stripLeadingRootSegments(segments) {
+  const copy = [...segments];
+  while (copy.length > 0 && isRootOrDefaultFolder(copy[0])) {
+    copy.shift();
+  }
+  return copy;
+}
+
+function buildPddTreeNodePaths(folderList, boundaryEl) {
+  const nodes = Array.isArray(folderList) ? folderList : [];
+  const pathByNode = new Map();
+  const hasHierarchy = nodes.some((n) => getPddParentTreeNode(n, boundaryEl) !== null);
+  let maxDepth = 0;
+
+  if (hasHierarchy) {
+    for (const node of nodes) {
+      const chain = [];
+      let cur = node;
+      while (cur && cur !== boundaryEl) {
+        if (isPddTreeNodeElement(cur)) {
+          const lbl = getPddTreeNodeLabel(cur);
+          if (lbl) chain.unshift(lbl);
+        }
+        cur = getPddParentTreeNode(cur, boundaryEl);
+      }
+      const cleanPath = stripLeadingRootSegments(chain);
+      pathByNode.set(node, cleanPath);
+      if (cleanPath.length > maxDepth) maxDepth = cleanPath.length;
+    }
+    return { nodes, pathByNode, hasHierarchy, maxDepth };
+  }
+
+  for (const node of nodes) {
+    const lbl = getPddTreeNodeLabel(node);
+    const cleanPath = lbl && !isRootOrDefaultFolder(lbl) ? [lbl] : [];
+    pathByNode.set(node, cleanPath);
+    if (cleanPath.length > maxDepth) maxDepth = cleanPath.length;
+  }
+  return { nodes, pathByNode, hasHierarchy, maxDepth };
+}
+
+function matchPddFolderPath(nodePath, expectedSegments, { allowSuffix = false } = {}) {
+  if (!Array.isArray(nodePath) || !Array.isArray(expectedSegments) || expectedSegments.length === 0) {
+    return 0;
+  }
+  if (nodePath.length < expectedSegments.length) return 0;
+  if (nodePath.length > expectedSegments.length && !allowSuffix) return 0;
+  const offset = nodePath.length - expectedSegments.length;
+  let minScore = 2;
+  for (let i = 0; i < expectedSegments.length; i += 1) {
+    const score = matchPddFolderSegment(nodePath[offset + i], expectedSegments[i]);
+    if (score === 0) return 0;
+    if (score < minScore) minScore = score;
+  }
+  return minScore;
+}
+
+function pickUniqueScoredMatch(candidates) {
+  if (!candidates.length) return { entry: null, ambiguousPaths: [] };
+  const exactMatches = candidates.filter((c) => c.score === 2);
+  const pool = exactMatches.length > 0 ? exactMatches : candidates;
+  if (pool.length === 1) return { entry: pool[0], ambiguousPaths: [] };
+  const uniquePaths = [...new Set(pool.map((c) => c.pathText || c.label).filter(Boolean))];
+  return {
+    entry: null,
+    // 扁平列表存在两个同名节点时，附带序号保留 ≥2 条歧义项，避免 Set 去重后长度退化为 1
+    ambiguousPaths:
+      uniquePaths.length >= 2
+        ? uniquePaths
+        : pool.map((c, idx) => `${c.pathText || c.label || '目录'}#${idx + 1}`),
+  };
+}
+
+function collectPddTreeSnapshotMatches(folderList, boundaryEl, matcher, seenByKey) {
+  const treeInfo = buildPddTreeNodePaths(folderList, boundaryEl);
+  const countInSnapshot = new Map();
+  for (let i = 0; i < treeInfo.nodes.length; i += 1) {
+    const node = treeInfo.nodes[i];
+    const path = treeInfo.pathByNode.get(node) || [];
+    const label = path[path.length - 1] || getPddTreeNodeLabel(node);
+    if (!label || isRootOrDefaultFolder(label)) continue;
+    const score = matcher(label, path, treeInfo.hasHierarchy);
+    if (!score) continue;
+    const pathText = path.length > 0 ? path.join(' > ') : label;
+    const dupIdx = (countInSnapshot.get(pathText) || 0) + 1;
+    countInSnapshot.set(pathText, dupIdx);
+    const key = dupIdx === 1 ? pathText : `${pathText}#${dupIdx}`;
+    if (!seenByKey.has(key)) {
+      seenByKey.set(key, {
+        node,
+        label,
+        path: path.length > 0 ? path : [label],
+        pathText: key,
+        index: i,
+        score,
+        hasHierarchy: treeInfo.hasHierarchy,
+      });
+    }
+  }
+}
+
+function findPddFolderMatchesByPath(
+  folderList,
+  boundaryEl,
+  expectedSegments,
+  { minIndex = 0, visibleOnly = false, allowSuffix = false } = {},
+) {
+  const treeInfo = buildPddTreeNodePaths(folderList, boundaryEl);
+  const empty = {
+    node: null,
+    label: '',
+    path: [],
+    pathText: '',
+    index: -1,
+    hasHierarchy: treeInfo.hasHierarchy,
+    ambiguousPaths: [],
+  };
+  if (!expectedSegments || expectedSegments.length === 0) return empty;
+
+  if (treeInfo.hasHierarchy) {
+    const exactFull = [];
+    const suffixHits = [];
+    for (let i = 0; i < treeInfo.nodes.length; i += 1) {
+      const node = treeInfo.nodes[i];
+      if (visibleOnly && !isElementVisible(node)) continue;
+      const path = treeInfo.pathByNode.get(node) || [];
+      if (path.length === 0) continue;
+      const label = path[path.length - 1];
+      const pathText = path.join(' > ');
+      const fullScore = matchPddFolderPath(path, expectedSegments, { allowSuffix: false });
+      if (fullScore > 0) {
+        exactFull.push({ node, label, path, pathText, index: i, score: fullScore });
+      } else if (allowSuffix && path.length > expectedSegments.length) {
+        const suffixScore = matchPddFolderPath(path, expectedSegments, { allowSuffix: true });
+        if (suffixScore > 0) {
+          suffixHits.push({ node, label, path, pathText, index: i, score: suffixScore });
+        }
+      }
+    }
+    if (exactFull.length > 0) {
+      const picked = pickUniqueScoredMatch(exactFull);
+      return picked.entry ? { ...empty, ...picked.entry } : { ...empty, ambiguousPaths: picked.ambiguousPaths };
+    }
+    if (suffixHits.length > 0) {
+      const picked = pickUniqueScoredMatch(suffixHits);
+      return picked.entry ? { ...empty, ...picked.entry } : { ...empty, ambiguousPaths: picked.ambiguousPaths };
+    }
+    return empty;
+  }
+
+  // 无嵌套扁平目录列表：按父节点之后的索引范围做严格精确匹配
+  const leafSeg = expectedSegments[expectedSegments.length - 1];
+  const startIdx = Math.max(0, minIndex);
+  const flatHits = [];
+  for (let i = startIdx; i < treeInfo.nodes.length; i += 1) {
+    const node = treeInfo.nodes[i];
+    if (visibleOnly && !isElementVisible(node)) continue;
+    const label = getPddTreeNodeLabel(node);
+    const score = matchPddFolderSegment(label, leafSeg);
+    if (score > 0) {
+      flatHits.push({ node, label, path: [label], pathText: label, index: i, score });
+    }
+  }
+  const picked = pickUniqueScoredMatch(flatHits);
+  return picked.entry ? { ...empty, ...picked.entry } : { ...empty, ambiguousPaths: picked.ambiguousPaths };
+}
+
+function isPddActiveFolderMatching(activeSelected, expectedSegments, { allowFlatLeaf = false } = {}) {
+  if (!activeSelected?.node || !expectedSegments || expectedSegments.length === 0) return false;
+  if (activeSelected.hasHierarchy && !allowFlatLeaf) {
+    return matchPddFolderPath(activeSelected.path, expectedSegments, { allowSuffix: false }) > 0;
+  }
+  const expectedLeaf = expectedSegments[expectedSegments.length - 1];
+  return matchPddFolderSegment(activeSelected.label, expectedLeaf) > 0;
+}
+
+function getPddPickerCardIdentity(card) {
+  const fname = getPddCardFilename(card);
+  const rid = String(card?.getAttribute?.('data-remote-id') || card?.getAttribute?.('data-id') || '').trim();
+  const mediaUrl = normalizeImageUrlPath(
+    card?.getAttribute?.('data-url') ||
+      card?.querySelector?.('img')?.getAttribute?.('src') ||
+      card?.querySelector?.('video')?.getAttribute?.('src') ||
+      '',
+  );
+  const key = rid || mediaUrl;
+  if (!fname && !key) return '';
+  return key ? `${fname}#${key}` : fname;
+}
+
+function isPddPickerModalEmpty(rootModal) {
+  if (!rootModal || typeof rootModal.querySelectorAll !== 'function') return false;
+  const nodes = Array.from(rootModal.querySelectorAll('div, p, span') || []);
+  return nodes.some((el) => {
+    if (isInsideExtensionBar(el) || !isElementVisible(el)) return false;
+    if (el.closest?.('[data-testid="beast-core-tree"], [class*="Tree_"]')) return false;
+    const txt = String(el.textContent || '').replace(/\s+/g, '').trim();
+    return txt.length > 0 && txt.length <= 48 && PDD_EMPTY_FOLDER_HINT_RE.test(txt);
+  });
+}
+
+function findPddMatchingPickerCard(cards, asset, mapping) {
+  const mappingUrlPath = normalizeImageUrlPath(mapping.remoteUrl || '');
+  const assetStem = stripFileExt(asset.filename || '').toLowerCase();
+  const remoteStem = stripFileExt(mapping.remoteName || '').toLowerCase();
+  const assetNorm = normalizeAssetNameKey(asset.filename || '');
+  const remoteNorm = normalizeAssetNameKey(mapping.remoteName || '');
+  const assetCompact = compactAssetNameKey(asset.filename || '');
+  const remoteCompact = compactAssetNameKey(mapping.remoteName || '');
+
+  // 优先级 1：仅按远端唯一标识（remoteId / sha256 / remoteUrl 路径）全页精确锁定，防止同名不同图串选
+  const byIdentity = cards.find((node) => {
+    const rid = String(node.getAttribute?.('data-remote-id') || node.getAttribute?.('data-id') || '').trim();
+    const sha = String(node.getAttribute?.('data-sha256') || '').toLowerCase();
+    if (mapping.remoteId && rid && rid === mapping.remoteId) return true;
+    if (sha && mapping.sha256 && sha === mapping.sha256) return true;
+    if (mappingUrlPath) {
+      const mediaUrl = normalizeImageUrlPath(
+        node.getAttribute?.('data-url') ||
+          node.querySelector?.('img')?.getAttribute?.('src') ||
+          node.querySelector?.('video')?.getAttribute?.('src') ||
+          '',
+      );
+      if (mediaUrl && mediaUrl === mappingUrlPath) return true;
+    }
+    return false;
+  });
+  if (byIdentity) return byIdentity;
+
+  // 优先级 2：按精确去扩展名 stem 匹配
+  const byExactStem = cards.find((node) => {
+    const cardStem = stripFileExt(getPddCardFilename(node)).toLowerCase();
+    return Boolean(cardStem) && ((remoteStem && cardStem === remoteStem) || (assetStem && cardStem === assetStem));
+  });
+  if (byExactStem) return byExactStem;
+
+  // 优先级 3：按分隔符归一化 / 紧凑去空格归一化精确匹配（兼容拼多多自动删空格与 - / _ 差异）
+  const byExactNorm = cards.find((node) => {
+    const cardFilename = getPddCardFilename(node);
+    const cardNorm = normalizeAssetNameKey(cardFilename);
+    const cardCompact = compactAssetNameKey(cardFilename);
+    if (!cardNorm && !cardCompact) return false;
+    return (
+      (remoteNorm && cardNorm === remoteNorm) ||
+      (assetNorm && cardNorm === assetNorm) ||
+      (remoteCompact && cardCompact === remoteCompact) ||
+      (assetCompact && cardCompact === assetCompact)
+    );
+  });
+  if (byExactNorm) return byExactNorm;
+
+  // 优先级 4：带字母数字边界的包含兜底（防止 _01 跨页误抢 _010）
+  return (
+    cards.find((node) => {
+      const cardFilename = getPddCardFilename(node);
+      const cardNorm = normalizeAssetNameKey(cardFilename);
+      const cardCompact = compactAssetNameKey(cardFilename);
+      if (!cardNorm && !cardCompact) return false;
+      return (
+        matchBoundedSubstring(cardNorm, remoteNorm) ||
+        matchBoundedSubstring(cardNorm, assetNorm) ||
+        matchBoundedSubstring(cardCompact, remoteCompact) ||
+        matchBoundedSubstring(cardCompact, assetCompact)
+      );
+    }) || null
+  );
+}
+
 function computeLongestCommonPrefix(names) {
   const stems = (Array.isArray(names) ? names : [])
     .map((n) => stripFileExt(n))
@@ -1982,13 +2396,14 @@ function hasPddLoadingIndicator(root) {
 }
 
 async function waitForPddLoadingSettled(root, maxMs = 3000, pollMs = 100) {
-  if (!root || !hasPddLoadingIndicator(root)) return;
+  if (!root || !hasPddLoadingIndicator(root)) return false;
   const effectivePollMs = typeof window !== 'undefined' ? Math.max(30, Number(pollMs) || 100) : Math.min(20, Number(pollMs) || 20);
   const deadline = Date.now() + Math.max(100, Number(maxMs) || 3000);
   while (Date.now() < deadline) {
     await sleepMs(effectivePollMs);
-    if (!hasPddLoadingIndicator(root)) return;
+    if (!hasPddLoadingIndicator(root)) return true;
   }
+  return true;
 }
 
 function detectPddCardDisabledReason(card) {
@@ -2637,7 +3052,23 @@ export class PddAdapter extends BasePlatformAdapter {
       };
     }
 
-    if (targetFolder && currentFolder !== targetFolder) {
+    const normTargetPath = normalizeFolderPath(parsedTarget.path || expectedFolder);
+    const normDetectedPath = normalizeFolderPath(folderPath);
+    const targetDepth = normTargetPath ? normTargetPath.split(' > ').length : 0;
+    const detectedDepth = normDetectedPath ? normDetectedPath.split(' > ').length : 0;
+    // 面包屑已读出完整层级（含根目录直属单层子目录）或双方均含多级路径时，按完整路径比对
+    const hasComparableFullPath =
+      Boolean(normTargetPath && normDetectedPath) &&
+      (detected.matchedBy === 'breadcrumb' || (targetDepth >= 2 && detectedDepth >= 2));
+    const isFolderMismatch =
+      Boolean(targetFolder) &&
+      (hasComparableFullPath
+        ? normDetectedPath !== normTargetPath
+        : currentFolder !== targetFolder);
+
+    if (isFolderMismatch) {
+      const actualLabel = hasComparableFullPath ? normDetectedPath : currentFolder;
+      const expectedLabel = hasComparableFullPath ? normTargetPath : targetFolder;
       if (allowAnySubfolder) {
         return {
           ok: true,
@@ -2645,7 +3076,7 @@ export class PddAdapter extends BasePlatformAdapter {
           customFolder: true,
           currentFolder,
           folderPath,
-          expectedFolder: targetFolder,
+          expectedFolder: expectedLabel,
           reason: '',
         };
       }
@@ -2655,8 +3086,8 @@ export class PddAdapter extends BasePlatformAdapter {
         customFolder: false,
         currentFolder,
         folderPath,
-        expectedFolder: targetFolder,
-        reason: `当前文件夹「${currentFolder}」与目标文件夹「${targetFolder}」不一致`,
+        expectedFolder: expectedLabel,
+        reason: `当前文件夹「${actualLabel}」与目标文件夹「${expectedLabel}」不一致`,
       };
     }
 
@@ -2672,7 +3103,10 @@ export class PddAdapter extends BasePlatformAdapter {
   }
 
   async ensureMaterialFolder(doc, expectedFolder, gate, shopKey = 'pdd') {
-    const target = parseTargetFolderInput(expectedFolder).leaf;
+    const parsedExpected = parseTargetFolderInput(expectedFolder);
+    const target = parsedExpected.leaf;
+    // 完整路径用于 checkMaterialFolder 校验，避免多级面包屑（如 品牌A > BCT0208）被叶名误判不一致而误建嵌套同名目录
+    const fullExpected = parsedExpected.path || expectedFolder;
     if (isRootOrDefaultFolder(target)) {
       return {
         ok: false,
@@ -2681,7 +3115,7 @@ export class PddAdapter extends BasePlatformAdapter {
       };
     }
 
-    const preCheck = this.checkMaterialFolder(doc, target);
+    const preCheck = this.checkMaterialFolder(doc, fullExpected);
     if (preCheck.ok) {
       return { ok: true, created: false, folder: target, currentFolder: preCheck.currentFolder };
     }
@@ -2694,7 +3128,7 @@ export class PddAdapter extends BasePlatformAdapter {
       );
       if (existing) {
         safeClick(existing);
-        const post = this.checkMaterialFolder(doc, target);
+        const post = this.checkMaterialFolder(doc, fullExpected);
         return {
           ok: post.ok,
           created: false,
@@ -2734,7 +3168,7 @@ export class PddAdapter extends BasePlatformAdapter {
       );
       if (createdNode) safeClick(createdNode);
 
-      const finalCheck = this.checkMaterialFolder(doc, target);
+      const finalCheck = this.checkMaterialFolder(doc, fullExpected);
       return {
         ok: finalCheck.ok,
         created: true,
@@ -2863,17 +3297,19 @@ export class PddAdapter extends BasePlatformAdapter {
         };
       }
 
+      const canonicalUploadFolder =
+        normalizeFolderPath(folderCheck.folderPath || folderCheck.currentFolder) || folderCheck.currentFolder;
       if (!waitRes.completed) {
         // 视频上传后拼多多常长时间停留在「转码中/处理中」，进度态检测会超时；
         // 此时若当前目录页已能按文件名找到全部本批素材卡片，判定为真实上传成功并照常回填映射
         const verifiedCards = effectiveSpecs.map((spec) => findPddMaterialCardByFilename(doc, spec.filename || ''));
         if (waitRes.sawUploading && verifiedCards.every(Boolean)) {
           const verifiedItems = effectiveSpecs.map((spec) =>
-            buildUploadedItemResult(doc, spec, folderCheck.currentFolder),
+            buildUploadedItemResult(doc, spec, canonicalUploadFolder),
           );
           return {
             ok: true,
-            folderName: folderCheck.currentFolder,
+            folderName: canonicalUploadFolder,
             items: verifiedItems,
             processedCount: effectiveSpecs.length,
             supportsMultiple,
@@ -2891,11 +3327,11 @@ export class PddAdapter extends BasePlatformAdapter {
       }
 
       const items = effectiveSpecs.map((spec) =>
-        buildUploadedItemResult(doc, spec, folderCheck.currentFolder),
+        buildUploadedItemResult(doc, spec, canonicalUploadFolder),
       );
       return {
         ok: true,
-        folderName: folderCheck.currentFolder,
+        folderName: canonicalUploadFolder,
         items,
         processedCount: effectiveSpecs.length,
         supportsMultiple,
@@ -3099,7 +3535,9 @@ export class PddAdapter extends BasePlatformAdapter {
     if (!folderCheck.ok || folderCheck.isRoot) return null;
     const card = findPddMaterialCardByFilename(doc, fileSpec?.filename || '');
     if (!card) return null;
-    return buildUploadedItemResult(doc, fileSpec, folderCheck.currentFolder);
+    const canonicalFolder =
+      normalizeFolderPath(folderCheck.folderPath || folderCheck.currentFolder) || folderCheck.currentFolder;
+    return buildUploadedItemResult(doc, fileSpec, canonicalFolder);
   }
 
   isMaterialFolderEmpty(doc) {
@@ -3109,7 +3547,7 @@ export class PddAdapter extends BasePlatformAdapter {
       if (isInsideExtensionBar(el)) return false;
       if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
       const txt = String(el.textContent || '').replace(/\s+/g, '').trim();
-      return txt.length > 0 && txt.length <= 48 && /^(该分组暂无文件|暂无文件|暂无素材|当前目录暂无文件)/.test(txt);
+      return txt.length > 0 && txt.length <= 48 && PDD_EMPTY_FOLDER_HINT_RE.test(txt);
     });
     if (!hasEmptyHint) return false;
     // 二次确认当前页没有实际素材缩略图卡片/行
@@ -3444,8 +3882,11 @@ export class PddAdapter extends BasePlatformAdapter {
     }
 
     const parsedFolder = parseTargetFolderInput(folderName);
-    // 兼容「BCT0208_tb_989219564050」「BCT0210 BCT0211」及中文前缀目录名（如「示例品牌车前包BCT0208」），
-    // 提取其中的型号码（如 BCT0208）供末级目录兜底匹配与关键词搜索（剔除 _tb_数字 尾巴）
+    const targetSegments = parsedFolder.segments.filter((s) => s && !isRootOrDefaultFolder(s));
+    // 仅对未锁定的历史自动占位目录（如 BCT0208_tb_989219564050）允许唯一型号词目录兜底；
+    // 用户已显式锁定的目录严禁按型号码跨文件夹模糊匹配
+    const isPlaceholderFolder =
+      targetSegments.length === 1 && /^[A-Za-z0-9_-]+_tb_\d+$/i.test(targetSegments[0]);
     const leafWithoutTbId = String(parsedFolder.leaf || '').replace(/_tb_\d+$/i, '');
     const modelKeywordMatch =
       leafWithoutTbId.match(/^([A-Za-z]{1,8}[-_]?[0-9]{2,}[A-Za-z0-9]*)(?:[\s_-]|$)/i) ||
@@ -3462,7 +3903,7 @@ export class PddAdapter extends BasePlatformAdapter {
             sha256: String(asset.sha256 || '').toLowerCase(),
             remoteId: '',
             remoteName: asset.filename || '',
-            folderName: parsedFolder.leaf,
+            folderName: parsedFolder.path || parsedFolder.leaf,
           },
         }))
       : [];
@@ -3513,24 +3954,8 @@ export class PddAdapter extends BasePlatformAdapter {
         await setNativeInputValue(input, kw, { settleMs: 30 });
         if (button) {
           triggerPddInteractiveClick(button);
-        } else if (typeof input.dispatchEvent === 'function') {
-          const KeyEvt = globalThis.KeyboardEvent || globalThis.Event;
-          for (const type of ['keydown', 'keypress', 'keyup']) {
-            try {
-              input.dispatchEvent(
-                new KeyEvt(type, {
-                  key: 'Enter',
-                  code: 'Enter',
-                  keyCode: 13,
-                  which: 13,
-                  bubbles: true,
-                  cancelable: true,
-                }),
-              );
-            } catch {
-              // ignore
-            }
-          }
+        } else {
+          dispatchEnterKey(input);
         }
         if (typeof window !== 'undefined' && rootModal !== doc) {
           await sleepMs(450);
@@ -3542,51 +3967,7 @@ export class PddAdapter extends BasePlatformAdapter {
         const cards = queryPickerCandidates(rootModal).filter(
           (node) => !usedCardNodes || !usedCardNodes.has(node),
         );
-        const mappingUrlPath = normalizeImageUrlPath(mapping.remoteUrl || '');
-        const assetStem = stripFileExt(asset.filename || '').toLowerCase();
-        const remoteStem = stripFileExt(mapping.remoteName || '').toLowerCase();
-        const assetNorm = normalizeAssetNameKey(asset.filename || '');
-        const remoteNorm = normalizeAssetNameKey(mapping.remoteName || '');
-        const assetCompact = compactAssetNameKey(asset.filename || '');
-        const remoteCompact = compactAssetNameKey(mapping.remoteName || '');
-
-        // 优先级 1：按已维护的远端 URL 路径 / remoteId / sha256 精确锁定（无视任何改名或符号差异）
-        const byExactMeta = cards.find((node) => {
-          const rid = String(node.getAttribute?.('data-remote-id') || '');
-          const sha = String(node.getAttribute?.('data-sha256') || '').toLowerCase();
-          if (mapping.remoteId && rid && rid === mapping.remoteId) return true;
-          if (sha && sha === mapping.sha256) return true;
-          if (mappingUrlPath) {
-            const imgSrc = normalizeImageUrlPath(node.querySelector?.('img')?.getAttribute?.('src') || '');
-            if (imgSrc && imgSrc === mappingUrlPath) return true;
-          }
-          const cardStem = stripFileExt(getPddCardFilename(node)).toLowerCase();
-          return (
-            (remoteStem && cardStem === remoteStem) ||
-            (assetStem && cardStem === assetStem)
-          );
-        });
-        if (byExactMeta) return byExactMeta;
-
-        // 优先级 2：按分隔符归一化 + 紧凑去空格/符号归一化（兼容拼多多上传自动删空格及 - / _ 差异）
-        return (
-          cards.find((node) => {
-            const cardFilename = getPddCardFilename(node);
-            const cardNorm = normalizeAssetNameKey(cardFilename);
-            const cardCompact = compactAssetNameKey(cardFilename);
-            if (!cardNorm && !cardCompact) return false;
-            return (
-              (remoteNorm && cardNorm === remoteNorm) ||
-              (assetNorm && cardNorm === assetNorm) ||
-              (remoteCompact && cardCompact === remoteCompact) ||
-              (assetCompact && cardCompact === assetCompact) ||
-              (remoteNorm && remoteNorm.length >= 4 && cardNorm.includes(remoteNorm)) ||
-              (assetNorm && assetNorm.length >= 4 && cardNorm.includes(assetNorm)) ||
-              (remoteCompact && remoteCompact.length >= 4 && cardCompact.includes(remoteCompact)) ||
-              (assetCompact && assetCompact.length >= 4 && cardCompact.includes(assetCompact))
-            );
-          }) || null
-        );
+        return findPddMatchingPickerCard(cards, asset, mapping);
       };
 
       const isModalReady = (rootModal) => {
@@ -3633,98 +4014,14 @@ export class PddAdapter extends BasePlatformAdapter {
         modal = findPddPickerModal(doc);
       }
 
-      const isTreeNodeElement = (el) => {
-        if (!el) return false;
-        const tid = String(el.getAttribute?.('data-testid') || '');
-        if (tid === 'beast-core-tree-treeNode' || tid === 'picker-folder-item') return true;
-        return /Tree_treeNode|picker-folder-item|folder-tree-item/i.test(String(el.className || ''));
-      };
-
-      // 判断子元素是否直接归属当前 treeNode（避免嵌套树结构中父节点误读子目录节点的选中态或折叠箭头）
-      const belongsToOwnTreeNode = (el, ownerNode) => {
-        if (!el || !ownerNode) return false;
-        if (el === ownerNode) return true;
-        let cur = el;
-        while (cur && cur !== ownerNode) {
-          if (isTreeNodeElement(cur)) return false;
-          cur = cur.parentElement;
-        }
-        return cur === ownerNode;
-      };
-
-      const queryOwnInTreeNode = (node, selector) => {
-        if (!node || typeof node.querySelectorAll !== 'function') return null;
-        try {
-          const list = Array.from(node.querySelectorAll(selector) || []);
-          return list.find((el) => belongsToOwnTreeNode(el, node)) || null;
-        } catch {
-          return null;
-        }
-      };
-
-      const getFolderNodeLabel = (node) => {
-        if (!node) return '';
-        const lbl =
-          queryOwnInTreeNode(node, '[class*="Tree_labelWrapper"]') ||
-          queryOwnInTreeNode(node, '[class*="Tree_title"], [class*="Tree_label"]');
-        if (lbl) return normalizeFolderName(lbl.textContent || '');
-        const attrName = node.getAttribute?.('data-folder-name');
-        if (attrName) return normalizeFolderName(attrName);
-        const contentRow = queryOwnInTreeNode(node, '[class*="Tree_contentWrapper"], [class*="Tree_nodeContent"]');
-        return normalizeFolderName(contentRow?.textContent || node.textContent || '');
-      };
-
-      const isFolderNodeSelected = (node) => {
-        if (!node) return false;
-        if (/Tree_treeSelected|is-active|selected/i.test(String(node.className || ''))) return true;
-        if (String(node.getAttribute?.('aria-selected') || '').toLowerCase() === 'true') return true;
-        const ownSelected = queryOwnInTreeNode(
-          node,
-          '[class*="Tree_treeSelected"], [class*="Tree_selected"], [aria-selected="true"]',
-        );
-        return Boolean(ownSelected);
-      };
-
       const clickFolderNode = (node, { useOuterRow = false } = {}) => {
         if (!node) return;
         const clickTarget = useOuterRow
-          ? queryOwnInTreeNode(node, '[class*="Tree_contentWrapper"], [class*="Tree_nodeContent"], [class*="Tree_item"]') || node
-          : queryOwnInTreeNode(node, '[class*="Tree_labelWrapper"]') ||
-            queryOwnInTreeNode(node, '[class*="Tree_title"], [class*="Tree_label"]') ||
+          ? queryOwnInPddTreeNode(node, '[class*="Tree_contentWrapper"], [class*="Tree_nodeContent"], [class*="Tree_item"]') || node
+          : queryOwnInPddTreeNode(node, '[class*="Tree_labelWrapper"]') ||
+            queryOwnInPddTreeNode(node, '[class*="Tree_title"], [class*="Tree_label"]') ||
             node;
         triggerPddInteractiveClick(clickTarget);
-      };
-
-      const matchesFolderSeg = (label, seg, { allowModelFallback = false } = {}) => {
-        if (!label) return false;
-        if (label === seg) return true;
-        const segCompact = compactAssetNameKey(seg);
-        if (segCompact && compactAssetNameKey(label) === segCompact) return true;
-        if (allowModelFallback && modelKeyword && label.length <= 40) {
-          if (label.toUpperCase().includes(modelKeyword.toUpperCase())) return true;
-        }
-        return false;
-      };
-
-      const findTargetFolderNode = (rootModal, seg, { allowModelFallback = false } = {}) => {
-        const folderList = queryPickerFolders(rootModal);
-        let found = folderList.find((n) => getFolderNodeLabel(n) === seg);
-        if (!found) {
-          const segCompact = compactAssetNameKey(seg);
-          if (segCompact) {
-            found = folderList.find((n) => {
-              const t = getFolderNodeLabel(n);
-              return t && compactAssetNameKey(t) === segCompact;
-            });
-          }
-        }
-        if (!found && allowModelFallback && modelKeyword) {
-          found = folderList.find((n) => {
-            const t = getFolderNodeLabel(n);
-            return t && t.length <= 40 && t.toUpperCase().includes(modelKeyword.toUpperCase());
-          });
-        }
-        return found || null;
       };
 
       const findTreeScrollContainer = (rootModal) => {
@@ -3754,35 +4051,61 @@ export class PddAdapter extends BasePlatformAdapter {
         return treeEl;
       };
 
-      const scrollTreeAndFindFolder = async (rootModal, seg, { allowModelFallback = false } = {}) => {
-        let found = findTargetFolderNode(rootModal, seg, { allowModelFallback });
-        if (found) return found;
-        if (typeof window === 'undefined' || rootModal === doc) return null;
+      const scrollTreeAndFindByPath = async (rootModal, expectedSegments, opts = {}) => {
+        let lookup = findPddFolderMatchesByPath(queryPickerFolders(rootModal), rootModal, expectedSegments, opts);
+        if (lookup.node || lookup.ambiguousPaths.length > 0) return lookup;
+        if (typeof window === 'undefined' || rootModal === doc) return lookup;
         const scroller = findTreeScrollContainer(rootModal);
-        if (!scroller) return null;
+        if (!scroller) return lookup;
         const totalH = Number(scroller.scrollHeight || 0);
         const viewH = Number(scroller.clientHeight || 0);
-        if (!(totalH > viewH + 12)) return null;
+        if (!(totalH > viewH + 12)) return lookup;
 
         const step = Math.max(120, Math.floor(viewH * 0.75));
         for (let pos = 0; pos <= totalH + step; pos += step) {
           scroller.scrollTop = Math.min(pos, totalH);
           await sleepMs(90);
           const freshModal = findPddPickerModal(doc);
-          found = findTargetFolderNode(freshModal, seg, { allowModelFallback });
-          if (found) return found;
+          lookup = findPddFolderMatchesByPath(queryPickerFolders(freshModal), freshModal, expectedSegments, opts);
+          if (lookup.node || lookup.ambiguousPaths.length > 0) return lookup;
           if (pos >= totalH) break;
         }
-        return null;
+        return lookup;
       };
 
-      const findExpandIconForNode = (node) => {
-        if (!node || typeof node.querySelectorAll !== 'function') return null;
-        return (
-          queryOwnInTreeNode(node, '[class*="Tree_iconWrapper"]') ||
-          queryOwnInTreeNode(node, '[class*="Tree_switcher"], [class*="switcher"], [data-testid*="switcher"]') ||
-          queryOwnInTreeNode(node, 'svg[data-testid*="caret"], svg[class*="Tree_iconArrow"], svg[class*="Tree_"]')
-        );
+      const collectUniqueAcrossTree = async (matcher) => {
+        const seenByKey = new Map();
+        collectPddTreeSnapshotMatches(queryPickerFolders(modal), modal, matcher, seenByKey);
+        if (typeof window !== 'undefined' && modal !== doc) {
+          const scroller = findTreeScrollContainer(modal);
+          const totalH = Number(scroller?.scrollHeight || 0);
+          const viewH = Number(scroller?.clientHeight || 0);
+          if (scroller && totalH > viewH + 12) {
+            const step = Math.max(120, Math.floor(viewH * 0.75));
+            for (let pos = 0; pos <= totalH + step; pos += step) {
+              scroller.scrollTop = Math.min(pos, totalH);
+              await sleepMs(90);
+              modal = findPddPickerModal(doc);
+              collectPddTreeSnapshotMatches(queryPickerFolders(modal), modal, matcher, seenByKey);
+              if (pos >= totalH) break;
+            }
+          }
+        }
+        const picked = pickUniqueScoredMatch(Array.from(seenByKey.values()));
+        if (picked.entry) {
+          // 虚拟滚动扫到底部后，唯一命中节点可能已卸载；重新按精确路径滚回取活 DOM
+          const live = await scrollTreeAndFindByPath(modal, picked.entry.path, { allowSuffix: false });
+          return live.node ? live : { ...picked.entry, ambiguousPaths: [] };
+        }
+        return {
+          node: null,
+          label: '',
+          path: [],
+          pathText: '',
+          index: -1,
+          hasHierarchy: false,
+          ambiguousPaths: picked.ambiguousPaths,
+        };
       };
 
       const isIconVisuallyExpanded = (icon) => {
@@ -3819,230 +4142,485 @@ export class PddAdapter extends BasePlatformAdapter {
           ).filter((ch) => ch !== node && isElementVisible(ch));
           if (nestedChildren.length > 0) return false;
         }
-        if (queryOwnInTreeNode(node, '[data-testid="beast-core-icon-caret-down"]')) return false;
-        const icon = findExpandIconForNode(node);
+        if (queryOwnInPddTreeNode(node, '[data-testid="beast-core-icon-caret-down"]')) return false;
+        const icon = findPddTreeExpandIcon(node);
         if (!icon) return false;
         if (isIconVisuallyExpanded(icon)) return false;
-        if (queryOwnInTreeNode(node, '[data-testid="beast-core-icon-caret-right"]')) return true;
+        if (queryOwnInPddTreeNode(node, '[data-testid="beast-core-icon-caret-right"]')) return true;
         const cls = `${String(icon.className || '')} ${String(node.className || '')}`;
         return !/open|expand|caret-down|rotate/i.test(cls);
       };
 
-      const expandSingleFolderNode = async (node, { force = false } = {}) => {
-        if (!node || (!force && !isFolderNodeCollapsed(node))) return false;
-        const icon = findExpandIconForNode(node);
-        if (!icon) return false;
-        const lbl = getFolderNodeLabel(node);
-        const beforeCount = queryPickerFolders(modal).length;
+      const countVisibleTreeFolders = (rootModal) =>
+        queryPickerFolders(rootModal).filter(isElementVisible).length;
+
+      const expandSingleFolderNode = async (node, { force = false, nodePathPrefix = null } = {}) => {
+        if (!node || (!force && !isFolderNodeCollapsed(node))) return 'skipped';
+        const icon = findPddTreeExpandIcon(node);
+        if (!icon) return 'no_icon';
+        const initialTree = buildPddTreeNodePaths(queryPickerFolders(modal), modal);
+        const exactPath =
+          Array.isArray(nodePathPrefix) && nodePathPrefix.length > 0
+            ? nodePathPrefix
+            : initialTree.pathByNode.get(node) || [];
         try {
           node.scrollIntoView?.({ block: 'center', behavior: 'instant' });
         } catch {
           // ignore
         }
+        // 在 scrollIntoView 后再采样可见节点数，避免虚拟树滚动引发行数变化误触发防折叠回点
+        const beforeCount = countVisibleTreeFolders(modal);
         triggerPddInteractiveClick(icon);
         if (typeof window !== 'undefined' && modal !== doc) {
           const waitEnd = Date.now() + 500;
           while (Date.now() < waitEnd) {
             await sleepMs(100);
             modal = findPddPickerModal(doc);
-            const curCount = queryPickerFolders(modal).length;
-            if (curCount !== beforeCount) break;
+            if (countVisibleTreeFolders(modal) !== beforeCount) break;
           }
-          const afterCount = queryPickerFolders(modal).length;
-          // 自愈防误折叠：如果点击箭头反而导致目录总数变少，说明原本已展开被我们误收起了，立即点回展开！
+          const afterCount = countVisibleTreeFolders(modal);
+          // 自愈防误折叠：如果点击箭头反而导致可见目录总数变少，说明原本已展开被我们误收起了，立即点回展开！
           if (afterCount < beforeCount) {
-            const freshNode = lbl ? findTargetFolderNode(modal, lbl) : null;
-            const freshIcon = findExpandIconForNode(freshNode || node);
+            const freshNode =
+              exactPath.length > 0
+                ? findPddFolderMatchesByPath(queryPickerFolders(modal), modal, exactPath, { allowSuffix: false }).node
+                : null;
+            const freshIcon = findPddTreeExpandIcon(freshNode || node);
             if (freshIcon) {
               triggerPddInteractiveClick(freshIcon);
               await sleepMs(350);
               modal = findPddPickerModal(doc);
             }
-            return false;
+            return 'already_expanded';
           }
           // 仅当第一次点击完全无变化时，补点内层 SVG 一次（绝不对已展开节点双击造成收起）
           if (afterCount === beforeCount) {
-            const freshNode = lbl ? findTargetFolderNode(modal, lbl) : node;
-            const freshIcon = findExpandIconForNode(freshNode || node) || icon;
+            const freshNode =
+              (exactPath.length > 0
+                ? findPddFolderMatchesByPath(queryPickerFolders(modal), modal, exactPath, { allowSuffix: false }).node
+                : null) || node;
+            const freshIcon = findPddTreeExpandIcon(freshNode) || icon;
             const innerSvg = freshIcon.querySelector?.('svg');
-            if (innerSvg && innerSvg !== freshIcon && isFolderNodeCollapsed(freshNode || node)) {
+            if (innerSvg && innerSvg !== freshIcon && isFolderNodeCollapsed(freshNode)) {
               triggerPddInteractiveClick(innerSvg);
               await sleepMs(380);
               modal = findPddPickerModal(doc);
-              if (queryPickerFolders(modal).length < beforeCount) {
+              if (countVisibleTreeFolders(modal) < beforeCount) {
                 triggerPddInteractiveClick(innerSvg);
                 await sleepMs(300);
                 modal = findPddPickerModal(doc);
-                return false;
+                return 'already_expanded';
               }
             }
           }
         }
-        return true;
+        return 'expanded';
       };
 
       const expandCollapsedTreeParents = async (rootModal) => {
         if (typeof window === 'undefined' || rootModal === doc) return;
-        const nodes = queryPickerFolders(rootModal);
+        const treeInfo = buildPddTreeNodePaths(queryPickerFolders(rootModal), rootModal);
         // 若根目录「全部文件」下已有其它可见目录，说明根节点早已展开，严禁再点击「全部文件」箭头将其折叠！
-        const rootAlreadyExpanded = nodes.length > 1;
-        for (const n of nodes) {
-          const lbl = getFolderNodeLabel(n);
+        const rootAlreadyExpanded = treeInfo.nodes.length > 1;
+        for (const n of treeInfo.nodes) {
+          const lbl = getPddTreeNodeLabel(n);
           if (!lbl) continue;
           if (rootAlreadyExpanded && isRootOrDefaultFolder(lbl)) continue;
           if (isFolderNodeCollapsed(n)) {
-            await expandSingleFolderNode(n);
+            await expandSingleFolderNode(n, { nodePathPrefix: treeInfo.pathByNode.get(n) || [] });
           }
         }
       };
 
-      const getPageCardSignature = (rootModal) =>
-        queryPickerCandidates(rootModal)
+      // 卡片签名纳入本页数量、分页摘要与前 4 张远端 id/URL，避免「全部文件」与刚上传子目录前 4 张一致时误判未刷新
+      const getPageCardSignature = (rootModal) => {
+        const cards = queryPickerCandidates(rootModal);
+        const head = cards
           .slice(0, 4)
-          .map((c) => getPddCardFilename(c))
+          .map(getPddPickerCardIdentity)
           .filter(Boolean)
           .join('|');
-
-      const getActiveSelectedFolder = (rootModal) => {
-        const selectedNodes = queryPickerFolders(rootModal).filter(isFolderNodeSelected);
-        const node = selectedNodes[selectedNodes.length - 1] || null;
-        return { node, label: getFolderNodeLabel(node) };
+        if (!head) return '';
+        const pagerNode = rootModal?.querySelector?.(
+          '[data-testid="beast-core-pagination"], [class*="PGT_outerWrapper"], [class*="pagination"]',
+        );
+        const pagerText = String(pagerNode?.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 64);
+        return `${cards.length}:${pagerText}:${head}`;
       };
 
-      // 2.1 锁定目标商品专属文件夹（严禁切回或停留在「全部文件」/旧目录盲搜）
-      const targetSegments = parsedFolder.segments.filter((s) => s && !isRootOrDefaultFolder(s));
+      const getActiveSelectedFolder = (rootModal) => {
+        const folderList = queryPickerFolders(rootModal);
+        const treeInfo = buildPddTreeNodePaths(folderList, rootModal);
+        const selectedNodes = folderList.filter(isPddTreeNodeSelected);
+        const node = selectedNodes[selectedNodes.length - 1] || null;
+        const label = getPddTreeNodeLabel(node);
+        const path = node ? treeInfo.pathByNode.get(node) || [] : [];
+        return {
+          node,
+          label,
+          path,
+          pathText: path.length > 0 ? path.join(' > ') : label,
+          hasHierarchy: treeInfo.hasHierarchy,
+        };
+      };
+
+      const waitForFolderCardsLoaded = async (
+        prevSig,
+        prevFirstCard,
+        prevWasEmpty = false,
+        initialSawLoading = false,
+      ) => {
+        if (typeof window === 'undefined' || modal === doc) return true;
+        let sawLoading = Boolean(initialSawLoading) || hasPddLoadingIndicator(modal);
+        if (await waitForPddLoadingSettled(modal, 3000, 100)) {
+          sawLoading = true;
+        }
+        modal = findPddPickerModal(doc);
+        const hasUniquePrevToken = String(prevSig || '').includes('#');
+        const waitStarted = Date.now();
+        let loadingClearedAt = sawLoading && !hasPddLoadingIndicator(modal) ? waitStarted : 0;
+        const loadDeadline = waitStarted + 4000;
+        while (Date.now() < loadDeadline) {
+          if (hasPddLoadingIndicator(modal)) {
+            sawLoading = true;
+            loadingClearedAt = 0;
+          } else {
+            if (sawLoading && loadingClearedAt === 0) {
+              loadingClearedAt = Date.now();
+            }
+            const curCards = queryPickerCandidates(modal);
+            const curSig = getPageCardSignature(modal);
+            if (curCards.length === 0 && isPddPickerModalEmpty(modal)) {
+              // 离开原本为空的目录时，至少等待 450ms（或观察到 loading 结束）再采信空态，防止异步响应前抢跑
+              if (!prevWasEmpty || sawLoading || Date.now() - waitStarted >= 450) {
+                return true;
+              }
+            }
+            // 严禁按文件名命中提前跳出；且 prevSig 含 #id/url 时绝不凭 React 重挂跳过相同远端签名
+            const domReplaced = !hasUniquePrevToken && Boolean(prevFirstCard) && curCards[0] !== prevFirstCard;
+            if (curCards.length > 0 && (!prevSig || curSig !== prevSig || domReplaced)) {
+              return true;
+            }
+            // 已完整观测到一次 loading → 结束，短暂等待 150ms 供 React 提交新列表后即可放行（避免同首屏卡片白等 4 秒）
+            if (sawLoading && loadingClearedAt > 0 && Date.now() - loadingClearedAt >= 150) {
+              if (curCards.length > 0 || isPddPickerModalEmpty(modal)) {
+                return true;
+              }
+            }
+          }
+          await sleepMs(150);
+          modal = findPddPickerModal(doc);
+        }
+        // 若超时时仍处于 loading 状态，必须 fail-closed 中止，绝不把未完成的加载当成已刷新
+        if (hasPddLoadingIndicator(modal)) return false;
+        if (!prevSig) return true;
+        if (sawLoading && loadingClearedAt > 0) return true;
+        const finalCards = queryPickerCandidates(modal);
+        const finalSig = getPageCardSignature(modal);
+        return finalCards.length === 0 || finalSig !== prevSig;
+      };
+
+      const waitForActiveFolderMatch = async (expectedPath, allowFlatLeaf, waitMs, onLoadingSeen = null) => {
+        if (hasPddLoadingIndicator(modal)) onLoadingSeen?.();
+        const end = Date.now() + waitMs;
+        while (Date.now() < end) {
+          await sleepMs(100);
+          modal = findPddPickerModal(doc);
+          if (hasPddLoadingIndicator(modal)) onLoadingSeen?.();
+          if (isPddActiveFolderMatching(getActiveSelectedFolder(modal), expectedPath, { allowFlatLeaf })) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const selectExactFolderNode = async (
+        node,
+        expectedPath,
+        { allowFlatLeaf = false, minIndex = 0, onLoadingSeen = null } = {},
+      ) => {
+        if (!node) return false;
+        if (isPddTreeNodeSelected(node)) return true;
+        clickFolderNode(node, { useOuterRow: false });
+        if (hasPddLoadingIndicator(modal)) onLoadingSeen?.();
+        if (typeof window === 'undefined' || modal === doc) return true;
+        if (await waitForActiveFolderMatch(expectedPath, allowFlatLeaf, 600, onLoadingSeen)) return true;
+        const retryLookup = await scrollTreeAndFindByPath(modal, expectedPath, {
+          minIndex,
+          allowSuffix: false,
+        });
+        if (retryLookup.node) {
+          try {
+            retryLookup.node.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+          } catch {
+            // ignore
+          }
+          clickFolderNode(retryLookup.node, { useOuterRow: true });
+          if (hasPddLoadingIndicator(modal)) onLoadingSeen?.();
+          return waitForActiveFolderMatch(expectedPath, allowFlatLeaf, 700, onLoadingSeen);
+        }
+        return false;
+      };
+
+      // 2.1 严格按完整层级路径锁定目标商品专属文件夹（绝不跳过缺失父目录，绝不对已锁定目录按型号码模糊跨夹）
       let matchedTargetLeaf = targetSegments.length === 0;
       let leafSelectionConfirmed = targetSegments.length === 0;
+      let expectedActivePath = [...targetSegments];
+      let matchedViaFlatLeaf = false;
+      let ambiguousFolderReason = '';
+      let staleFolderRefreshReason = '';
+      const hasTreeContainer = (rootModal) =>
+        Boolean(
+          rootModal?.querySelector?.(
+            '[data-testid="beast-core-tree"], [class*="Tree_outerWrapper"], [class*="tree-outer"]',
+          ),
+        );
+      let hasAnyTreeNodes = queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length > 0;
+      let everSawTree = hasAnyTreeNodes || hasTreeContainer(modal);
       if (targetSegments.length > 0) {
         // 弹窗刚挂载时，左侧目录树可能晚于搜索框异步渲染；先等待目录树就绪
-        if (
-          typeof window !== 'undefined' &&
-          modal !== doc &&
-          queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length === 0
-        ) {
+        if (typeof window !== 'undefined' && modal !== doc && !hasAnyTreeNodes) {
           const treeDeadline = Date.now() + 3500;
           while (Date.now() < treeDeadline) {
             await sleepMs(150);
             modal = findPddPickerModal(doc);
-            if (
-              !hasPddLoadingIndicator(modal) &&
-              queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length > 0
-            ) {
+            hasAnyTreeNodes = queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length > 0;
+            if (hasAnyTreeNodes || hasTreeContainer(modal)) {
+              everSawTree = true;
+            }
+            if (!hasPddLoadingIndicator(modal) && hasAnyTreeNodes) {
               break;
             }
           }
         }
 
-        let clickedAnyFolder = false;
-        let beforeLeafCardSig = '';
-        for (let segIdx = 0; segIdx < targetSegments.length; segIdx += 1) {
-          const seg = targetSegments[segIdx];
-          const isLeafSeg = segIdx === targetSegments.length - 1;
-          const allowModelFallback = isLeafSeg;
-          let folderNode = await scrollTreeAndFindFolder(modal, seg, { allowModelFallback });
-          if (!folderNode) {
-            await expandCollapsedTreeParents(modal);
-            modal = findPddPickerModal(doc);
-            folderNode = await scrollTreeAndFindFolder(modal, seg, { allowModelFallback });
-          }
-          if (folderNode) {
-            try {
-              folderNode.scrollIntoView?.({ block: 'center', behavior: 'instant' });
-            } catch {
-              // ignore
-            }
-            if (!isLeafSeg) {
-              // 非末级父目录（如「示例品牌」）：有折叠箭头且下级未可见时展开；无折叠箭头时点击节点本身切入
-              const nextSeg = targetSegments[segIdx + 1];
-              const nextAllowFallback = segIdx + 1 === targetSegments.length - 1;
-              const hasExpandIcon = Boolean(findExpandIconForNode(folderNode));
-              let nextVisible = nextSeg
-                ? await scrollTreeAndFindFolder(modal, nextSeg, { allowModelFallback: nextAllowFallback })
-                : null;
-              if (!nextVisible) {
-                const expandedViaIcon = await expandSingleFolderNode(folderNode);
-                if (!expandedViaIcon) {
-                  const forcedIcon = await expandSingleFolderNode(folderNode, { force: true });
-                  if (!forcedIcon && !isFolderNodeSelected(folderNode)) {
-                    clickFolderNode(folderNode);
-                    clickedAnyFolder = true;
-                  }
-                }
-                if (typeof window !== 'undefined' && modal !== doc && nextSeg) {
-                  modal = findPddPickerModal(doc);
-                  const childDeadline = Date.now() + 3200;
-                  while (Date.now() < childDeadline) {
-                    nextVisible = await scrollTreeAndFindFolder(modal, nextSeg, {
-                      allowModelFallback: nextAllowFallback,
-                    });
-                    if (nextVisible) break;
-                    await sleepMs(160);
-                    modal = findPddPickerModal(doc);
-                  }
-                }
-              } else if (!hasExpandIcon && !isFolderNodeSelected(folderNode)) {
-                clickFolderNode(folderNode);
-                clickedAnyFolder = true;
-              }
+        // 若目录树弹窗打开时搜索框残留上次关键词，先清空并提交（若清空重置/折叠目录树，由下方 2.1 统一重新展开锁定）
+        let clearedLeftoverSearch = false;
+        let sawClearLoading = false;
+        let beforeClearSig = '';
+        let beforeClearFirstCard = null;
+        let beforeClearWasEmpty = false;
+        if (hasAnyTreeNodes) {
+          const { input: leftoverInput, button: leftoverBtn } = findPddModalSearchControls(modal);
+          if (leftoverInput && String(leftoverInput.value || '').trim()) {
+            clearedLeftoverSearch = true;
+            beforeClearSig = getPageCardSignature(modal);
+            beforeClearFirstCard = queryPickerCandidates(modal)[0] || null;
+            beforeClearWasEmpty = beforeClearFirstCard === null && isPddPickerModalEmpty(modal);
+            await setNativeInputValue(leftoverInput, '', { settleMs: 30 });
+            if (leftoverBtn) {
+              triggerPddInteractiveClick(leftoverBtn);
             } else {
-              matchedTargetLeaf = true;
-              if (isFolderNodeSelected(folderNode)) {
-                leafSelectionConfirmed = true;
-              } else {
-                beforeLeafCardSig = getPageCardSignature(modal);
-                clickFolderNode(folderNode, { useOuterRow: false });
-                clickedAnyFolder = true;
-                if (typeof window !== 'undefined' && modal !== doc) {
-                  // 等待选中态切到目标末级目录；若仅点 labelWrapper 未触发 React 选中，改点整行重试一次
-                  const verifySelect = async (waitMs) => {
-                    const end = Date.now() + waitMs;
-                    while (Date.now() < end) {
-                      await sleepMs(100);
-                      modal = findPddPickerModal(doc);
-                      const curActive = getActiveSelectedFolder(modal);
-                      if (curActive.label && matchesFolderSeg(curActive.label, seg, { allowModelFallback: true })) {
-                        return true;
-                      }
-                    }
-                    return false;
-                  };
-                  leafSelectionConfirmed = await verifySelect(600);
-                  if (!leafSelectionConfirmed) {
-                    const freshLeaf = await scrollTreeAndFindFolder(modal, seg, { allowModelFallback: true });
-                    if (freshLeaf) {
-                      try {
-                        freshLeaf.scrollIntoView?.({ block: 'center', behavior: 'instant' });
-                      } catch {
-                        // ignore
-                      }
-                      clickFolderNode(freshLeaf, { useOuterRow: true });
-                      leafSelectionConfirmed = await verifySelect(700);
-                    }
-                  }
-                } else {
-                  leafSelectionConfirmed = true;
-                }
+              dispatchEnterKey(leftoverInput);
+            }
+            if (hasPddLoadingIndicator(modal)) sawClearLoading = true;
+            if (typeof window !== 'undefined' && modal !== doc) {
+              await sleepMs(150);
+              modal = findPddPickerModal(doc);
+              if (await waitForPddLoadingSettled(modal, 2500, 100)) {
+                sawClearLoading = true;
               }
+              modal = findPddPickerModal(doc);
             }
           }
         }
-        if (clickedAnyFolder && leafSelectionConfirmed && typeof window !== 'undefined' && modal !== doc) {
-          await waitForPddLoadingSettled(modal, 3000, 100);
-          modal = findPddPickerModal(doc);
-          const loadDeadline = Date.now() + 4000;
-          while (Date.now() < loadDeadline) {
-            if (!hasPddLoadingIndicator(modal)) {
-              const curCards = queryPickerCandidates(modal);
-              const curSig = getPageCardSignature(modal);
-              if (
-                curCards.length > 0 &&
-                (!beforeLeafCardSig || curSig !== beforeLeafCardSig || roundTargets.some((t) => Boolean(findMatchingCard(modal, t.asset, t.mapping))))
-              ) {
-                break;
+
+        let clickedAnyFolder = false;
+        let sawLeafLoading = false;
+        let beforeLeafCardSig = '';
+        let beforeFirstCard = null;
+        let beforeWasEmpty = false;
+        let flatMinIndex = 0;
+        let resolvedPrefix = [];
+
+        for (let segIdx = 0; segIdx < targetSegments.length; segIdx += 1) {
+          const seg = targetSegments[segIdx];
+          const isLeafSeg = segIdx === targetSegments.length - 1;
+          const lookupPrefix = matchedViaFlatLeaf
+            ? [seg]
+            : resolvedPrefix.length > 0
+              ? [...resolvedPrefix, seg]
+              : targetSegments.slice(0, segIdx + 1);
+          // 精确按完整路径查找（多级目录严禁后缀回退，防止根级「品牌B」缺失时误命中「归档 > 品牌B」）
+          let lookup = await scrollTreeAndFindByPath(modal, lookupPrefix, {
+            minIndex: flatMinIndex,
+            allowSuffix: false,
+          });
+          if (!lookup.node && lookup.ambiguousPaths.length === 0) {
+            if (segIdx === 0) {
+              await expandCollapsedTreeParents(modal);
+              modal = findPddPickerModal(doc);
+            } else if (resolvedPrefix.length > 0) {
+              const parentRef = findPddFolderMatchesByPath(queryPickerFolders(modal), modal, resolvedPrefix, {
+                allowSuffix: false,
+              }).node;
+              if (parentRef) {
+                await expandSingleFolderNode(parentRef, { force: true, nodePathPrefix: resolvedPrefix });
+                modal = findPddPickerModal(doc);
               }
             }
-            await sleepMs(150);
-            modal = findPddPickerModal(doc);
+            lookup = await scrollTreeAndFindByPath(modal, lookupPrefix, {
+              minIndex: flatMinIndex,
+              allowSuffix: false,
+            });
+          }
+
+          // 单段目录名在根级未命中时：展开折叠父目录并全树滚动扫描全部后缀命中，仅在全树唯一时放行
+          if (
+            hasAnyTreeNodes &&
+            !lookup.node &&
+            lookup.ambiguousPaths.length === 0 &&
+            targetSegments.length === 1 &&
+            !matchedViaFlatLeaf
+          ) {
+            lookup = await collectUniqueAcrossTree((label, path, hasHier) =>
+              hasHier && path.length > 1 ? matchPddFolderSegment(label, seg) : 0,
+            );
+          }
+
+          if (hasAnyTreeNodes && lookup.ambiguousPaths.length > 0) {
+            ambiguousFolderReason = `检测到多个同名目录「${lookupPrefix.join(' > ')}」（${lookup.ambiguousPaths.slice(0, 6).join('、')}），已中止自动选图以防跨目录串图，请先在素材空间进入目标目录并点击「锁定当前目录」`;
+            break;
+          }
+
+          if (hasAnyTreeNodes && !lookup.node && isLeafSeg && isPlaceholderFolder && modelKeyword) {
+            lookup = await collectUniqueAcrossTree((label) => (matchPddModelKeywordToken(label, modelKeyword) ? 2 : 0));
+            if (lookup.ambiguousPaths.length > 0) {
+              ambiguousFolderReason = `检测到多个包含型号「${modelKeyword}」的目录（${lookup.ambiguousPaths.slice(0, 6).join('、')}），当前为未锁定占位目录，已中止选图以防串图，请先在素材空间点击「锁定当前目录」`;
+              break;
+            }
+          }
+
+          if (!lookup.node) {
+            if (!isLeafSeg) {
+              const treeNow = buildPddTreeNodePaths(queryPickerFolders(modal), modal);
+              const hasAnyExpand = treeNow.nodes.some((n) => Boolean(findPddTreeExpandIcon(n)));
+              const hasNonRootExpand = treeNow.nodes.some(
+                (n) => !isRootOrDefaultFolder(getPddTreeNodeLabel(n)) && Boolean(findPddTreeExpandIcon(n)),
+              );
+              // 仅在无层级的扁平目录列表（或拼多多单层扁平视频空间）中允许回退按唯一末级目录名精确匹配
+              const canFallbackFlatLeaf =
+                (!treeNow.hasHierarchy && !hasAnyExpand) ||
+                (roleKey === 'video' && treeNow.maxDepth <= 1 && !hasNonRootExpand);
+              if (canFallbackFlatLeaf) {
+                matchedViaFlatLeaf = true;
+                resolvedPrefix = [];
+                flatMinIndex = 0;
+                expectedActivePath = [targetSegments[targetSegments.length - 1]];
+                segIdx = targetSegments.length - 2;
+                continue;
+              }
+            }
+            // 层级树中父目录或目标末级目录缺失：立即中止，绝不跳过父目录误点其他品牌同名子目录
+            break;
+          }
+
+          try {
+            lookup.node.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+          } catch {
+            // ignore
+          }
+          resolvedPrefix = lookup.path.length > 0 ? lookup.path : lookupPrefix;
+
+          if (!isLeafSeg) {
+            // 仅在父目录分支推进 flatMinIndex，避免末级叶节点首次点击未选中时重试跳过自身
+            if (!lookup.hasHierarchy && lookup.index >= 0) {
+              flatMinIndex = lookup.index + 1;
+            }
+            // 非末级父目录：仅检查该父目录自身的直接可见子级，绝不被其他已展开父目录的同名/同型号子目录误导
+            const nextSeg = targetSegments[segIdx + 1];
+            const nextPrefix = [...resolvedPrefix, nextSeg];
+            const hasExpandIcon = Boolean(findPddTreeExpandIcon(lookup.node));
+            let nextVisible =
+              nextSeg && (lookup.hasHierarchy || !hasExpandIcon)
+                ? findPddFolderMatchesByPath(queryPickerFolders(modal), modal, nextPrefix, {
+                    minIndex: flatMinIndex,
+                    visibleOnly: true,
+                    allowSuffix: false,
+                  }).node
+                : null;
+            if (!nextVisible) {
+              const expandState = await expandSingleFolderNode(lookup.node, {
+                nodePathPrefix: resolvedPrefix,
+              });
+              if (expandState === 'skipped' || expandState === 'no_icon') {
+                const forcedState =
+                  expandState === 'skipped'
+                    ? await expandSingleFolderNode(lookup.node, {
+                        force: true,
+                        nodePathPrefix: resolvedPrefix,
+                      })
+                    : 'no_icon';
+                if (forcedState === 'no_icon' && !isPddTreeNodeSelected(lookup.node)) {
+                  clickFolderNode(lookup.node);
+                  clickedAnyFolder = true;
+                }
+              }
+              if (typeof window !== 'undefined' && modal !== doc && nextSeg) {
+                modal = findPddPickerModal(doc);
+                const childDeadline = Date.now() + 3200;
+                while (Date.now() < childDeadline) {
+                  nextVisible = (
+                    await scrollTreeAndFindByPath(modal, nextPrefix, {
+                      minIndex: flatMinIndex,
+                      visibleOnly: true,
+                      allowSuffix: false,
+                    })
+                  ).node;
+                  if (nextVisible) break;
+                  await sleepMs(160);
+                  modal = findPddPickerModal(doc);
+                }
+              }
+            } else if (!hasExpandIcon && !isPddTreeNodeSelected(lookup.node)) {
+              clickFolderNode(lookup.node);
+              clickedAnyFolder = true;
+            }
+          } else {
+            matchedTargetLeaf = true;
+            expectedActivePath = lookup.path.length > 0 ? lookup.path : [lookup.label || seg];
+            if (isPddTreeNodeSelected(lookup.node)) {
+              leafSelectionConfirmed = true;
+            } else {
+              beforeLeafCardSig = getPageCardSignature(modal);
+              beforeFirstCard = queryPickerCandidates(modal)[0] || null;
+              beforeWasEmpty = beforeFirstCard === null && isPddPickerModalEmpty(modal);
+              clickedAnyFolder = true;
+              leafSelectionConfirmed = await selectExactFolderNode(lookup.node, expectedActivePath, {
+                allowFlatLeaf: matchedViaFlatLeaf,
+                minIndex: flatMinIndex,
+                onLoadingSeen: () => {
+                  sawLeafLoading = true;
+                },
+              });
+            }
+          }
+        }
+
+        if (leafSelectionConfirmed && !ambiguousFolderReason) {
+          if (clickedAnyFolder) {
+            const refreshed = await waitForFolderCardsLoaded(
+              beforeLeafCardSig,
+              beforeFirstCard,
+              beforeWasEmpty,
+              sawLeafLoading,
+            );
+            if (!refreshed) {
+              staleFolderRefreshReason = `切入目标目录「${parsedFolder.path || targetSegments.join(' > ')}」后素材列表刷新超时（仍显示旧目录卡片），已中止选图以防串图`;
+            }
+          } else if (clearedLeftoverSearch) {
+            const refreshed = await waitForFolderCardsLoaded(
+              beforeClearSig,
+              beforeClearFirstCard,
+              beforeClearWasEmpty,
+              sawClearLoading,
+            );
+            if (!refreshed) {
+              staleFolderRefreshReason = `清空历史搜索词后目录「${parsedFolder.path || targetSegments.join(' > ')}」列表刷新超时，已中止选图以防串图`;
+            }
           }
         }
       }
@@ -4050,29 +4628,50 @@ export class PddAdapter extends BasePlatformAdapter {
       const activeSelected = getActiveSelectedFolder(modal);
       const activeSelectedFolderNode = activeSelected.node;
       const activeFolderName = activeSelected.label || parsedFolder.leaf || '';
+      const activeFolderPath = activeSelected.pathText || parsedFolder.path || activeFolderName;
 
-      // 严格目录门禁：真实弹窗存在目录树且指定了目标子目录时，必须真正切入并高亮目标子目录；
-      // 哪怕在 DOM 中看到了目标目录但点击未生效（仍停留在「全部文件」或旧目录），也绝不在错误目录里盲搜！
-      const hasTreeFolders =
-        typeof window !== 'undefined' &&
-        modal !== doc &&
-        queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length > 0;
-      if (hasTreeFolders && targetSegments.length > 0) {
-        const expectedLeaf = targetSegments[targetSegments.length - 1];
-        const actualMatchesLeaf =
-          Boolean(activeSelectedFolderNode) &&
-          matchesFolderSeg(activeFolderName, expectedLeaf, { allowModelFallback: true });
-        if (!actualMatchesLeaf && (!matchedTargetLeaf || !leafSelectionConfirmed || Boolean(activeSelectedFolderNode))) {
-          const visibleFolderSample = queryPickerFolders(modal)
-            .map((n) => getFolderNodeLabel(n))
+      // 严格目录门禁：一旦检测到目录树节点或容器，绝不允许回退为无树弹窗并跌入跨目录全局搜索；
+      // 必须同时满足 matchedTargetLeaf、leafSelectionConfirmed 与 actualMatchesExpected，否则立即中止！
+      hasAnyTreeNodes =
+        everSawTree ||
+        queryAllFirst(modal, PDD_SELECTORS.publish.pickerFolderItems).length > 0 ||
+        hasTreeContainer(modal);
+      const hasTreeFolders = typeof window !== 'undefined' && modal !== doc && hasAnyTreeNodes;
+      const earlyAbortReason = ambiguousFolderReason || staleFolderRefreshReason;
+      if (earlyAbortReason) {
+        await closeAllPddPickerModals(doc);
+        return {
+          ok: false,
+          selectedCount: 0,
+          matchedMappings: [],
+          incompatibleMatches: [],
+          abortReason: earlyAbortReason,
+          reason: earlyAbortReason,
+        };
+      }
+      if (hasAnyTreeNodes && targetSegments.length > 0) {
+        const expectedDisplay = parsedFolder.path || targetSegments.join(' > ');
+        const actualMatchesExpected = isPddActiveFolderMatching(activeSelected, expectedActivePath, {
+          allowFlatLeaf: matchedViaFlatLeaf,
+        });
+        const shouldAbort = hasTreeFolders
+          ? !matchedTargetLeaf || !leafSelectionConfirmed || !actualMatchesExpected
+          : !matchedTargetLeaf || (Boolean(activeSelectedFolderNode) && !actualMatchesExpected);
+        if (shouldAbort) {
+          const treeSample = buildPddTreeNodePaths(queryPickerFolders(modal), modal);
+          const visibleFolderSample = treeSample.nodes
+            .map((n) => {
+              const p = treeSample.pathByNode.get(n) || [];
+              return p.length > 0 ? p.join(' > ') : getPddTreeNodeLabel(n);
+            })
             .filter(Boolean)
             .slice(0, 8)
             .join('、');
           const failStage = matchedTargetLeaf
-            ? `已找到目录节点但点击切换未生效`
-            : `未能在图片空间目录树定位到目标目录`;
+            ? '已找到目录节点但点击切换未生效'
+            : '未能在图片空间目录树定位到目标目录';
           await closeAllPddPickerModals(doc);
-          const abortReason = `${failStage}「${parsedFolder.path || expectedLeaf}」（当前停留在「${activeFolderName || '根目录'}」${visibleFolderSample ? `，目录树可见示例：${visibleFolderSample}` : ''}），已中止在错误目录盲搜，请确认该目录已创建并已上传素材`;
+          const abortReason = `${failStage}「${expectedDisplay}」（当前停留在「${activeSelected.pathText || '根目录'}」${visibleFolderSample ? `，目录树可见示例：${visibleFolderSample}` : ''}），已中止在错误目录选图，请确认该目录已创建并已上传素材`;
           return {
             ok: false,
             selectedCount: 0,
@@ -4096,9 +4695,10 @@ export class PddAdapter extends BasePlatformAdapter {
           remoteName ||
           target.mapping.remoteId ||
           String(target.asset.sha256 || '').slice(0, 16);
-        // 优先保留完整层级目录路径（如「示例品牌 > BCT0207」），避免只存末级目录名导致精确路径查询丢记录
-        const canonicalFolder =
-          parsedFolder.path || activeFolderName || target.mapping.folderName || '';
+        // 优先保留完整层级目录路径（如「示例品牌 > BCT0207」），占位目录回填实际命中的真实目录路径
+        const canonicalFolder = isPlaceholderFolder
+          ? activeSelected.pathText || activeFolderName || parsedFolder.path || target.mapping.folderName || ''
+          : parsedFolder.path || activeSelected.pathText || activeFolderName || target.mapping.folderName || '';
         matchedMappings.push({
           sha256: String(target.asset.sha256 || '').toLowerCase(),
           role: roleKey || target.asset.role || 'main',
@@ -4328,159 +4928,135 @@ export class PddAdapter extends BasePlatformAdapter {
         return true;
       };
 
-      const commonKw = computeCommonSearchKeyword(
-        roundTargets.map((t) => t.mapping.remoteName || t.asset.filename),
-        modelKeyword,
-        roleKey,
-      );
-      let usedSearchKw = commonKw;
-      let ranAnySearch = false;
+      const folderLockedInTree =
+        targetSegments.length > 0 && hasAnyTreeNodes && matchedTargetLeaf && leafSelectionConfirmed;
+      let usedSearchKw = '';
+      let pagesScanned = 1;
 
-      // 2.2 首轮按带型号前缀的精准公共前缀搜索（如 BCT0210_主图1-1；严禁裸搜「主图」污染全店旧图）
-      if (commonKw && findPddModalSearchControls(modal).input) {
-        const searched = await runSearchInModal(modal, commonKw);
-        if (searched) {
-          ranAnySearch = true;
-          modal = findPddPickerModal(doc);
-          if (typeof window !== 'undefined' && modal !== doc) {
-            await waitForPddLoadingSettled(modal, 2500, 100);
-            modal = findPddPickerModal(doc);
-          }
-          const firstHit = await waitForAnyTargetMatch(modal, unmatchedTargets, 3200);
-          modal = findPddPickerModal(doc);
-          if (!firstHit) {
-            const fallbackKeywords = buildSearchFallbackKeywords(commonKw, roleKey, modelKeyword);
-            for (const fbKw of fallbackKeywords) {
-              const okSearch = await runSearchInModal(modal, fbKw);
-              if (!okSearch) break;
-              usedSearchKw = fbKw;
-              modal = findPddPickerModal(doc);
-              if (typeof window !== 'undefined' && modal !== doc) {
-                await waitForPddLoadingSettled(modal, 2000, 100);
-                modal = findPddPickerModal(doc);
-              }
-              const hit = await waitForAnyTargetMatch(modal, unmatchedTargets, 2200);
-              modal = findPddPickerModal(doc);
-              if (hit) break;
-            }
-          }
-        }
-      }
-
-      unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
-
-      // 若结果跨多页（如 23 张详情图分布在 2 页），顺着结果翻页勾选（达单次上限则立即止步提交本轮）
-      if (unmatchedTargets.length > 0 && !batchCapHit) {
-        for (let page = 0; page < 10 && unmatchedTargets.length > 0 && !batchCapHit; page += 1) {
+      if (folderLockedInTree) {
+        // 2.2 已在目录树锁定目标目录（且历史搜索词已在 2.1 前清空）：直接逐页扫描当前目录实时列表，
+        // 严禁触发拼多多弹窗搜索框（其会跨目录全局检索，导致同型号不同目录同名文件串选旧图）
+        unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
+        for (let page = 0; page < 24 && unmatchedTargets.length > 0 && !batchCapHit; page += 1) {
           const moved = await advanceNextPageAndWait();
           if (!moved) break;
+          pagesScanned += 1;
           unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
         }
-      }
+      } else {
+        // 无目录树弹窗兜底：仅按数据驱动文件名/公共前缀搜索，并优先以 remoteUrl/remoteId 精确匹配
+        const commonKw = computeCommonSearchKeyword(
+          roundTargets.map((t) => t.mapping.remoteName || t.asset.filename),
+          modelKeyword,
+          roleKey,
+        );
+        usedSearchKw = commonKw;
+        let ranAnySearch = false;
 
-      // 2.3 实时专属目录列表兜底扫描（应对拼多多刚上传 30s 内搜索索引延迟导致精准搜 0 命中的场景）：
-      // 若本轮已命中单次勾选上限，则直接提交本轮，不再清空搜索以免丢失已选卡片
-      if (unmatchedTargets.length > 0 && ranAnySearch && !batchCapHit && selectedCount === 0) {
-        const { input: searchInput, button: searchBtn } = findPddModalSearchControls(modal);
-        if (searchInput && String(searchInput.value || '').trim()) {
-          await setNativeInputValue(searchInput, '', { settleMs: 30 });
-          if (searchBtn) {
-            triggerPddInteractiveClick(searchBtn);
-          }
-          if (typeof window !== 'undefined' && modal !== doc) {
-            await sleepMs(350);
+        if (commonKw && findPddModalSearchControls(modal).input) {
+          const searched = await runSearchInModal(modal, commonKw);
+          if (searched) {
+            ranAnySearch = true;
             modal = findPddPickerModal(doc);
-            await waitForPddLoadingSettled(modal, 2500, 100);
-            modal = findPddPickerModal(doc);
-          }
-        }
-        const leafSeg = targetSegments[targetSegments.length - 1] || '';
-        let resetReady = !hasTreeFolders || !leafSeg;
-        if (leafSeg) {
-          const leafNode = await scrollTreeAndFindFolder(modal, leafSeg, { allowModelFallback: true });
-          if (leafNode) {
-            const beforeResetSig = getPageCardSignature(modal);
-            if (!isFolderNodeSelected(leafNode)) {
-              clickFolderNode(leafNode, { useOuterRow: false });
-              if (typeof window !== 'undefined' && modal !== doc) {
-                await sleepMs(250);
-                modal = findPddPickerModal(doc);
-                const curAct = getActiveSelectedFolder(modal);
-                if (!curAct.label || !matchesFolderSeg(curAct.label, leafSeg, { allowModelFallback: true })) {
-                  const retryLeaf = await scrollTreeAndFindFolder(modal, leafSeg, { allowModelFallback: true });
-                  if (retryLeaf) clickFolderNode(retryLeaf, { useOuterRow: true });
-                }
-              }
-            }
             if (typeof window !== 'undefined' && modal !== doc) {
               await waitForPddLoadingSettled(modal, 2500, 100);
               modal = findPddPickerModal(doc);
-              const resetDeadline = Date.now() + 3000;
-              while (Date.now() < resetDeadline) {
-                await sleepMs(150);
+            }
+            const firstHit = await waitForAnyTargetMatch(modal, unmatchedTargets, 3200);
+            modal = findPddPickerModal(doc);
+            if (!firstHit) {
+              const fallbackKeywords = buildSearchFallbackKeywords(commonKw, roleKey, modelKeyword);
+              for (const fbKw of fallbackKeywords) {
+                const okSearch = await runSearchInModal(modal, fbKw);
+                if (!okSearch) break;
+                usedSearchKw = fbKw;
                 modal = findPddPickerModal(doc);
-                if (hasPddLoadingIndicator(modal)) continue;
-                const curCards = queryPickerCandidates(modal);
-                const curSig = getPageCardSignature(modal);
-                if (curCards.length > 0 && (!beforeResetSig || curSig !== beforeResetSig)) break;
+                if (typeof window !== 'undefined' && modal !== doc) {
+                  await waitForPddLoadingSettled(modal, 2000, 100);
+                  modal = findPddPickerModal(doc);
+                }
+                const hit = await waitForAnyTargetMatch(modal, unmatchedTargets, 2200);
+                modal = findPddPickerModal(doc);
+                if (hit) break;
               }
             }
-            const afterResetActive = getActiveSelectedFolder(modal);
-            resetReady =
-              !hasTreeFolders ||
-              !afterResetActive.node ||
-              matchesFolderSeg(afterResetActive.label, leafSeg, { allowModelFallback: true });
           }
         }
-        usedSearchKw = '';
-        if (resetReady) {
+
+        unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
+        if (unmatchedTargets.length > 0 && !batchCapHit) {
+          for (let page = 0; page < 10 && unmatchedTargets.length > 0 && !batchCapHit; page += 1) {
+            const moved = await advanceNextPageAndWait();
+            if (!moved) break;
+            pagesScanned += 1;
+            unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
+          }
+        }
+
+        // 实时列表兜底（应对无目录树弹窗刚上传搜索索引延迟）
+        if (unmatchedTargets.length > 0 && ranAnySearch && !batchCapHit && selectedCount === 0) {
+          const { input: searchInput, button: searchBtn } = findPddModalSearchControls(modal);
+          if (searchInput && String(searchInput.value || '').trim()) {
+            await setNativeInputValue(searchInput, '', { settleMs: 30 });
+            if (searchBtn) {
+              triggerPddInteractiveClick(searchBtn);
+            }
+            if (typeof window !== 'undefined' && modal !== doc) {
+              await sleepMs(350);
+              modal = findPddPickerModal(doc);
+              await waitForPddLoadingSettled(modal, 2500, 100);
+              modal = findPddPickerModal(doc);
+            }
+          }
+          usedSearchKw = '';
           unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
           for (let page = 0; page < 10 && unmatchedTargets.length > 0 && !batchCapHit; page += 1) {
             const moved = await advanceNextPageAndWait();
             if (!moved) break;
+            pagesScanned += 1;
             unmatchedTargets = await scrollAndScanCurrentPage(unmatchedTargets);
           }
         }
-      }
 
-      // 2.4 若首轮未命中（或未达上限且仍有个别遗漏），对剩余少量项做精确文件名 / 同角色公共前缀补搜
-      if (
-        unmatchedTargets.length > 0 &&
-        !batchCapHit &&
-        selectedCount === 0 &&
-        unmatchedTargets.length <= 3 &&
-        findPddModalSearchControls(modal).input
-      ) {
-        const roleGroupLcp = computeLongestCommonPrefix(roleGroupNames);
-        const stillMissing = [];
-        for (const target of unmatchedTargets) {
-          if (batchCapHit) {
-            stillMissing.push(target);
-            continue;
-          }
-          const singleStem = stripFileExt(target.mapping.remoteName || target.asset.filename || '');
-          const noSpaceStem = singleStem.replace(/\s+/g, '');
-          const altHyphen = noSpaceStem.includes('_') ? noSpaceStem.replace(/_/g, '-') : noSpaceStem.replace(/-/g, '_');
-          const retryCandidates = [
-            ...new Set([roleGroupLcp, noSpaceStem, singleStem, altHyphen].filter((q) => q && q !== usedSearchKw)),
-          ];
-          let matchedThis = false;
-          for (const retryKw of retryCandidates) {
-            await runSearchInModal(modal, retryKw);
-            await waitForAnyTargetMatch(modal, [target], 1800);
-            modal = findPddPickerModal(doc);
-            const match = findMatchingCard(modal, target.asset, target.mapping);
-            if (match) {
-              const status = await selectSingleCardVerified(modal, target, match, new Set());
-              if (status === 'selected') {
-                matchedThis = true;
-              }
-              break;
+        // 少量遗漏项精确文件名补搜（仅无目录树弹窗）
+        if (
+          unmatchedTargets.length > 0 &&
+          !batchCapHit &&
+          selectedCount === 0 &&
+          unmatchedTargets.length <= 3 &&
+          findPddModalSearchControls(modal).input
+        ) {
+          const roleGroupLcp = computeLongestCommonPrefix(roleGroupNames);
+          const stillMissing = [];
+          for (const target of unmatchedTargets) {
+            if (batchCapHit) {
+              stillMissing.push(target);
+              continue;
             }
+            const singleStem = stripFileExt(target.mapping.remoteName || target.asset.filename || '');
+            const noSpaceStem = singleStem.replace(/\s+/g, '');
+            const altHyphen = noSpaceStem.includes('_') ? noSpaceStem.replace(/_/g, '-') : noSpaceStem.replace(/-/g, '_');
+            const retryCandidates = [
+              ...new Set([roleGroupLcp, noSpaceStem, singleStem, altHyphen].filter((q) => q && q !== usedSearchKw)),
+            ];
+            let matchedThis = false;
+            for (const retryKw of retryCandidates) {
+              await runSearchInModal(modal, retryKw);
+              await waitForAnyTargetMatch(modal, [target], 1800);
+              modal = findPddPickerModal(doc);
+              const match = findMatchingCard(modal, target.asset, target.mapping);
+              if (match) {
+                const status = await selectSingleCardVerified(modal, target, match, new Set());
+                if (status === 'selected') {
+                  matchedThis = true;
+                }
+                break;
+              }
+            }
+            if (!matchedThis) stillMissing.push(target);
           }
-          if (!matchedThis) stillMissing.push(target);
+          unmatchedTargets = stillMissing;
         }
-        unmatchedTargets = stillMissing;
       }
 
       // 在关闭弹窗前采集当前页卡片示例（供未命中时精准定位）
@@ -4524,9 +5100,11 @@ export class PddAdapter extends BasePlatformAdapter {
         matchedMappings,
         incompatibleMatches,
         batchCapHit,
-        activeFolderName,
+        activeFolderName: activeFolderPath || activeFolderName,
+        folderLockedInTree,
+        pagesScanned,
         sampleCards,
-        searchKw: usedSearchKw || commonKw || roleLabel,
+        searchKw: usedSearchKw || (folderLockedInTree ? '' : roleLabel),
         abortReason: '',
       };
       });
@@ -4537,7 +5115,9 @@ export class PddAdapter extends BasePlatformAdapter {
     let totalSelected = 0;
     const allMatchedMappings = [];
     const allIncompatible = [];
-    let lastActiveFolder = parsedFolder.leaf || '';
+    let lastActiveFolder = parsedFolder.path || parsedFolder.leaf || '';
+    let lastFolderLockedInTree = false;
+    let lastPagesScanned = 1;
     let lastSampleCards = '';
     let lastSearchKw = roleLabel;
     let hardAbortReason = '';
@@ -4554,8 +5134,10 @@ export class PddAdapter extends BasePlatformAdapter {
         }
       }
       if (roundRes.activeFolderName) lastActiveFolder = roundRes.activeFolderName;
+      if (roundRes.folderLockedInTree !== undefined) lastFolderLockedInTree = Boolean(roundRes.folderLockedInTree);
+      if (roundRes.pagesScanned) lastPagesScanned = roundRes.pagesScanned;
       if (roundRes.sampleCards) lastSampleCards = roundRes.sampleCards;
-      if (roundRes.searchKw) lastSearchKw = roundRes.searchKw;
+      if (roundRes.searchKw !== undefined) lastSearchKw = roundRes.searchKw;
 
       if (roundRes.abortReason) {
         hardAbortReason = roundRes.abortReason;
@@ -4582,6 +5164,10 @@ export class PddAdapter extends BasePlatformAdapter {
     let failReason = hardAbortReason;
     if (!failReason && pendingTargets.length > 0) {
       if (totalSelected === 0) {
+        const lookupDesc = lastFolderLockedInTree
+          ? `在已锁定目录「${lastActiveFolder || '当前目录'}」扫描 ${lastPagesScanned} 页未匹配到 ${roleLabel}`
+          : `在「${lastActiveFolder || '当前目录'}」搜「${lastSearchKw || roleLabel}」未匹配到 ${roleLabel}`;
+        const scopeHint = lastFolderLockedInTree ? '（已禁用全局搜索以防同型号跨目录串图）' : '';
         if (allIncompatible.length > 0) {
           const detailText = allIncompatible
             .slice(0, 2)
@@ -4599,9 +5185,9 @@ export class PddAdapter extends BasePlatformAdapter {
             dimIssues.length > 0
               ? `；检测到本地视频${dimIssues[0]}，拼多多主图视频弹窗会自动过滤隐藏不合规尺寸的视频，请裁剪/转码为 1:1 或 16:9 后重传`
               : '；常见原因：视频尺寸/画面比例不符合拼多多主图视频要求（需 1:1 或 16:9、≥480p、≤60s）被弹窗自动过滤隐藏，或仍在转码/未上传至视频空间';
-          failReason = `在「${lastActiveFolder || '当前目录'}」搜「${lastSearchKw}」未匹配到 ${roleLabel}${lastSampleCards ? `（当前页卡片示例：${lastSampleCards}）` : '（当前页卡片数 0）'}${dimHint}`;
+          failReason = `${lookupDesc}${lastSampleCards ? `（当前页卡片示例：${lastSampleCards}）` : '（当前页卡片数 0）'}${dimHint}`;
         } else {
-          failReason = `在「${lastActiveFolder || '当前目录'}」搜「${lastSearchKw}」未匹配到 ${roleLabel}${lastSampleCards ? `（当前页卡片示例：${lastSampleCards}）` : '（当前页卡片数 0）'}`;
+          failReason = `${lookupDesc}${lastSampleCards ? `（当前页卡片示例：${lastSampleCards}）` : '（当前页卡片数 0）'}${scopeHint}`;
         }
       } else {
         const missingSample = pendingTargets

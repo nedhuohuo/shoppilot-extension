@@ -74,6 +74,9 @@ export function createPromoCollector({
     mode: 'incremental',
     captureEnabled: false,
   };
+  let planSeq = 0;
+  let previewSeq = 0;
+  let collecting = false;
 
   const emit = () => {
     try {
@@ -104,17 +107,22 @@ export function createPromoCollector({
   }
 
   function resetBuffer() {
+    previewSeq += 1;
     state.buffer = [];
     state.captureCount = 0;
     state.strategies = new Set();
     state.preview = null;
     state.lastExtract = null;
     state.result = null;
-    if (state.status === PROMO_STATES.DONE) state.status = PROMO_STATES.READY;
+    // 递增 previewSeq 会丢弃在途试算结果，必须同步退出 PREVIEWING 防止状态机永久卡死
+    if (state.status === PROMO_STATES.DONE || state.status === PROMO_STATES.PREVIEWING) {
+      state.status = PROMO_STATES.READY;
+    }
   }
 
   async function refreshPlan() {
     if (!state.specId) return null;
+    const seq = ++planSeq;
     set({ planLoading: true });
     const resp = unwrap(
       await sendMessage({
@@ -127,8 +135,14 @@ export function createPromoCollector({
         },
       }),
     );
+    // 忽略被更晚切店/切表覆盖的过期响应，防止旧店铺数据污染新店铺状态
+    if (seq !== planSeq) return null;
     if (!resp.ok) {
-      set({ planLoading: false, plan: null, error: `采集范围计算失败：${resp.error}` });
+      set({
+        planLoading: false,
+        plan: null,
+        error: state.status === PROMO_STATES.BLOCKED ? state.error : `采集范围计算失败：${resp.error}`,
+      });
       return null;
     }
     set({
@@ -149,15 +163,40 @@ export function createPromoCollector({
   }
 
   async function setShop(shop) {
+    const prevHadShop = hasShopIdentity(state.shop);
     const next = {
       shop_id: String(shop?.shop_id || '').trim(),
       shop_name: String(shop?.shop_name || '').trim(),
       source: shop?.source || 'manual',
     };
     const changed = next.shop_id !== state.shop.shop_id || next.shop_name !== state.shop.shop_name;
-    if (changed) resetBuffer();
-    set({ shop: next, error: '' });
-    await refreshPlan();
+    // 仅在「已确认店铺 A → 切换为不同店铺 B」时清空缓冲以防跨店混存；
+    // 从「未识别」首次确认当前页归属时保留已缓冲数据，刷新范围后自动试算。
+    if (changed && prevHadShop) resetBuffer();
+    else if (changed) {
+      previewSeq += 1;
+      state.preview = null;
+      if (state.status === PROMO_STATES.PREVIEWING) state.status = PROMO_STATES.READY;
+    }
+    const isBlocked = state.status === PROMO_STATES.BLOCKED;
+    set({
+      shop: next,
+      status: state.status === PROMO_STATES.ERROR ? PROMO_STATES.READY : state.status,
+      error: isBlocked ? state.error : '',
+    });
+    const plan = await refreshPlan();
+    // 首次确认店铺或范围恢复后重试保存同一店铺时，若缓冲已有数据且未熔断则自动补跑试算
+    if (
+      plan &&
+      state.status !== PROMO_STATES.BLOCKED &&
+      hasShopIdentity(state.shop) &&
+      state.shop.shop_id === next.shop_id &&
+      state.shop.shop_name === next.shop_name &&
+      state.buffer.length &&
+      !state.preview
+    ) {
+      await preview();
+    }
   }
 
   function setFallbackDate(value) {
@@ -208,13 +247,16 @@ export function createPromoCollector({
   }
 
   async function preview() {
-    if (!state.buffer.length) return null;
+    if (state.status === PROMO_STATES.BLOCKED || !state.buffer.length) return null;
     if (!hasShopIdentity(state.shop)) {
       set({ status: PROMO_STATES.READY, error: '请先确认当前店铺（自动识别失败时手动填写店铺名），数据将按店铺分别存放' });
       return null;
     }
+    const seq = ++previewSeq;
     set({ status: PROMO_STATES.PREVIEWING });
     const resp = unwrap(await sendMessage({ type: MSG.PROMO_INGEST, payload: ingestPayload(true) }));
+    // 试算期间若发生切店清空或风控熔断，直接丢弃过期试算结果
+    if (seq !== previewSeq || state.status === PROMO_STATES.BLOCKED) return null;
     if (!resp.ok) {
       set({ status: PROMO_STATES.ERROR, error: `入库试算失败：${resp.error}` });
       return null;
@@ -225,99 +267,114 @@ export function createPromoCollector({
 
   /** 采集当前页：读取页面表格（或已开启的被动接口捕获），累积到本地缓冲后自动试算。 */
   async function collectCurrentPage() {
-    if (state.status === PROMO_STATES.BLOCKED) return null;
-    if (await checkRiskBreak()) return null;
-    set({ status: PROMO_STATES.EXTRACTING, error: '', result: null });
-
-    let page;
+    if (
+      collecting ||
+      [PROMO_STATES.BLOCKED, PROMO_STATES.EXTRACTING, PROMO_STATES.PREVIEWING, PROMO_STATES.SUBMITTING].includes(state.status)
+    ) {
+      return null;
+    }
+    collecting = true;
     try {
-      page = (await readPage()) || {};
-    } catch (err) {
-      set({ status: PROMO_STATES.ERROR, error: `读取页面失败：${err?.message || err}` });
-      return null;
-    }
-    const headers = page.table?.headers || [];
-    // 表头可识别粒度时自动纠正报表选择（用户手动选择时仅提示，不强改）
-    const inferredKind = inferEntityKindFromHeaders(headers);
-    const resolved = resolvePromoSpec(page.url, {
-      headers,
-      preferredSpecId: state.manualSpec ? state.specId : '',
-    });
-    let specWarning = '';
-    if (resolved.spec && resolved.spec.id !== state.specId) {
-      if (!state.manualSpec || resolved.reason === 'headers') {
-        if (state.buffer.length) resetBuffer();
-        state.specId = resolved.spec.id;
-        state.specReason = resolved.reason;
-        state.manualSpec = false;
-        await refreshPlan();
-      }
-    } else if (state.manualSpec && inferredKind && inferredKind !== currentEntityKind()) {
-      specWarning = '表头看起来与所选报表不一致，请确认报表类型';
-    }
+      if (await checkRiskBreak()) return null;
+      if (state.status === PROMO_STATES.BLOCKED) return null;
+      set({ status: PROMO_STATES.EXTRACTING, error: '', result: null });
 
-    const entityKind = currentEntityKind();
-    const fallbackYear = Number(String(state.plan?.scope?.today || '').slice(0, 4)) || new Date().getFullYear();
-    const dom = page.table
-      ? buildRecordsFromTable(page.table, { entityKind, fallbackDate: state.fallbackDate, fallbackYear })
-      : { records: [], error: BUILD_ERRORS.EMPTY, headers: [], unmappedHeaders: [], mappedMetrics: {}, warnings: [] };
-
-    let net = null;
-    if (state.captureEnabled && typeof readCaptures === 'function') {
+      let page;
       try {
-        net = extractFromCaptures(await readCaptures(), { entityKind });
-      } catch {
-        net = null;
+        page = (await readPage()) || {};
+      } catch (err) {
+        if (state.status === PROMO_STATES.BLOCKED) return null;
+        set({ status: PROMO_STATES.ERROR, error: `读取页面失败：${err?.message || err}` });
+        return null;
       }
-    }
-
-    let chosen = null;
-    let strategy = 'dom_table';
-    if (!dom.error && dom.records.length) chosen = dom;
-    if (net && net.records.length && (!chosen || net.records.length > chosen.records.length)) {
-      chosen = net;
-      strategy = 'network_json';
-    }
-    if (!chosen) {
-      set({
-        status: PROMO_STATES.READY,
-        needDate: dom.error === BUILD_ERRORS.NEED_DATE,
-        error: BUILD_ERROR_TEXT[dom.error] || '当前页没有可入库的推广数据行',
-        lastExtract: {
-          url: page.url,
-          title: page.title,
-          headers: dom.headers || headers,
-          unmappedHeaders: dom.unmappedHeaders || [],
-          mappedMetrics: dom.mappedMetrics || {},
-          warnings: dom.warnings || [],
-          rowCount: 0,
-          strategy,
-        },
+      if (state.status === PROMO_STATES.BLOCKED) return null;
+      const headers = page.table?.headers || [];
+      // 表头可识别粒度时自动纠正报表选择（用户手动选择时仅提示，不强改）
+      const inferredKind = inferEntityKindFromHeaders(headers);
+      const resolved = resolvePromoSpec(page.url, {
+        headers,
+        preferredSpecId: state.manualSpec ? state.specId : '',
       });
-      return null;
-    }
+      let specWarning = '';
+      if (resolved.spec && resolved.spec.id !== state.specId) {
+        if (!state.manualSpec || resolved.reason === 'headers') {
+          if (state.buffer.length) resetBuffer();
+          state.specId = resolved.spec.id;
+          state.specReason = resolved.reason;
+          state.manualSpec = false;
+          await refreshPlan();
+          if (state.status === PROMO_STATES.BLOCKED) return null;
+        }
+      } else if (state.manualSpec && inferredKind && inferredKind !== currentEntityKind()) {
+        specWarning = '表头看起来与所选报表不一致，请确认报表类型';
+      }
 
-    const merged = mergeRecords(state.buffer, chosen.records, entityKind);
-    state.buffer = merged.records;
-    state.captureCount += 1;
-    state.strategies.add(strategy);
-    state.needDate = false;
-    state.lastExtract = {
-      url: page.url,
-      title: page.title,
-      headers: chosen.headers,
-      unmappedHeaders: chosen.unmappedHeaders,
-      mappedMetrics: chosen.mappedMetrics,
-      warnings: [...(chosen.warnings || []), ...(specWarning ? [specWarning] : [])],
-      rowCount: chosen.records.length,
-      added: merged.added,
-      skippedRows: chosen.skippedRows || 0,
-      strategy,
-      source: chosen.source || null,
-    };
-    emit();
-    await preview();
-    return getState();
+      const entityKind = currentEntityKind();
+      const fallbackYear = Number(String(state.plan?.scope?.today || '').slice(0, 4)) || new Date().getFullYear();
+      const dom = page.table
+        ? buildRecordsFromTable(page.table, { entityKind, fallbackDate: state.fallbackDate, fallbackYear })
+        : { records: [], error: BUILD_ERRORS.EMPTY, headers: [], unmappedHeaders: [], mappedMetrics: {}, warnings: [] };
+
+      let net = null;
+      if (state.captureEnabled && typeof readCaptures === 'function') {
+        try {
+          net = extractFromCaptures(await readCaptures(), { entityKind });
+        } catch {
+          net = null;
+        }
+      }
+      if (state.status === PROMO_STATES.BLOCKED) return null;
+
+      let chosen = null;
+      let strategy = 'dom_table';
+      if (!dom.error && dom.records.length) chosen = dom;
+      if (net && net.records.length && (!chosen || net.records.length > chosen.records.length)) {
+        chosen = net;
+        strategy = 'network_json';
+      }
+      if (!chosen) {
+        set({
+          status: PROMO_STATES.READY,
+          needDate: dom.error === BUILD_ERRORS.NEED_DATE,
+          error: BUILD_ERROR_TEXT[dom.error] || '当前页没有可入库的推广数据行',
+          lastExtract: {
+            url: page.url,
+            title: page.title,
+            headers: dom.headers || headers,
+            unmappedHeaders: dom.unmappedHeaders || [],
+            mappedMetrics: dom.mappedMetrics || {},
+            warnings: dom.warnings || [],
+            rowCount: 0,
+            strategy,
+          },
+        });
+        return null;
+      }
+
+      const merged = mergeRecords(state.buffer, chosen.records, entityKind);
+      state.buffer = merged.records;
+      state.captureCount += 1;
+      state.strategies.add(strategy);
+      state.needDate = false;
+      state.lastExtract = {
+        url: page.url,
+        title: page.title,
+        headers: chosen.headers,
+        unmappedHeaders: chosen.unmappedHeaders,
+        mappedMetrics: chosen.mappedMetrics,
+        warnings: [...(chosen.warnings || []), ...(specWarning ? [specWarning] : [])],
+        rowCount: chosen.records.length,
+        added: merged.added,
+        skippedRows: chosen.skippedRows || 0,
+        strategy,
+        source: chosen.source || null,
+      };
+      emit();
+      await preview();
+      return getState();
+    } finally {
+      collecting = false;
+    }
   }
 
   async function submit() {

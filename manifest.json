@@ -68,6 +68,7 @@
         "https://mms.pinduoduo.com/material/*",
         "https://sucai.wangpu.taobao.com/*",
         "https://qn.taobao.com/home.htm/material*",
+        "https://qn.taobao.com/home.htm/sucai-video*",
         "https://wares-jdm.jd.com/material*"
       ],
       "js": [
@@ -113,6 +114,8 @@
         "https://mms.pinduoduo.com/orders/list*",
         "https://mms.pinduoduo.com/orders/exportExcel*",
         "https://mms.pinduoduo.com/aftersales/aftersale_list*",
+        "https://myseller.taobao.com/home.htm/trade-platform/tp/sold*",
+        "https://myseller.taobao.com/home.htm/trade-platform/refund-list*",
         "https://trade.taobao.com/trade/itemlist/list_sold_items.htm*",
         "https://refund2.taobao.com/*"
       ],
@@ -147,6 +150,7 @@
         "https://wares-jdm.jd.com/*",
         "https://one.alimama.com/*",
         "https://yingxiao.pinduoduo.com/*",
+        "https://myseller.taobao.com/*",
         "https://trade.taobao.com/*",
         "https://refund2.taobao.com/*"
       ]

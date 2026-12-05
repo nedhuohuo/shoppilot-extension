@@ -128,7 +128,7 @@ export function renderDifyConfigSection({
     has_analytics_app_api_key: false,
     analytics_app_api_key_masked: '',
     auto_sync_enabled: true,
-    timeout_seconds: 30,
+    timeout_seconds: 90,
   };
 
   // 各功能模块独立草稿：保存任意一个模块绝不覆盖其他模块尚未保存的输入

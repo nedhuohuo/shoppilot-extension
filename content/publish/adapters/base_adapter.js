@@ -268,7 +268,15 @@ export function normalizePack(rawPack) {
   };
 
   const coreId = String(pack.core_id ?? pack.coreId ?? payload.core_id ?? '');
+  const packId = String(pack.pack_id ?? pack.packId ?? payload.pack_id ?? '');
   const packVersion = Number(pack.version ?? pack.pack_version ?? payload.version ?? 1);
+  const coreRevision =
+    Number(payload.core_revision ?? pack.core_revision ?? payload.coreRevision ?? pack.coreRevision ?? 0) || 0;
+  const manifestSha256 = String(
+    pack.manifest_sha256 ?? pack.manifestSha256 ?? payload.manifest_sha256 ?? '',
+  )
+    .trim()
+    .toLowerCase();
   const title = String(basic.title ?? payload.title ?? pack.title ?? draftInner.title ?? '');
   const rawBrandInfo =
     (payload.brand_info && typeof payload.brand_info === 'object' ? payload.brand_info : null) ??
@@ -442,7 +450,10 @@ export function normalizePack(rawPack) {
 
   return {
     coreId,
+    packId,
     packVersion,
+    coreRevision,
+    manifestSha256,
     title,
     brand,
     brandMode,

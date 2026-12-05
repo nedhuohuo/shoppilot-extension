@@ -17,14 +17,61 @@
   }
 
   const HOST_ID = 'sp-material-space-bar';
-  if (document.getElementById(HOST_ID)) return;
+  if (document.getElementById(HOST_ID) || window.__PDD_EXT_MATERIAL_BAR_MOUNTED__) return;
+  window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = true;
 
   function detectPlatformFromUrl(href) {
     const s = String(href || '');
-    if (/mms\.pinduoduo\.com/i.test(s)) return 'pdd';
-    if (/sucai\.wangpu\.taobao\.com|qn\.taobao\.com/i.test(s)) return 'tb';
-    if (/wares-jdm\.jd\.com/i.test(s)) return 'jd';
+    if (/mms\.pinduoduo\.com\/material/i.test(s)) return 'pdd';
+    if (/sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/(?:material|sucai-video)/i.test(s)) return 'tb';
+    if (/wares-jdm\.jd\.com\/material/i.test(s)) return 'jd';
     return '';
+  }
+
+  function detectMediaScopeFromUrl(href) {
+    const s = String(href || '');
+    if (/qn\.taobao\.com\/home\.htm\/sucai-video/i.test(s)) return 'video';
+    if (/sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/material/i.test(s)) return 'image';
+    return 'all';
+  }
+
+  // 按当前空间作用域隔离素材（视频空间仅视频、淘宝图片空间仅非视频），防止跨空间误判「远端已删」
+  function selectScopedPackMaterials(pack, mediaScope, isVideoFn) {
+    const all = pack?.allMaterials || [];
+    if (mediaScope === 'video') return all.filter((item) => isVideoFn(item));
+    if (mediaScope === 'image') return all.filter((item) => !isVideoFn(item));
+    return all;
+  }
+
+  // 按当前空间作用域过滤历史映射，防止图片空间误删 sucai-video 视频映射或同名不同后缀冲突
+  function filterMappingsForScope(mappingsBySha, pack, mediaScope, isVideoFn) {
+    if ((mediaScope !== 'video' && mediaScope !== 'image') || !(mappingsBySha instanceof Map)) {
+      return mappingsBySha;
+    }
+    const videoShas = new Set(
+      (pack?.allMaterials || [])
+        .filter((item) => isVideoFn(item))
+        .map((item) => String(item?.sha256 || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const wantVideo = mediaScope === 'video';
+    const scoped = new Map();
+    for (const [sha, m] of mappingsBySha.entries()) {
+      const isVideoMapping =
+        videoShas.has(sha) ||
+        isVideoFn({ role: m?.role || '', filename: m?.remoteName || '' });
+      if (isVideoMapping === wantVideo) scoped.set(sha, m);
+    }
+    return scoped;
+  }
+
+  function countUnmappedMaterials(items, mappingsBySha) {
+    let missing = 0;
+    for (const item of items) {
+      const sha = String(item?.sha256 || '').trim().toLowerCase();
+      if (sha && !mappingsBySha.has(sha)) missing += 1;
+    }
+    return missing;
   }
 
   function sendSwMessage(payload) {
@@ -50,16 +97,24 @@
 
   async function initMaterialBar() {
     const platform = detectPlatformFromUrl(location.href);
-    if (!platform) return;
+    if (!platform) {
+      window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
+      return;
+    }
 
     const [{ FEATURE_KEYS }, { ensureContentFeatureOrWait }] = await Promise.all([
       import(chrome.runtime.getURL('shared/protocol.js')),
       import(chrome.runtime.getURL('shared/feature_gate.js')),
     ]);
-    await ensureContentFeatureOrWait({
+    const featureGate = await ensureContentFeatureOrWait({
       featureKey: FEATURE_KEYS.PLATFORM_PUBLISH,
       hostId: HOST_ID,
     });
+    if (!detectPlatformFromUrl(location.href)) {
+      featureGate?.destroy?.();
+      window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
+      return;
+    }
 
     const [
       { createShadowBar },
@@ -67,7 +122,7 @@
       { MSG, PLATFORM_URLS },
       { RiskGate, RiskBreakerError },
       { startRiskSentinel },
-      { normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
+      { isVideoAssetItem, normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
       {
         MATERIAL_DIFF_STATUS,
         stripFileExt,
@@ -92,6 +147,13 @@
       import(chrome.runtime.getURL(`content/publish/adapters/${platform}_adapter.js`)),
     ]);
 
+    // 动态 import 期间若 SPA 已切离素材空间，释放 featureGate 并退出
+    if (detectPlatformFromUrl(location.href) !== platform) {
+      featureGate?.destroy?.();
+      window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
+      return;
+    }
+
     const adapter =
       platform === 'pdd'
         ? adapterMod.createPddAdapter()
@@ -112,7 +174,12 @@
       'jd_current_shop',
     ]);
 
-    const ctx = adapter.detectContext(document, location.href);
+    const mountedHref = location.href;
+    const ctx = adapter.detectContext(document, mountedHref);
+    const mediaScope = ctx.mediaScope === 'video' ? 'video' : (ctx.mediaScope === 'image' ? 'image' : 'all');
+    const isVideoSpace = mediaScope === 'video';
+    const isImageSpace = mediaScope === 'image';
+    const spaceLabel = isVideoSpace ? '视频空间' : (isImageSpace ? '图片空间' : '素材空间');
     const shopKey = `${platform}:${ctx.shopId || 'default'}`;
     const platformInfo = PLATFORM_URLS[platform] || { label: platform.toUpperCase(), publish: '' };
 
@@ -125,9 +192,9 @@
         if (nextId && !FALLBACK_SHOP_IDS.has(nextId)) {
           ctx.shopId = nextId;
           if (latest?.shopName) ctx.shopName = latest.shopName;
-          const titleEl = bar?.barEl?.querySelector?.('.sp-title');
+          const titleEl = bar?.barEl?.querySelector?.('.sb-title');
           if (titleEl) {
-            titleEl.textContent = `${platformInfo.label}素材空间 · ${ctx.shopName}`;
+            titleEl.textContent = `${platformInfo.label} ${spaceLabel} · ${ctx.shopName}`;
           }
         }
       } catch {
@@ -144,6 +211,7 @@
       selectedCoreId: preferredCoreId,
       pack: null,
       packMissing: false,
+      canonicalFolder: '',
       targetFolder: '',
       lockedFolder: '',
       locking: false,
@@ -225,7 +293,7 @@
 
     bar = createShadowBar({
       id: HOST_ID,
-      title: `${platformInfo.label} 素材空间`,
+      title: `${platformInfo.label} ${spaceLabel}`,
       badgeText: '初始化中...',
       badgeTone: 'neutral',
       drawerTitle: `${platformInfo.label} 文件清单与日志`,
@@ -319,13 +387,19 @@
     }
 
     function recomputeDiff({ resetSelection = false } = {}) {
-      const materials = state.pack?.allMaterials || [];
+      const materials = selectScopedPackMaterials(state.pack, mediaScope, isVideoAssetItem);
+      const scopedMappings = filterMappingsForScope(
+        state.mappingsBySha,
+        state.pack,
+        mediaScope,
+        isVideoAssetItem,
+      );
       const scan = state.scanResult;
       const incomplete = isScanIncomplete(scan);
       state.diffResult = computeMaterialDiff(
         materials,
         scan?.ok ? scan.items : null,
-        state.mappingsBySha,
+        scopedMappings,
         {
           scanComplete: Boolean(scan?.ok && !scan.stopped),
           truncated: incomplete,
@@ -547,15 +621,20 @@
       renderBar();
       let lockSucceeded = false;
       try {
-        const patchResp = await sendSwMessage({
-          type: MSG.PACK_DRAFT_PATCH,
-          core_id: state.selectedCoreId,
-          platform,
-          folder_name: detected,
-        });
-        if (patchResp?.ok === false) {
-          pushLog('目录同步失败', `无法同步目录「${detected}」至资料库：${patchResp.error || 'draft_patch_failed'}`, 'warn');
-          return;
+        // 视频空间为单层扁平目录；若草稿或已编译资料包已有核心目录（如 品牌 > BCT0208），避免覆盖其层级路径
+        const shouldSyncDraftFolder = !isVideoSpace || !state.canonicalFolder;
+        if (shouldSyncDraftFolder) {
+          const patchResp = await sendSwMessage({
+            type: MSG.PACK_DRAFT_PATCH,
+            core_id: state.selectedCoreId,
+            platform,
+            folder_name: detected,
+          });
+          if (patchResp?.ok === false) {
+            pushLog('目录同步失败', `无法同步目录「${detected}」至资料库：${patchResp.error || 'draft_patch_failed'}`, 'warn');
+            return;
+          }
+          state.canonicalFolder = detected;
         }
         state.targetFolder = detected;
         state.lockedFolder = detected;
@@ -592,15 +671,24 @@
       state.scanResult = null;
       if (state.selectedCoreId && nextFolder) {
         try {
-          await sendSwMessage({
-            type: MSG.PACK_DRAFT_PATCH,
-            core_id: state.selectedCoreId,
-            platform,
-            folder_name: nextFolder,
-          });
+          if (!isVideoSpace || !state.canonicalFolder) {
+            await sendSwMessage({
+              type: MSG.PACK_DRAFT_PATCH,
+              core_id: state.selectedCoreId,
+              platform,
+              folder_name: nextFolder,
+            });
+            state.canonicalFolder = nextFolder;
+          }
           state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, nextFolder);
           recomputeDiff({ resetSelection: true });
-          pushLog('目标目录', `已保存目标文件夹设置：${nextFolder}`, 'ok');
+          pushLog(
+            '目标目录',
+            isVideoSpace && state.canonicalFolder && state.canonicalFolder !== nextFolder
+              ? `已切换视频空间目标目录为：${nextFolder}（保留资料包核心目录：${state.canonicalFolder}）`
+              : `已保存目标文件夹设置：${nextFolder}`,
+            'ok',
+          );
         } catch (err) {
           pushLog('目标目录', `保存目标文件夹失败：${String(err?.message || err)}`, 'warn');
         }
@@ -621,6 +709,7 @@
       state.scanProgress = { page: 0, found: 0 };
       if (!state.selectedCoreId) {
         state.pack = null;
+        state.canonicalFolder = '';
         state.targetFolder = '';
         state.mappingsBySha = new Map();
         recomputeDiff({ resetSelection: true });
@@ -650,6 +739,7 @@
 
       const isAutoPlaceholderFolder = (name) => /^[A-Za-z0-9-]+_tb_\d+$/i.test(String(name || '').trim());
       const cleanDraftFolder = isAutoPlaceholderFolder(savedDraftFolder) ? '' : savedDraftFolder;
+      state.canonicalFolder = cleanDraftFolder;
 
       if (!hasCompiledPack) {
         state.pack = null;
@@ -668,6 +758,7 @@
           ? ''
           : normalizeFolderPath(state.pack.folderName);
         let initialFolder = cleanDraftFolder || cleanPackFolder;
+        state.canonicalFolder = initialFolder;
         if (initialFolder) {
           state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, initialFolder);
         } else {
@@ -679,9 +770,15 @@
         }
         state.targetFolder = initialFolder;
         recomputeDiff({ resetSelection: true });
+        const scopedCount = selectScopedPackMaterials(state.pack, mediaScope, isVideoAssetItem).length;
+        const countLabel = isVideoSpace
+          ? `共 ${scopedCount} 项视频素材`
+          : isImageSpace
+            ? `共 ${scopedCount} 项图片素材`
+            : `共 ${scopedCount} 项素材`;
         pushLog(
           '加载',
-          `已加载资料包 ${state.pack.coreId} v${state.pack.packVersion}（共 ${state.pack.allMaterials.length} 项素材，核心目录：${state.targetFolder || '待进入子目录并锁定'}）`,
+          `已加载资料包 ${state.pack.coreId} v${state.pack.packVersion}（${countLabel}，核心目录：${state.targetFolder || '待进入子目录并锁定'}）`,
           'ok',
         );
       }
@@ -765,9 +862,10 @@
 
       const targetFolderNow = getEffectiveTargetFolder();
       // 仅针对已勾选且存在旧映射的 sha256 精准调用 MATERIAL_MAPPINGS_CLEAR，绝不误清未勾选文件
+      // 始终传入完整 state.pack.allMaterials，保护未勾选的图片 SHA 绝不被同名视频清理映射
       const shasToClear = collectShasToClearForUpload(
         selectedEntries,
-        state.mappingsBySha,
+        filterMappingsForScope(state.mappingsBySha, state.pack, mediaScope, isVideoAssetItem),
         state.pack.allMaterials,
       );
       if (shasToClear.length > 0) {
@@ -797,12 +895,14 @@
       const itemsToUpload = selectedEntries.map((e) => e.item);
       const totalInPack = diff.summary.total;
       const unselectedCount = Math.max(0, totalInPack - itemsToUpload.length);
+      const uploadedItems = [];
 
       state.uploading = true;
       state.stopRequested = false;
       state.progress = { done: 0, total: itemsToUpload.length, skipped: unselectedCount, failed: 0 };
       renderBar();
 
+      try {
       const supportsBatch = typeof adapter.uploadMaterialBatch === 'function';
       const effectiveBatchSize = supportsBatch ? state.batchSize : 1;
       const queue = buildUploadBatches(itemsToUpload, effectiveBatchSize);
@@ -911,6 +1011,13 @@
                 recordUploadedRemoteItemInScan(pair.item, upRes);
                 state.selectedKeys.delete(getMaterialItemKey(pair.item));
               }
+              uploadedItems.push({
+                role: pair.item.role,
+                filename: pair.item.filename,
+                sha256: pair.item.sha256,
+                remote_id: upRes.remoteId || '',
+                remote_name: upRes.remoteName || '',
+              });
               state.progress.done += 1;
             }
 
@@ -939,6 +1046,13 @@
               recordUploadedRemoteItemInScan(pair.item, upRes);
               state.selectedKeys.delete(getMaterialItemKey(pair.item));
             }
+            uploadedItems.push({
+              role: pair.item.role,
+              filename: pair.item.filename,
+              sha256: pair.item.sha256,
+              remote_id: upRes.remoteId || '',
+              remote_name: upRes.remoteName || '',
+            });
             state.progress.done += 1;
             recomputeDiff({ resetSelection: false });
             pushLog('上传成功', `[${pair.item.role}] ${pair.item.filename} → 远端 ID: ${upRes.remoteId}`, 'ok');
@@ -956,10 +1070,99 @@
         }
       }
 
-      state.uploading = false;
-      recomputeDiff({ resetSelection: false });
-      renderBar();
-      renderDrawer();
+      const diffAfter = recomputeDiff({ resetSelection: false });
+      // 每次素材空间上传结束后向后端按次落盘上传记录；仅当无剩余待补传项且无失败时才标记 completed
+      if ((uploadedItems.length > 0 || state.progress.failed > 0) && state.pack?.coreId) {
+        refreshShopContext();
+        const remainingPending =
+          Number(diffAfter?.summary?.missingRemote || 0) +
+          Number(diffAfter?.summary?.deletedRemote || 0) +
+          Number(diffAfter?.summary?.changedLocal || 0);
+        // 单类型空间仅扫描本类素材：补查另一类素材映射，避免在图片/视频未传齐时误标 completed
+        let unmappedImageCount = 0;
+        let unmappedVideoCount = 0;
+        if (isVideoSpace) {
+          const nonVideoItems = (state.pack?.allMaterials || []).filter((m) => !isVideoAssetItem(m));
+          if (nonVideoItems.length > 0) {
+            const activeFolder = normalizeFolderPath(state.lockedFolder || targetFolderNow || '');
+            const imageCheckFolder = state.canonicalFolder || activeFolder;
+            const imageMappings =
+              imageCheckFolder && imageCheckFolder !== activeFolder
+                ? await fetchFolderScopedMappings(state.pack.coreId, imageCheckFolder)
+                : state.mappingsBySha;
+            unmappedImageCount = countUnmappedMaterials(nonVideoItems, imageMappings);
+          }
+        } else if (isImageSpace) {
+          const videoItems = (state.pack?.allMaterials || []).filter((m) => isVideoAssetItem(m));
+          if (videoItems.length > 0) {
+            const activeFolder = normalizeFolderPath(state.lockedFolder || targetFolderNow || '');
+            // 优先查本地缓存，若存在未映射视频则实时复查一次，感知另一标签页在视频空间刚完成的上传
+            unmappedVideoCount = countUnmappedMaterials(videoItems, state.mappingsBySha);
+            if (unmappedVideoCount > 0 && activeFolder) {
+              const latestMappings = await fetchFolderScopedMappings(state.pack.coreId, activeFolder);
+              unmappedVideoCount = countUnmappedMaterials(videoItems, latestMappings);
+            }
+          }
+        }
+        let uploadStatus = 'completed';
+        if (uploadedItems.length === 0) {
+          uploadStatus = 'failed';
+        } else if (
+          state.progress.failed > 0 ||
+          state.stopRequested ||
+          state.riskBroken ||
+          uploadedItems.length < itemsToUpload.length ||
+          remainingPending > 0 ||
+          unmappedImageCount > 0 ||
+          unmappedVideoCount > 0
+        ) {
+          uploadStatus = 'partial';
+        }
+        const extraParts = [];
+        if (state.progress.failed > 0) extraParts.push(`失败 ${state.progress.failed} 项`);
+        if (remainingPending > 0) {
+          const scopeUnit = isVideoSpace ? '视频' : (isImageSpace ? '图片' : '');
+          extraParts.push(`尚余 ${remainingPending} 项${scopeUnit}待传`);
+        }
+        if (unmappedImageCount > 0) extraParts.push(`尚余 ${unmappedImageCount} 项图片待传`);
+        if (unmappedVideoCount > 0) extraParts.push(`尚余 ${unmappedVideoCount} 项视频待传`);
+        const summaryText =
+          `${spaceLabel}上传 ${uploadedItems.length}/${itemsToUpload.length} 项` +
+          (extraParts.length > 0 ? `（${extraParts.join('，')}）` : '');
+        const recResp = await sendSwMessage({
+          type: MSG.PACK_UPLOAD_RECORD,
+          core_id: state.pack.coreId,
+          platform,
+          upload_type: 'material_upload',
+          shop_id: ctx.shopId || '',
+          shop_name: ctx.shopName || '',
+          folder_name: normalizeFolderPath(
+            (isVideoSpace && state.canonicalFolder) || state.lockedFolder || targetFolderNow || '',
+          ),
+          pack_id: state.pack.packId || '',
+          core_revision: state.pack.coreRevision || 0,
+          pack_manifest_sha256: state.pack.manifestSha256 || '',
+          uploaded_count: uploadedItems.length,
+          total_count: itemsToUpload.length,
+          failed_count: state.progress.failed,
+          status: uploadStatus,
+          page_url: location.href,
+          summary: summaryText,
+          items: uploadedItems,
+        });
+        if (recResp?.ok === false) {
+          pushLog('上传记录', `本次上传记录归档失败：${recResp.error || 'record_upload_failed'}`, 'warn');
+        } else {
+          pushLog('上传记录', `已记录本次上传（${summaryText}）`, uploadStatus === 'failed' ? 'warn' : 'ok');
+        }
+      }
+      } catch (err) {
+        pushLog('上传异常', `上传流程中断：${err?.message || err}`, 'danger');
+      } finally {
+        state.uploading = false;
+        renderBar();
+        renderDrawer();
+      }
     }
 
     async function handleManualRiskReset() {
@@ -1128,7 +1331,17 @@
       // 按角色分组清单
       const groups = groupDiffItemsByRole(diff.items);
       if (groups.length === 0) {
-        children.push(el('div', { className: 'sp-mat-log-item' }, '当前资料包暂无素材文件。'));
+        children.push(
+          el(
+            'div',
+            { className: 'sp-mat-log-item' },
+            isVideoSpace
+              ? '当前资料包暂无视频素材。'
+              : isImageSpace
+                ? '当前资料包暂无图片素材。'
+                : '当前资料包暂无素材文件。',
+          ),
+        );
       } else {
         const groupNodes = groups.map((group) => {
           const groupSelected = group.items.filter((e) => state.selectedKeys.has(e.key)).length;
@@ -1505,7 +1718,7 @@
             ),
           );
         } else {
-          if (typeof adapter.uploadMaterialBatch === 'function') {
+          if (!isVideoSpace && typeof adapter.uploadMaterialBatch === 'function') {
             actionNodes.push(
               el(
                 'select',
@@ -1634,8 +1847,9 @@
 
     // 自动监听拼多多/千牛/京麦素材空间目录切换（扫描翻页和上传期间跳过，避免误解锁）
     let folderSyncTimer = null;
+    const observeRoot = document.body || document.documentElement;
     const folderObserver =
-      typeof MutationObserver !== 'undefined' && document.body
+      typeof MutationObserver !== 'undefined' && observeRoot
         ? new MutationObserver(() => {
             if (state.uploading || state.scanning || isEditingFolderInput()) return;
             if (folderSyncTimer) clearTimeout(folderSyncTimer);
@@ -1665,25 +1879,69 @@
             }, 300);
           })
         : null;
-    folderObserver?.observe(document.body, { childList: true, subtree: true, characterData: true });
+    if (observeRoot) {
+      folderObserver?.observe(observeRoot, { childList: true, subtree: true, characterData: true });
+    }
 
-    // 上传进行中定时刷新进度显示（不触发网络请求）
+    const mountedScope = mediaScope;
+    let lastHref = mountedHref;
+    const handleBeforeUnload = () => cleanupBar({ destroyDom: false });
+    const cleanupBar = ({ destroyDom = false } = {}) => {
+      if (meterTimer) {
+        clearInterval(meterTimer);
+        meterTimer = null;
+      }
+      if (folderSyncTimer) {
+        clearTimeout(folderSyncTimer);
+        folderSyncTimer = null;
+      }
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      folderObserver?.disconnect();
+      sentinel.stop();
+      featureGate?.destroy?.();
+      if (destroyDom) {
+        bar?.destroy?.();
+        window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
+      }
+    };
+
+    // 若初始化 await 期间已发生 SPA 路由切换，立刻按最新 URL 卸载/重建
+    const checkRouteChange = () => {
+      if (location.href === lastHref) return false;
+      lastHref = location.href;
+      const nextPlatform = detectPlatformFromUrl(lastHref);
+      const nextScope = detectMediaScopeFromUrl(lastHref);
+      if (nextPlatform !== platform || nextScope !== mountedScope) {
+        state.stopRequested = true;
+        state.scanStopRequested = true;
+        cleanupBar({ destroyDom: true });
+        if (nextPlatform) {
+          window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = true;
+          initMaterialBar().catch((err) => {
+            window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
+            console.error('[material_bar] 路由切换重建失败:', err);
+          });
+        }
+        return true;
+      }
+      return false;
+    };
+    if (checkRouteChange()) return;
+
+    // 定时刷新上传进度 + 监听千牛 SPA 路由切换（离开素材空间立即卸载，图片/视频空间互切则按新作用域重建）
     meterTimer = setInterval(() => {
+      if (checkRouteChange()) return;
       if (isEditingFolderInput()) return;
       if (state.uploading) {
         renderBar();
       }
     }, 500);
 
-    window.addEventListener('beforeunload', () => {
-      if (meterTimer) clearInterval(meterTimer);
-      if (folderSyncTimer) clearTimeout(folderSyncTimer);
-      folderObserver?.disconnect();
-      sentinel.stop();
-    });
+    window.addEventListener('beforeunload', handleBeforeUnload);
   }
 
   initMaterialBar().catch((err) => {
+    window.__PDD_EXT_MATERIAL_BAR_MOUNTED__ = false;
     console.error('[material_bar] 初始化失败:', err);
   });
 })();

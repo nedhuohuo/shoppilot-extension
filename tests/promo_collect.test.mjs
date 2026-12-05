@@ -174,10 +174,25 @@ test('指标数值与日期解析：千分位 / 货币 / 百分号 / 万 / 空�
   assert.equal(metrics.normalizeMetricValue('roi', '3.21').value, 3.21);
   assert.equal(metrics.matchMetricKey('花费(元)'), 'cost');
   assert.equal(metrics.matchMetricKey('点击率 ⓘ'), 'ctr');
+  assert.equal(metrics.matchMetricKey('展现量\ue679'), 'impressions');
   assert.equal(metrics.matchMetricKey('净交易额(元)'), 'net_gmv');
   assert.equal(metrics.matchMetricKey('交易额结算率'), 'gmv_settle_rate');
   assert.equal(metrics.normalizeMetricValue('gmv_settle_rate', '94.58%').value, 0.9458);
-  assert.equal(metrics.matchMetricKey('直接成交金额'), null);
+  assert.equal(metrics.matchMetricKey('直接成交金额'), 'direct_gmv');
+  assert.equal(metrics.matchMetricKey('千次展现花费'), null);
+  // 严禁跨行/跨空格拼接两个数值，且周期对比单元格能准确提取本期主值
+  assert.equal(metrics.parseMetricNumber('873\n873').ok, false);
+  assert.equal(metrics.parseMetricNumber('10 20').ok, false);
+  assert.equal(metrics.extractPrimaryMetricText('11,695+706%\n1,450'), '11,695');
+  assert.equal(metrics.extractPrimaryMetricText('4.01%-24%\n5.29%'), '4.01%');
+  assert.equal(metrics.extractPrimaryMetricText('1,234 ↑12%'), '1,234');
+  assert.equal(metrics.extractPrimaryMetricText('1,234↓5.2%'), '1,234');
+  assert.equal(metrics.extractPrimaryMetricText('873\n873'), '873');
+  assert.equal(metrics.extractPrimaryMetricText('873\r873'), '873');
+  assert.equal(metrics.extractPrimaryMetricText('0\n1'), '0');
+  assert.equal(metrics.extractPrimaryMetricText('-12.5%'), '-12.5%');
+  assert.equal(metrics.parseMetricNumber('¥\u00a012.30').value, 12.3);
+  assert.equal(metrics.normalizeMetricValue('ctr', '12.3\u00a0%').value, 0.123);
   assert.equal(metrics.parseStatDate('2026/11/20 周五'), '2026-11-20');
   assert.equal(metrics.parseStatDate('20261120'), '2026-11-20');
   assert.equal(metrics.parseStatDate('2026年11月3日'), '2026-11-03');
@@ -187,11 +202,11 @@ test('指标数值与日期解析：千分位 / 货币 / 百分号 / 万 / 空�
 
 test('表格行构建：日期 + 计划列、跳过合计行、单元格内 ID、缺日期需人工确认', () => {
   const table = {
-    headers: ['日期', '计划名称', '展现量', '点击量', '花费(元)', '点击率', '总成交金额', '直接成交金额'],
+    headers: ['日期', '计划名称', '展现量', '点击量', '花费(元)', '点击率', '总成交金额', '直接成交金额', '千次展现花费'],
     rows: [
-      ['合计', '', '3,000', '30', '100.00', '1.00%', '500', '400'],
-      ['2026-11-20', '计划A\nID: 778899', '1,000', '10', '40.5', '1.00%', '200', '150'],
-      ['2026-11-21', '计划B', '2,000', '20', '-', '1.00%', '300', '250'],
+      ['合计', '', '3,000', '30', '100.00', '1.00%', '500', '400', '33.3'],
+      ['2026-11-20', '计划A\nID: 778899', '1,000', '10', '40.5', '1.00%', '200', '150', '40.5'],
+      ['2026-11-21', '计划B', '2,000', '20', '-', '1.00%', '300', '250', '20.0'],
     ],
   };
   const res = builder.buildRecordsFromTable(table, { entityKind: 'campaign' });
@@ -202,11 +217,11 @@ test('表格行构建：日期 + 计划列、跳过合计行、单元格内 ID�
     stat_date: '2026-11-20',
     entity_id: '778899',
     entity_name: '计划A',
-    metrics: { impressions: 1000, clicks: 10, cost: 40.5, ctr: 0.01, gmv: 200 },
-    extra: { 直接成交金额: '150' },
+    metrics: { impressions: 1000, clicks: 10, cost: 40.5, ctr: 0.01, gmv: 200, direct_gmv: 150 },
+    extra: { 千次展现花费: '40.5' },
   });
   assert.equal(res.records[1].metrics.cost, null);
-  assert.deepEqual(res.unmappedHeaders, ['直接成交金额']);
+  assert.deepEqual(res.unmappedHeaders, ['千次展现花费']);
 
   const noDate = builder.buildRecordsFromTable({ headers: ['展现量', '花费'], rows: [['1', '2']] }, { entityKind: 'account' });
   assert.equal(noDate.error, builder.BUILD_ERRORS.NEED_DATE);
@@ -220,6 +235,33 @@ test('表格行构建：日期 + 计划列、跳过合计行、单元格内 ID�
   assert.equal(builder.inferEntityKindFromHeaders(table.headers), 'campaign');
   assert.equal(builder.inferEntityKindFromHeaders(['日期', '商品名称', '花费', '计划名称']), 'item');
   assert.equal(builder.inferEntityKindFromHeaders(['日期', '花费', '点击量']), 'account');
+
+  // 阿里妈妈万相台「周期对比」多行单元格：不拼接对比期数字、正确剥离 +706% / -24% 涨跌幅
+  const alimamaCompare = builder.buildRecordsFromTable(
+    {
+      headers: ['日期', '展现量', '点击量', '花费(元)', '点击率', '总成交金额(元)', '总成交笔数'],
+      rows: [
+        ['2026-11-15', '11,695+706%\n1,450', '331+562%\n50', '111.44+96%\n56.59', '2.83%-17%\n3.45%', '245.55-44%\n439.47', '3+200%\n1'],
+        ['2026-11-26', '873\n873', '36+2%\n35', '14.31+2%\n13.93', '4.12%+2%\n4.01%', '132.51\n0.00', '1\n0'],
+        ['2026-11-28', '725-37%\n1,161', '42+5%\n40', '13.98+5%\n13.27', '5.79%+67%\n3.45%', '0.00\n61.41', '0\n1'],
+      ],
+    },
+    { entityKind: 'account' },
+  );
+  assert.equal(alimamaCompare.error, null);
+  assert.equal(alimamaCompare.records.length, 3);
+  assert.deepEqual(alimamaCompare.warnings, []);
+  assert.deepEqual(alimamaCompare.records[0].metrics, {
+    impressions: 11695,
+    clicks: 331,
+    cost: 111.44,
+    ctr: 0.0283,
+    gmv: 245.55,
+    orders: 3,
+  });
+  assert.equal(alimamaCompare.records[1].metrics.impressions, 873);
+  assert.equal(alimamaCompare.records[1].metrics.orders, 1);
+  assert.equal(alimamaCompare.records[2].metrics.orders, 0);
 });
 
 test('翻页累积去重与被动接口捕获 JSON 行构建', () => {
@@ -471,6 +513,14 @@ test('店铺识别：支持拼多多 data-part=mallName、手动确认优先于�
     shop_name: '千万里户外运动',
     source: 'dom',
   });
+  const tbUser = h('div', { 'mx-view': 'cross-template/views/pages/layout/user?bizCode=universalBP' });
+  tbUser.innerText = 'tb677295860823\nID：10913284842';
+  const tbDoc = h('body', {}, tbUser);
+  assert.deepEqual(shopCtx.detectShopFromDom(tbDoc, specs.getPromoPlatform('tb')), {
+    shop_id: '',
+    shop_name: 'tb677295860823',
+    source: 'dom',
+  });
   assert.equal(shopCtx.resolveShopContext({ override: { shop_name: '手填店' }, detected }).source, 'manual');
   assert.equal(shopCtx.resolveShopContext({ detected }).shop_id, '556677');
   assert.equal(shopCtx.hasShopIdentity(shopCtx.resolveShopContext({})), false);
@@ -659,6 +709,17 @@ test('采集控制器：缺日期提示人工填写、未识别店铺不试算�
   assert.match(st.error, /店铺/);
   assert.equal(sent.filter((m) => m.type === MSG.PROMO_INGEST).length, 0, '无店铺身份不得提交');
 
+  // 首次确认店铺时保留本页缓冲并自动试算；随后切换到另一店铺时必须清空缓冲防跨店混存
+  await collector.setShop({ shop_name: '万相台旗舰店', source: 'manual' });
+  st = collector.getState();
+  assert.equal(st.buffer.length, 1, '首次确认店铺应保留当前页已缓冲行');
+  assert.equal(st.preview?.would_insert, 1, '确认店铺后应自动触发试算');
+  assert.equal(st.error, '');
+  await collector.setShop({ shop_name: '另一家店铺', source: 'manual' });
+  st = collector.getState();
+  assert.equal(st.buffer.length, 0, '切换不同已确认店铺必须清空缓冲');
+  assert.equal(st.preview, null);
+
   const blockedBackend = makeFakeBackend({ riskBroken: true });
   const c2 = createPromoCollector({
     platform: 'tb',
@@ -670,6 +731,109 @@ test('采集控制器：缺日期提示人工填写、未识别店铺不试算�
   });
   await c2.collectCurrentPage();
   assert.equal(c2.getState().status, PROMO_STATES.BLOCKED);
+});
+
+test('采集控制器边界保护：熔断不被切店解除、乱序响应不串店、失败后重试恢复、双击不重入', async () => {
+  // 1. 熔断状态下调用 setShop 不得解除 BLOCKED 或清空原因，也不得触发试算
+  const b1 = makeFakeBackend();
+  const cBlocked = createPromoCollector({
+    platform: 'tb',
+    sendMessage: b1.sendMessage,
+    readPage: () => ({
+      url: 'https://one.alimama.com/index.html#!/report/account',
+      table: { headers: ['日期', '展现量', '花费'], rows: [['2026-11-25', '100', '10']] },
+    }),
+  });
+  await cBlocked.collectCurrentPage();
+  cBlocked.block('命中滑块');
+  await cBlocked.setShop({ shop_name: '店铺A', source: 'manual' });
+  assert.equal(cBlocked.getState().status, PROMO_STATES.BLOCKED);
+  assert.equal(cBlocked.getState().error, '命中滑块');
+  assert.equal(b1.sent.filter((m) => m.type === MSG.PROMO_INGEST).length, 0);
+
+  // 2. 快速切换店铺与并发试算乱序返回：旧店铺响应不得污染新店铺状态
+  const pendingPlans = [];
+  let resolveSlowPreview;
+  const raceCollector = createPromoCollector({
+    platform: 'tb',
+    sendMessage: async (msg) => {
+      if (msg.type === MSG.RISK_GET_STATE) return { ok: true, data: { breaks: {} } };
+      if (msg.type === MSG.PROMO_PLAN) {
+        return await new Promise((resolve) => pendingPlans.push({ shop: msg.payload.shop_name, resolve }));
+      }
+      if (msg.type === MSG.PROMO_INGEST) {
+        return await new Promise((resolve) => {
+          resolveSlowPreview = () => resolve({ ok: true, data: { accepted: 1, would_insert: 1, shop: { dir_name: msg.payload.shop.shop_name } } });
+        });
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+    readPage: () => ({
+      url: 'https://one.alimama.com/index.html#!/report/account',
+      table: { headers: ['日期', '展现量', '花费'], rows: [['2026-11-25', '100', '10']] },
+    }),
+    initialShop: { shop_name: '店铺A', source: 'manual' },
+  });
+  const pCollect = raceCollector.collectCurrentPage();
+  await new Promise((r) => setTimeout(r, 0));
+  const pSwitchB = raceCollector.setShop({ shop_name: '店铺B', source: 'manual' });
+  const pSwitchC = raceCollector.setShop({ shop_name: '店铺C', source: 'manual' });
+  // 先返回店铺C，再延迟返回旧的店铺B和店铺A试算
+  const planC = pendingPlans.find((p) => p.shop === '店铺C');
+  const planB = pendingPlans.find((p) => p.shop === '店铺B');
+  planC.resolve({ ok: true, data: { shop: { shop_name: '店铺C' }, scope: { summary: 'C' } } });
+  planB.resolve({ ok: true, data: { shop: { shop_name: '店铺B' }, scope: { summary: 'B' } } });
+  resolveSlowPreview();
+  await Promise.all([pCollect, pSwitchB, pSwitchC]);
+  assert.equal(raceCollector.getState().shop.shop_name, '店铺C');
+  assert.equal(raceCollector.getState().plan?.scope?.summary, 'C', '旧店铺 plan 不得覆盖当前店铺');
+  assert.equal(raceCollector.getState().preview, null, '切店后旧店铺试算响应必须丢弃');
+
+  // 3. 首次保存店铺时 plan 失败，恢复后重点保存同一店铺可自动补跑试算；同时清除 ERROR 状态
+  let failPlan = true;
+  const retryCollector = createPromoCollector({
+    platform: 'tb',
+    sendMessage: async (msg) => {
+      if (msg.type === MSG.RISK_GET_STATE) return { ok: true, data: { breaks: {} } };
+      if (msg.type === MSG.PROMO_PLAN) {
+        if (failPlan) return { ok: false, error: 'network_down' };
+        return { ok: true, data: { scope: { today: '2026-11-28', missing: [], stale: [], summary: 'ok' } } };
+      }
+      if (msg.type === MSG.PROMO_INGEST) {
+        return { ok: true, data: { accepted: 1, would_insert: 1, would_update: 0, skipped_settled: 0 } };
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+    readPage: () => ({
+      url: 'https://one.alimama.com/index.html#!/report/account',
+      table: { headers: ['日期', '展现量', '花费'], rows: [['2026-11-25', '100', '10']] },
+    }),
+  });
+  await retryCollector.collectCurrentPage();
+  await retryCollector.setShop({ shop_name: '重试店', source: 'manual' });
+  assert.equal(retryCollector.getState().preview, null);
+  failPlan = false;
+  await retryCollector.setShop({ shop_name: '重试店', source: 'manual' });
+  assert.equal(retryCollector.getState().preview?.would_insert, 1, '恢复后重试保存同一店铺应自动试算');
+  assert.equal(retryCollector.getState().status, PROMO_STATES.READY);
+
+  // 4. 快速双击「采集当前页」同步防重入，不重复计数或误报 repeatNote
+  const b4 = makeFakeBackend();
+  const dblCollector = createPromoCollector({
+    platform: 'tb',
+    sendMessage: async (msg) => {
+      await new Promise((r) => setTimeout(r, 10));
+      return b4.sendMessage(msg);
+    },
+    readPage: () => ({
+      url: 'https://one.alimama.com/index.html#!/report/account',
+      table: { headers: ['日期', '展现量', '花费'], rows: [['2026-11-25', '100', '10']] },
+    }),
+    initialShop: { shop_name: '双击店', source: 'dom' },
+  });
+  await Promise.all([dblCollector.collectCurrentPage(), dblCollector.collectCurrentPage()]);
+  assert.equal(dblCollector.getState().captureCount, 1);
+  assert.equal(dblCollector.getState().lastExtract?.added, 1);
 });
 
 test('侧边栏推广向导：展示覆盖 / 自动识别店铺与手动切换 / 导入试算确认 / 打开报表下载页回调', () => {
@@ -715,6 +879,149 @@ test('侧边栏推广向导：展示覆盖 / 自动识别店铺与手动切换 /
   const confirmBtn = findAll(card, (n) => n.tagName === 'BUTTON' && n.textContent === '确认入库 63 行')[0];
   confirmBtn.dispatch('click');
   assert.equal(confirmed, 1);
+});
+
+test('scope_view: 透传平台出数延迟天数与最新可采日期', () => {
+  const tbItem = {
+    dataset: { dataset_id: 'tb.item_daily', label: '推广宝贝 · 分日', entity_kind: 'item', settle_days: 3, available_lag_days: 4 },
+    scope: {
+      today: '2026-12-01',
+      settle_days: 3,
+      available_lag_days: 4,
+      window: { start: '2026-10-29', end: '2026-11-27', days: 30 },
+      status: 'up_to_date',
+      missing_days: 0,
+      stale_days: 0,
+      fresh_unsettled_days: 0,
+      recommended: null,
+    },
+    coverage: { days: 30, first_date: '2026-10-29', last_date: '2026-11-27', record_count: 100 },
+  };
+  const view = scopeView.buildDatasetStatusView(tbItem, { today: '2026-12-01' });
+  assert.equal(view.availableLagDays, 4);
+  assert.equal(view.latestAvailableDate, '2026-11-27');
+  const action = scopeView.summarizeActionPlan({ datasets: [tbItem], activeSpecId: 'tb.item_daily', today: '2026-12-01' });
+  assert.equal(action.needsCollect, false);
+  assert.equal(action.availableLagDays, 4);
+  assert.equal(action.latestAvailableDate, '2026-11-27');
+});
+
+test('shop_context 与 record_builder：工作台目标店铺对齐、重复建店预警、万相台别名与策略扩展列保留', () => {
+  const hint = shopCtx.parseTargetHint(
+    {
+      source_id: 'tb.promo',
+      start: '2026-11-02',
+      end: '2026-11-27',
+      shop_key: 'tb:n_c701a17575b1',
+      shop_name: 'Rhinowalk犀牛漫步骑行馆',
+      ts: 1000,
+    },
+    'tb.promo',
+    { now: 5000 },
+  );
+  assert.equal(hint.shop_key, 'tb:n_c701a17575b1');
+  assert.equal(hint.shop_name, 'Rhinowalk犀牛漫步骑行馆');
+
+  const resolvedFromKey = shopCtx.findTargetHintShop(
+    { start: '2026-11-02', end: '2026-11-27', shop_key: 'tb:n_c701a17575b1', shop_name: '', shop_id: '' },
+    [{ shop_key: 'tb:n_c701a17575b1', shop_name: 'Rhinowalk犀牛漫步骑行馆', shop_id: '' }],
+  );
+  assert.equal(resolvedFromKey.shop_name, 'Rhinowalk犀牛漫步骑行馆');
+
+  // 仅自动识别到未知店铺名且同平台已有其他店铺时触发防分裂预警
+  const splitWarn = shopCtx.findSplitShopWarning({
+    shop: { shop_name: 'tb677295860823', shop_id: '', source: 'dom' },
+    shopKnown: false,
+    knownShops: [{ shop_key: 'tb:n_c701a17575b1', shop_name: 'Rhinowalk犀牛漫步骑行馆' }],
+  });
+  assert.ok(splitWarn);
+  assert.equal(splitWarn.detectedLabel, 'tb677295860823');
+  assert.equal(
+    shopCtx.findSplitShopWarning({
+      shop: { shop_name: 'Rhinowalk犀牛漫步骑行馆', shop_id: '', source: 'manual' },
+      shopKnown: false,
+      knownShops: [{ shop_key: 'tb:n_c701a17575b1', shop_name: 'Rhinowalk犀牛漫步骑行馆' }],
+    }),
+    null,
+  );
+  assert.equal(
+    shopCtx.findSplitShopWarning({
+      shop: { shop_name: 'tb677295860823', shop_id: '', source: 'dom' },
+      shopKnown: true,
+      knownShops: [{ shop_key: 'tb:n_a4577450c470', shop_name: 'tb677295860823' }],
+    }),
+    null,
+  );
+
+  // 万相台新增指标别名 + 跳过 50 个空列后依然完整保留推广策略扩展列
+  const emptyHeaders = Array.from({ length: 50 }, (_, i) => `空白列${i}`);
+  const built = builder.buildRecordsFromTable(
+    {
+      headers: ['日期', '宝贝ID', '宝贝名称', '花费', '直接成交金额', '总加购数', '宝贝收藏数', '成交转化率', ...emptyHeaders, '推广场景', '出价方式', '千次展现花费'],
+      rows: [['2026-11-27', '1095083301283', '车头包', '48.00', '240.00', '15', '8', '8.33%', ...Array(50).fill('-'), '全站推广', '控投产比', '40.00']],
+    },
+    { entityKind: 'item' },
+  );
+  assert.equal(built.error, null);
+  assert.equal(built.records[0].metrics.direct_gmv, 240);
+  assert.equal(built.records[0].metrics.cart_adds, 15);
+  assert.equal(built.records[0].metrics.favorites, 8);
+  assert.equal(built.records[0].metrics.conversion_rate, 0.0833);
+  assert.equal(built.records[0].extra['推广场景'], '全站推广');
+  assert.equal(built.records[0].extra['出价方式'], '控投产比');
+  assert.equal(built.records[0].extra['千次展现花费'], '40.00');
+});
+
+test('promo_collector (P0-3) & matchesShopIdentity (P0-2): 试算中切店/切表不卡死在 PREVIEWING，且合并仅匹配来源店', async () => {
+  let resolveDryRun;
+  const dryRunPromise = new Promise((resolve) => {
+    resolveDryRun = resolve;
+  });
+  const collector = createPromoCollector({
+    platform: 'tb',
+    initialSpecId: 'tb.account_daily',
+    initialShop: { shop_id: 's_a', shop_name: '店铺A', source: 'manual' },
+    sendMessage: async (msg) => {
+      if (msg.type === MSG.PROMO_PLAN) {
+        return { ok: true, data: { dataset: msg.payload.dataset, missing_dates: [] } };
+      }
+      if (msg.type === MSG.RISK_GET_STATE) {
+        return { ok: true, data: { breaks: {} } };
+      }
+      if (msg.type === MSG.PROMO_INGEST && msg.payload?.dry_run) {
+        return dryRunPromise;
+      }
+      return { ok: true, data: {} };
+    },
+    readPage: async () => ({
+      url: 'https://one.alimama.com/',
+      title: '万相台',
+      table: {
+        headers: ['日期', '花费'],
+        rows: [['2026-12-01', '10']],
+      },
+    }),
+  });
+
+  const collectTask = collector.collectCurrentPage();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(collector.getState().status, PROMO_STATES.PREVIEWING);
+
+  // 试算在途期间切换店铺 -> 必须立即复位为 READY，旧试算返回后不得重新锁死
+  await collector.setShop({ shop_id: 's_b', shop_name: '店铺B', source: 'manual' });
+  assert.equal(collector.getState().status, PROMO_STATES.READY);
+  resolveDryRun({ ok: true, data: { inserted: 1, updated: 0 } });
+  await collectTask;
+  assert.equal(collector.getState().status, PROMO_STATES.READY);
+  assert.equal(collector.getState().preview, null);
+
+  // matchesShopIdentity 精准区分来源店与同平台其他店
+  const sourceShop = { shop_key: 'tb:dup', shop_id: 'old_1', shop_name: '犀牛重复店' };
+  assert.equal(shopCtx.matchesShopIdentity({ shop_id: 'old_1', shop_name: '' }, sourceShop), true);
+  assert.equal(shopCtx.matchesShopIdentity({ shop_id: '', shop_name: '犀牛重复店' }, sourceShop), true);
+  assert.equal(shopCtx.matchesShopIdentity({ shop_id: 'other_2', shop_name: '无关B店' }, sourceShop), false);
+  assert.equal(shopCtx.matchesShopIdentity({ shop_id: 'main_9', shop_name: '犀牛重复店' }, sourceShop), false);
+  assert.equal(shopCtx.matchesShopIdentity({ shop_id: '', shop_name: '犀牛重复店' }, sourceShop, { currentShopKey: 'tb:main' }), false);
 });
 
 test('推广模块静态安全检查：禁止 innerHTML，manifest 已登记推广页注入', () => {

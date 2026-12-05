@@ -131,6 +131,7 @@ function buildViewForSource(spec, sourceData, today) {
       label: sourceData?.label || spec.label,
       entity_kind: 'account',
       settle_days: sourceData?.settle_days ?? spec.settleDays ?? 0,
+      available_lag_days: sourceData?.available_lag_days ?? sourceData?.scope?.available_lag_days ?? 1,
     },
     scope: sourceData?.scope || null,
     coverage: sourceData?.coverage || {},
@@ -143,6 +144,10 @@ function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onTogg
   const badge = deriveBinarySourceBadge(v);
   const expanded = hubState.expandedSourceId === spec.id;
   const needLine = formatSourceNeedLine(v);
+  const lagNote =
+    v.availableLagDays > 1 && v.latestAvailableDate
+      ? `平台延迟：最新可采至 ${v.latestAvailableDate}，更近日期暂采不到属正常`
+      : '';
 
   return el(
     'div',
@@ -157,6 +162,7 @@ function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onTogg
     v.have.hasData && v.have.breakdown ? el('div', { className: 'sp-muted' }, v.have.breakdown) : null,
     v.have.gapsText ? el('div', { className: 'sp-promo-gap' }, v.have.gapsText) : null,
     el('div', { className: 'sp-muted' }, needLine),
+    lagNote ? el('div', { className: 'sp-muted' }, lagNote) : null,
     expanded ? renderFlowChain(spec) : null,
     el(
       'div',

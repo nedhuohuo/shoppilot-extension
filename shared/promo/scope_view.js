@@ -121,6 +121,8 @@ export function buildDatasetStatusView(item, { today = '' } = {}) {
   const effectiveToday = today || scope?.today || '';
   const entityKind = ds.entity_kind || 'account';
   const settleDays = scope?.settle_days ?? ds.settle_days ?? 0;
+  const availableLagDays = Math.max(1, Number(scope?.available_lag_days ?? ds.available_lag_days ?? 1));
+  const latestAvailableDate = String(scope?.window?.end || '');
 
   const missingDays = Number(scope?.missing_days || 0);
   const staleDays = Number(scope?.stale_days || 0);
@@ -193,6 +195,8 @@ export function buildDatasetStatusView(item, { today = '' } = {}) {
     label: ds.label || ds.dataset_id || '',
     entityKind,
     settleDays,
+    availableLagDays,
+    latestAvailableDate,
     pill,
     have: {
       hasData: days > 0,
@@ -267,6 +271,8 @@ export function summarizeActionPlan({
       freshUnsettledRanges: [],
       freshUnsettledDays: 0,
       settleDays: 0,
+      availableLagDays: 1,
+      latestAvailableDate: '',
       settledInRecommended: 0,
       backfillHint: '',
       otherDatasetsNote: '',
@@ -308,6 +314,8 @@ export function summarizeActionPlan({
     const missingDays = missingDates.size;
     const staleDays = staleDates.size;
     const freshUnsettledDays = freshDates.size;
+    const maxLagDays = Math.max(1, ...views.map((v) => v.view.availableLagDays || 1));
+    const latestAvail = views.find((v) => v.view.availableLagDays === maxLagDays && v.view.latestAvailableDate)?.view.latestAvailableDate || '';
 
     if (!needing.length) {
       const mergedBackfill = compressDateStrings([...backfillDates]);
@@ -334,6 +342,8 @@ export function summarizeActionPlan({
         freshUnsettledRanges,
         freshUnsettledDays,
         settleDays,
+        availableLagDays: maxLagDays,
+        latestAvailableDate: latestAvail,
         settledInRecommended: 0,
         backfillHint,
         otherDatasetsNote: '',
@@ -390,6 +400,8 @@ export function summarizeActionPlan({
       freshUnsettledRanges,
       freshUnsettledDays,
       settleDays,
+      availableLagDays: maxLagDays,
+      latestAvailableDate: latestAvail,
       settledInRecommended: maxSettledInRec,
       backfillHint,
       otherDatasetsNote: '',
@@ -404,6 +416,8 @@ export function summarizeActionPlan({
     const anyMissing = needing.some((v) => v.view.need.missingDays > 0);
     const totalFresh = Math.max(0, ...views.map((v) => v.view.need.freshUnsettledDays));
     const maxSettle = Math.max(0, ...views.map((v) => v.view.settleDays));
+    const maxLagDays = Math.max(1, ...views.map((v) => v.view.availableLagDays || 1));
+    const latestAvail = views.find((v) => v.view.availableLagDays === maxLagDays && v.view.latestAvailableDate)?.view.latestAvailableDate || '';
     if (!needing.length) {
       return {
         needsCollect: false,
@@ -421,6 +435,8 @@ export function summarizeActionPlan({
         freshUnsettledRanges: [],
         freshUnsettledDays: totalFresh,
         settleDays: maxSettle,
+        availableLagDays: maxLagDays,
+        latestAvailableDate: latestAvail,
         settledInRecommended: 0,
         backfillHint: '',
         otherDatasetsNote: '',
@@ -444,6 +460,8 @@ export function summarizeActionPlan({
       freshUnsettledRanges: [],
       freshUnsettledDays: 0,
       settleDays: maxSettle,
+      availableLagDays: maxLagDays,
+      latestAvailableDate: latestAvail,
       settledInRecommended: 0,
       backfillHint: '',
       otherDatasetsNote: '',
@@ -485,6 +503,8 @@ export function summarizeActionPlan({
       freshUnsettledRanges: view.need.freshUnsettled,
       freshUnsettledDays: view.need.freshUnsettledDays,
       settleDays: view.settleDays,
+      availableLagDays: view.availableLagDays,
+      latestAvailableDate: view.latestAvailableDate,
       settledInRecommended: 0,
       backfillHint,
       otherDatasetsNote,
@@ -518,6 +538,8 @@ export function summarizeActionPlan({
     freshUnsettledRanges: view.need.freshUnsettled,
     freshUnsettledDays: view.need.freshUnsettledDays,
     settleDays: view.settleDays,
+    availableLagDays: view.availableLagDays,
+    latestAvailableDate: view.latestAvailableDate,
     settledInRecommended: view.need.settledInRecommended,
     backfillHint,
     otherDatasetsNote,

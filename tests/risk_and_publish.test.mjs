@@ -1545,12 +1545,11 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
     assert.equal(videoStepRes.skipped, true);
     assert.match(videoStepRes.reason, /下一步，完善商品信息/);
 
-    // 2. 第一步前置页调用 injectImagesFromSpace：切到真实目录 -> 带空格搜 0 条 -> 自动去空格补搜命中 5 张主图 -> SKU/详情不报红错
+    // 2. 第一步前置页调用 injectImagesFromSpace：切到真实目录 -> 直接在锁定目录实时列表去空格匹配命中 5 张主图（零全局搜索防串图）-> SKU/详情不报红错
     const imgRes = await adapter.injectImagesFromSpace(doc, normalizedOnce, mappings, gate, 'pdd:s1');
     assert.equal(imgRes.ok, true, `预期成功选主图并友好跳过未展开区块，实际：${JSON.stringify(imgRes.steps)}`);
     assert.ok(clickedFolders.includes('示例品牌车前包BCT0210-0211'), '应精准定位到目标子目录');
-    assert.ok(searchHistory.includes('BCT0210 BCT0211_主图1-1'), '首轮先搜原始公共前缀');
-    assert.ok(searchHistory.includes('BCT0210BCT0211_主图1-1'), '0 命中后自动补搜去空格版本');
+    assert.deepEqual(searchHistory, [], '已在目录树锁定目标目录时严禁触发弹窗全局搜索');
     assert.equal(imgRes.injected.main, 5);
     assert.equal(selectedFiles.length, 5);
     assert.match(imgRes.reason, /下一步，完善商品信息/);
@@ -1717,8 +1716,7 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
     assert.equal(imgRes.ok, true);
     assert.equal(imgRes.injected.main, 5);
     assert.equal(selectedFiles.length, 5);
-    assert.ok(!searchHistory.includes('主图'), '绝不允许裸搜「主图」污染全店旧图');
-    assert.ok(searchHistory.includes(''), '精准搜 0 命中后必须清空搜索框切回专属目录实时列表');
+    assert.deepEqual(searchHistory, [], '已锁定目录直接翻页扫描实时列表，零搜索索引依赖且绝不触发全局搜索');
   });
 
   it('实测回归（拼多多异步清空原空框 + 无 placeholder 已确认规格卡片）：不再过早误报校验拒绝且精准写入 4 行价库', async () => {
@@ -2411,12 +2409,7 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
     assert.equal(imgRes.injected.detail, 1);
     assert.equal(cropClicks, 0, '绝不得误点裁剪按钮');
     assert.equal(confirmClicks, 4, '主图(1) + SKU逐行(2) + 详情图(1) 均应点击「确认」');
-    assert.deepEqual(searchQueries, [
-      'BCT0208_主图1-1',
-      'BCT0208_SKU图_01_咖啡色',
-      'BCT0208_SKU图_02_慵懒黑',
-      'BCT0208_详情图_01',
-    ]);
+    assert.deepEqual(searchQueries, [], '已锁定目录树节点时直接扫描当前目录卡片，绝不触发全局搜索');
     assert.deepEqual(checkedFiles, [
       'BCT0208_主图1-1_01.jpeg',
       'BCT0208_主图1-1_02.jpeg',
@@ -3385,6 +3378,528 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
       globalThis.MouseEvent = origMouseEvent;
     }
   });
+
+  it('同型号跨目录严格隔离：同名子目录按完整父路径定位、等待异步刷新不选旧目录同名脏卡片、且禁用全局搜索', async () => {
+    const adapter = createPddAdapter();
+    const { gate } = createFakeGate();
+    const origWindow = globalThis.window;
+    const origMouseEvent = globalThis.MouseEvent;
+
+    try {
+      globalThis.window = {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', transform: 'none' }),
+      };
+      globalThis.MouseEvent = class FakeMouseEvent extends globalThis.Event {
+        constructor(type, opts = {}) {
+          super(type, opts);
+        }
+      };
+
+      const sha = '1'.repeat(64);
+      const pickedUrls = [];
+      const searchQueries = [];
+      let brandBExpanded = false;
+      let activeModal = null;
+
+      const makeCard = (fname, url) => {
+        const cb = h('input', { type: 'checkbox' });
+        const card = h('div', { 'data-testid': 'picker-asset-item', 'data-filename': fname }, [
+          h('img', { src: url }),
+          cb,
+          h('span', { text: fname }),
+        ]);
+        cb._onClick = () => {
+          cb.checked = true;
+          card.className = 'CAD_beastCardChecked';
+          pickedUrls.push(url);
+        };
+        return card;
+      };
+
+      const openModal = () => {
+        const cardBox = h('div', { className: 'card-box' }, []);
+        const mountCards = (list) => {
+          for (const c of list) c.parentElement = cardBox;
+          cardBox.children = list;
+        };
+        // 初始停留在「品牌A > BCT0208」，首屏含与品牌B完全同名的 BCT0208_主图1-1_01.jpeg
+        mountCards([makeCard('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/brandA_old_01.jpeg')]);
+
+        const leafAContent = h('div', { className: 'Tree_contentWrapper Tree_treeSelected' }, [
+          h('span', { className: 'Tree_labelWrapper', text: 'BCT0208' }),
+        ]);
+        const leafANode = h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, [leafAContent]);
+        const brandANode = h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, [
+          h('div', { className: 'Tree_contentWrapper' }, [h('span', { className: 'Tree_labelWrapper', text: '品牌A' })]),
+          h('div', { className: 'Tree_children' }, [leafANode]),
+        ]);
+
+        const leafBContent = h(
+          'div',
+          {
+            className: 'Tree_contentWrapper',
+            onClick: () => {
+              leafAContent.className = 'Tree_contentWrapper';
+              leafBContent.className = 'Tree_contentWrapper Tree_treeSelected';
+              // 模拟真实接口延迟 180ms 才替换为品牌B卡片（期间 DOM 仍挂着品牌A同名旧卡片）
+              setTimeout(() => {
+                mountCards([makeCard('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/brandB_new_01.jpeg')]);
+              }, 180);
+            },
+          },
+          [h('span', { className: 'Tree_labelWrapper', text: 'BCT0208' })],
+        );
+        const leafBNode = h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, [leafBContent]);
+        const brandBChildren = h('div', { className: 'Tree_children' }, []);
+        const brandBCaret = h(
+          'span',
+          {
+            className: 'Tree_iconWrapper',
+            onClick: () => {
+              brandBExpanded = true;
+              leafBNode.parentElement = brandBChildren;
+              brandBChildren.children = [leafBNode];
+            },
+          },
+          [h('svg', { 'data-testid': 'beast-core-icon-caret-right' })],
+        );
+        const brandBNode = h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, [
+          h('div', { className: 'Tree_contentWrapper' }, [
+            brandBCaret,
+            h('span', { className: 'Tree_labelWrapper', text: '品牌B' }),
+          ]),
+          brandBChildren,
+        ]);
+        const rootNode = h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, [
+          h('div', { className: 'Tree_contentWrapper' }, [h('span', { className: 'Tree_labelWrapper', text: '全部文件' })]),
+          h('div', { className: 'Tree_children' }, [brandANode, brandBNode]),
+        ]);
+
+        const searchInp = h('input', { type: 'text', placeholder: '请输入图片名称' });
+        const searchBtn = h('button', {
+          text: '查询',
+          onClick: () => {
+            searchQueries.push(searchInp.value);
+            // 若误触发全局搜索，返回品牌A旧图排在前面
+            mountCards([
+              makeCard('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/brandA_old_01.jpeg'),
+              makeCard('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/brandB_new_01.jpeg'),
+            ]);
+          },
+        });
+        const confirmBtn = h('button', {
+          'data-testid': 'picker-confirm-btn',
+          text: '确认',
+          onClick: () => {
+            doc.body.children = doc.body.children.filter((x) => x !== activeModal);
+            activeModal = null;
+          },
+        });
+
+        activeModal = h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+          h('div', { 'data-testid': 'beast-core-tree' }, [rootNode]),
+          searchInp,
+          searchBtn,
+          cardBox,
+          confirmBtn,
+        ]);
+        activeModal.parentElement = doc.body;
+        doc.body.children.push(activeModal);
+      };
+
+      const doc = new FakeDocument('https://mms.pinduoduo.com/goods/goods_add/index?cat_id=123', [
+        h('button', { 'data-testid': 'open-main-image-picker', text: '图片空间上传', onClick: openModal }),
+      ]);
+      const pack = {
+        core_id: 'tb_brand_b',
+        model_code: 'BCT0208',
+        folder_name: '品牌B > BCT0208',
+        media: { main: [{ sha256: sha, filename: 'BCT0208_主图1-1_01.jpg', role: 'main' }] },
+      };
+
+      // 故意不提供 remote_url，验证仅凭完整目录锁 + 等待刷新即可零串图
+      const res = await adapter.injectImagesFromSpace(
+        doc,
+        pack,
+        [{ sha256: sha, role: 'main', folder_name: '品牌B > BCT0208', remote_name: 'BCT0208_主图1-1_01.jpeg' }],
+        gate,
+        'pdd:s1',
+      );
+      assert.equal(brandBExpanded, true, '绝不能因品牌A下已有同名 BCT0208 而跳过展开品牌B');
+      assert.deepEqual(searchQueries, [], '已锁定目录后严禁触发全局搜索');
+      assert.equal(res.ok, true, res.steps?.[0]?.reason || '');
+      assert.deepEqual(pickedUrls, ['https://img.pddpic.com/brandB_new_01.jpeg'], '必须等待品牌B异步卡片落地后选中品牌B图片');
+    } finally {
+      globalThis.window = origWindow;
+      globalThis.MouseEvent = origMouseEvent;
+    }
+  });
+
+  it('同型号不同目录名禁用型号模糊兜底、区分 .v1/.v2、缺失父目录或重名歧义一律中止，且绝不回退全局搜索', async () => {
+    const adapter = createPddAdapter();
+    const { gate } = createFakeGate();
+    const sha = '2'.repeat(64);
+    const makeTreeNode = (label, children = [], { selected = false, title = '' } = {}) => {
+      const labelAttrs = { className: 'Tree_labelWrapper', text: label };
+      if (title) labelAttrs.title = title;
+      const labelSpan = h('span', labelAttrs);
+      const content = h('div', { className: `Tree_contentWrapper${selected ? ' Tree_treeSelected' : ''}` }, [
+        labelSpan,
+      ]);
+      const body = [content];
+      if (children.length > 0) body.push(h('div', { className: 'Tree_children' }, children));
+      return {
+        node: h('div', { 'data-testid': 'beast-core-tree-treeNode', className: 'Tree_treeNode' }, body),
+        content,
+        label: labelSpan,
+      };
+    };
+
+    const runWithModal = async (folderName, buildModal, { role = 'main', mappings = [] } = {}) => {
+      let modal = null;
+      const doc = new FakeDocument('https://mms.pinduoduo.com/goods/goods_add/index?cat_id=123', [
+        h('button', {
+          'data-testid': role === 'video' ? 'open-video-picker' : 'open-main-image-picker',
+          text: '打开空间',
+          onClick: () => {
+            modal = buildModal(() => {
+              doc.body.children = doc.body.children.filter((x) => x !== modal);
+            });
+            modal.parentElement = doc.body;
+            doc.body.children.push(modal);
+          },
+        }),
+      ]);
+      const asset = role === 'video'
+        ? { sha256: sha, filename: 'BCT0208_主图视频_1.mp4', role: 'video' }
+        : { sha256: sha, filename: 'BCT0208_主图1-1_01.jpg', role: 'main' };
+      const pack = {
+        core_id: 'tb_iso',
+        model_code: 'BCT0208',
+        folder_name: folderName,
+        media: role === 'video' ? { video: [asset] } : { main: [asset] },
+      };
+      return role === 'video'
+        ? adapter.injectVideosFromSpace(doc, pack, mappings, gate, 'pdd:s1')
+        : adapter.injectImagesFromSpace(doc, pack, mappings, gate, 'pdd:s1');
+    };
+
+    // 场景 1：锁定「品牌B > 品牌B车前包BCT0208」不存在（已改名/删除），绝不能按型号 BCT0208 模糊误进「品牌A > 品牌A车前包BCT0208」
+    let wrongClicks = 0;
+    const res1 = await runWithModal('品牌B > 品牌B车前包BCT0208', (close) => {
+      const wrongLeaf = makeTreeNode('品牌A车前包BCT0208');
+      wrongLeaf.label._onClick = () => { wrongClicks += 1; };
+      const brandA = makeTreeNode('品牌A', [wrongLeaf.node]);
+      const brandB = makeTreeNode('品牌B', [makeTreeNode('品牌B其他包RK999').node]);
+      const root = makeTreeNode('全部文件', [brandA.node, brandB.node], { selected: true });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_01.jpeg' }, [h('input', { type: 'checkbox' })]),
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res1.ok, false);
+    assert.equal(wrongClicks, 0, '已锁定目录缺失时严禁模糊点击其他同型号目录');
+    assert.match(res1.steps[0].reason, /未能在图片空间目录树定位到目标目录/);
+
+    // 场景 2：缺失父目录「不存在品牌 > BCT0208」时严禁跳过父目录误选「品牌A > BCT0208」
+    const res2 = await runWithModal('不存在品牌 > BCT0208', (close) => {
+      const brandA = makeTreeNode('品牌A', [makeTreeNode('BCT0208').node]);
+      const root = makeTreeNode('全部文件', [brandA.node], { selected: true });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res2.ok, false);
+    assert.match(res2.steps[0].reason, /不存在品牌 > BCT0208/);
+
+    // 场景 3：.v1 与 .v2 后缀目录必须严格区分（绝不误用 stripFileExt 剥离 .v1/.v2）
+    let pickedVer = '';
+    const res3 = await runWithModal('示例品牌 > BCT0208.v2', (close) => {
+      const cardBox = h('div', {}, []);
+      const v1 = makeTreeNode('BCT0208.v1');
+      const v2 = makeTreeNode('BCT0208.v2');
+      v1.label._onClick = () => {
+        pickedVer = 'v1';
+        root.content.className = 'Tree_contentWrapper';
+        v1.content.className = 'Tree_contentWrapper Tree_treeSelected';
+      };
+      v2.label._onClick = () => {
+        pickedVer = 'v2';
+        root.content.className = 'Tree_contentWrapper';
+        v2.content.className = 'Tree_contentWrapper Tree_treeSelected';
+        const cb = h('input', { type: 'checkbox', onClick: () => { cb.checked = true; } });
+        cardBox.children = [h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_01.jpeg' }, [cb])];
+      };
+      const parent = makeTreeNode('示例品牌', [v1.node, v2.node]);
+      const root = makeTreeNode('全部文件', [parent.node], { selected: true });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        cardBox,
+        h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+      ]);
+    });
+    assert.equal(res3.ok, true);
+    assert.equal(pickedVer, 'v2');
+
+    // 场景 4：已锁定目录内缺少目标文件时，严禁回退全局搜索把其他目录同名图拉进来
+    let fallbackSearchCalls = 0;
+    const res4 = await runWithModal('品牌B > BCT0208', (close) => {
+      const leafB = makeTreeNode('BCT0208', [], { selected: true });
+      const brandB = makeTreeNode('品牌B', [leafB.node]);
+      const root = makeTreeNode('全部文件', [brandB.node]);
+      const cardBox = h('div', {}, [h('div', { text: '该分组暂无文件' })]);
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        h('input', { type: 'text', placeholder: '请输入图片名称' }),
+        h('button', {
+          text: '查询',
+          onClick: () => {
+            fallbackSearchCalls += 1;
+            cardBox.children = [h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_01.jpeg' }, [h('input', { type: 'checkbox' })])];
+          },
+        }),
+        cardBox,
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res4.ok, false);
+    assert.equal(fallbackSearchCalls, 0);
+    assert.match(res4.steps[0].reason, /已禁用全局搜索以防同型号跨目录串图/);
+
+    // 场景 5：单段目录名存在多个同名子目录（歧义）与未锁定占位目录命中多个同型号目录，均必须中止
+    const res5a = await runWithModal('BCT0208', (close) => {
+      const root = makeTreeNode('全部文件', [
+        makeTreeNode('品牌A', [makeTreeNode('BCT0208').node]).node,
+        makeTreeNode('品牌B', [makeTreeNode('BCT0208').node]).node,
+      ], { selected: true });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res5a.ok, false);
+    assert.match(res5a.steps[0].reason, /多个同名目录/);
+    assert.match(res5a.steps[0].reason, /品牌A > BCT0208/);
+    assert.match(res5a.steps[0].reason, /品牌B > BCT0208/);
+
+    const res5b = await runWithModal('BCT0208_tb_989219564050', (close) => {
+      const root = makeTreeNode('全部文件', [
+        makeTreeNode('品牌A', [makeTreeNode('品牌A车前包BCT0208').node]).node,
+        makeTreeNode('品牌B', [makeTreeNode('品牌B车前包BCT0208').node]).node,
+      ], { selected: true });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res5b.ok, false);
+    assert.match(res5b.steps[0].reason, /多个包含型号「BCT0208」的目录/);
+
+    // 场景 5c：扁平列表中存在两个完全同名目录节点时，同样必须识别为歧义中止（绝不因 Set 去重漏判）
+    const res5c = await runWithModal('BCT0208', (close) =>
+      h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [
+          makeTreeNode('BCT0208').node,
+          makeTreeNode('BCT0208').node,
+        ]),
+        h('button', { text: '取消', onClick: close }),
+      ]),
+    );
+    assert.equal(res5c.ok, false);
+    assert.match(res5c.steps[0].reason, /多个同名目录/);
+
+    // 场景 6：残留历史搜索词时先清空并在树被重置后重新锁定原目标目录
+    let clearedAndRelocked = false;
+    const res6 = await runWithModal('品牌B > BCT0208', (close) => {
+      const cardBox = h('div', {}, []);
+      const leafB = makeTreeNode('BCT0208', [], { selected: true });
+      const brandB = makeTreeNode('品牌B', [leafB.node]);
+      const root = makeTreeNode('全部文件', [brandB.node]);
+      const inp = h('input', { type: 'text', placeholder: '请输入图片名称', value: '旧搜索词' });
+      leafB.label._onClick = () => {
+        root.content.className = 'Tree_contentWrapper';
+        leafB.content.className = 'Tree_contentWrapper Tree_treeSelected';
+        clearedAndRelocked = true;
+        const cb = h('input', { type: 'checkbox', onClick: () => { cb.checked = true; } });
+        cardBox.children = [h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_01.jpeg' }, [cb])];
+      };
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+        inp,
+        h('button', {
+          text: '查询',
+          onClick: () => {
+            if (!inp.value) {
+              // 模拟清空搜索导致树高亮重置回「全部文件」
+              leafB.content.className = 'Tree_contentWrapper';
+              root.content.className = 'Tree_contentWrapper Tree_treeSelected';
+            }
+          },
+        }),
+        cardBox,
+        h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+      ]);
+    });
+    assert.equal(res6.ok, true);
+    assert.equal(clearedAndRelocked, true);
+
+    // 场景 6b（P0-5）：存在 beast-core-tree 容器但节点为空时，绝不跌入全局搜索分支
+    let globalSearchTriggered = false;
+    const res6b = await runWithModal('品牌B > BCT0208', (close) => {
+      const inp = h('input', { type: 'text', placeholder: '请输入图片名称', value: '' });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'beast-core-tree' }, []),
+        inp,
+        h('button', {
+          text: '查询',
+          onClick: () => {
+            globalSearchTriggered = true;
+          },
+        }),
+        h('button', { text: '取消', onClick: close }),
+      ]);
+    });
+    assert.equal(res6b.ok, false);
+    assert.equal(globalSearchTriggered, false, '检测到目录树容器时严禁回退全局搜索');
+
+    // 场景 6c（P1-高）：ensureMaterialFolder 在多级面包屑下按完整路径校验，不误判不一致也不重复建夹
+    let createFolderClicked = false;
+    const multiBreadDoc = new FakeDocument('https://mms.pinduoduo.com/material/list', [
+      h('div', { className: 'breadcrumb' }, [
+        h('span', { text: '全部文件' }),
+        h('span', { text: '品牌A' }),
+        h('span', { text: 'BCT0208' }),
+      ]),
+      h('button', {
+        text: '新建文件夹',
+        onClick: () => {
+          createFolderClicked = true;
+        },
+      }),
+    ]);
+    const ensureMulti = await adapter.ensureMaterialFolder(multiBreadDoc, '品牌A > BCT0208', gate, 'pdd:test');
+    assert.equal(ensureMulti.ok, true);
+    assert.equal(ensureMulti.created, false);
+    assert.equal(createFolderClicked, false, '已在目标多级目录时绝不触发新建嵌套文件夹');
+
+    // 场景 7：无目录树弹窗按优先级 1（remoteUrl 路径）优先于同名卡片，且精确 stem（_1）优先于包含（_10）
+    const pickedFromFlat = [];
+    const res7 = await runWithModal(
+      '示例品牌车前包BCT0208',
+      (close) => {
+        const mk = (fname, url) => {
+          const cb = h('input', {
+            type: 'checkbox',
+            onClick: () => {
+              cb.checked = true;
+              pickedFromFlat.push(url);
+            },
+          });
+          return h('div', { 'data-testid': 'picker-asset-item', 'data-filename': fname }, [
+            h('img', { src: url }),
+            cb,
+          ]);
+        };
+        return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+          mk('BCT0208_主图1-1_010.jpeg', 'https://img.pddpic.com/ten.jpeg'),
+          mk('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/wrong_old.jpeg'),
+          mk('BCT0208_主图1-1_01.jpeg', 'https://img.pddpic.com/right_new.jpeg'),
+          h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+        ]);
+      },
+      {
+        mappings: [
+          {
+            local_sha256: sha,
+            role: 'main',
+            folder_name: '示例品牌车前包BCT0208',
+            remote_name: 'BCT0208_主图1-1_01.jpeg',
+            remote_url: 'https://img.pddpic.com/right_new.jpeg?imageView2/2/w/200',
+          },
+        ],
+      },
+    );
+    assert.equal(res7.ok, true);
+    assert.deepEqual(pickedFromFlat, ['https://img.pddpic.com/right_new.jpeg']);
+
+    // 场景 7b：无 remote_url 时精确 stem（_01）优先于 _010，且 _01 缺失时绝不误抢 _010
+    const res7b = await runWithModal('示例品牌车前包BCT0208', (close) => {
+      const cb = h('input', { type: 'checkbox', onClick: () => { cb.checked = true; } });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_010.jpeg' }, [cb]),
+        h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+      ]);
+    });
+    assert.equal(res7b.ok, false, '_01 缺失时绝不能误选 _010');
+
+    // 场景 7c：无目录树弹窗使用占位目录且存在多张含同型号卡片时，绝不能把卡片 span 误判为多目录歧义
+    const res7c = await runWithModal('BCT0208_tb_989219564050', (close) => {
+      const cb1 = h('input', { type: 'checkbox', onClick: () => { cb1.checked = true; } });
+      const cb2 = h('input', { type: 'checkbox', onClick: () => { cb2.checked = true; } });
+      return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+        h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_01.jpeg' }, [
+          cb1,
+          h('span', { text: 'BCT0208_主图1-1_01.jpeg' }),
+        ]),
+        h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图1-1_02.jpeg' }, [
+          cb2,
+          h('span', { text: 'BCT0208_主图1-1_02.jpeg' }),
+        ]),
+        h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+      ]);
+    });
+    assert.equal(res7c.ok, true);
+
+    // 场景 8：单层扁平视频空间（全部文件直接包裹单级子目录）与省略号 title 目录名精确匹配（含 title 挂在父节点）
+    const res8 = await runWithModal(
+      '示例品牌 > 示例品牌超长车前包目录BCT0208新款',
+      (close) => {
+        const vidLeaf = makeTreeNode('示例品牌超长车前包...', [], { selected: true });
+        vidLeaf.content.setAttribute('title', '示例品牌超长车前包目录BCT0208新款');
+        const root = makeTreeNode('全部文件', [vidLeaf.node]);
+        const cb = h('input', { type: 'checkbox', onClick: () => { cb.checked = true; } });
+        return h('div', { 'data-testid': 'material-picker-modal', role: 'dialog' }, [
+          h('div', { 'data-testid': 'beast-core-tree' }, [root.node]),
+          h('div', { 'data-testid': 'picker-asset-item', 'data-filename': 'BCT0208_主图视频_1.mp4' }, [cb]),
+          h('button', { 'data-testid': 'picker-confirm-btn', text: '确认', onClick: close }),
+        ]);
+      },
+      { role: 'video' },
+    );
+    assert.equal(res8.ok, true);
+
+    // 场景 9：checkMaterialFolder 严格校验完整多级路径（含根级单层 BCT0208 vs 品牌B > BCT0208，以及前导「全部文件」）
+    const matDocA = new FakeDocument('https://mms.pinduoduo.com/goods/material/list', [
+      h('div', { className: 'breadcrumb' }, [
+        h('span', { text: '全部文件' }),
+        h('span', { text: '>' }),
+        h('span', { text: '品牌A' }),
+        h('span', { text: '>' }),
+        h('span', { text: 'BCT0208' }),
+      ]),
+    ]);
+    const strictCheck = adapter.checkMaterialFolder(matDocA, '品牌B > BCT0208', { allowAnySubfolder: false });
+    assert.equal(strictCheck.ok, false);
+    assert.match(strictCheck.reason, /品牌A > BCT0208/);
+    assert.match(strictCheck.reason, /品牌B > BCT0208/);
+    assert.equal(
+      adapter.checkMaterialFolder(matDocA, '全部文件 > 品牌A > BCT0208', { allowAnySubfolder: false }).ok,
+      true,
+    );
+    const matDocRootLeaf = new FakeDocument('https://mms.pinduoduo.com/goods/material/list', [
+      h('div', { className: 'breadcrumb' }, [
+        h('span', { text: '全部文件' }),
+        h('span', { text: '>' }),
+        h('span', { text: 'BCT0208' }),
+      ]),
+    ]);
+    assert.equal(
+      adapter.checkMaterialFolder(matDocRootLeaf, '品牌B > BCT0208', { allowAnySubfolder: false }).ok,
+      false,
+    );
+  });
 });
 
 // ==================== 5. 淘宝/千牛适配器（Priority 2）测试 ====================
@@ -3868,6 +4383,506 @@ describe('TbAdapter (Priority 2 — 千牛) — 只读锁、目录门禁、#sell
     assert.equal(dropZoomInput.files.length, 1);
     assert.equal(batchRes.items[0].remoteId, '77889901');
     assert.equal(batchRes.items[0].remoteUrl, 'https://img.alicdn.com/bct0208_01.jpg');
+  });
+
+  it('实测 DOM 回归（千牛视频空间 qn.taobao.com/home.htm/sucai-video/home：manifest 匹配、店名提取、根目录/回收站门禁、建夹、扫描与弹窗视频上传）', async () => {
+    const manifest = JSON.parse(await fs.readFile(path.join(EXT_ROOT, 'manifest.json'), 'utf8'));
+    const matEntry = manifest.content_scripts.find((c) => (c.js || []).includes('content/publish/material_bar.js'));
+    assert.ok(matEntry?.matches?.includes('https://qn.taobao.com/home.htm/sucai-video*'));
+
+    const adapter = createTbAdapter();
+    const { gate } = createFakeGate();
+    const videoUrl = 'https://qn.taobao.com/home.htm/sucai-video/home?spm=a21dvs.23580594.0.0.3f062c1bOu9WdA';
+
+    // 1. 店铺名提取剥离隐藏下拉菜单文案，且 detectContext 标记 mediaScope = 'video'
+    const shopNameNode = h('div', { className: 'shopName--x6nyUylx', text: 'Rhinowalk犀牛漫步骑行馆' }, [
+      h('div', { className: 'dialogHide--KaCVTHFs', text: '账号信息店铺信息页面设置退出当前账号' }),
+    ]);
+    shopNameNode.childNodes = [
+      { nodeType: 3, textContent: 'Rhinowalk犀牛漫步骑行馆' },
+      { nodeType: 1, textContent: '账号信息店铺信息页面设置退出当前账号' },
+    ];
+    const makeMenuOpt = (id, label, selected = false) =>
+      h(
+        'li',
+        {
+          role: 'option',
+          id: String(id),
+          className: `next-menu-item next-nav-item ${selected ? 'next-selected ' : ''}Menu_treeItem__1McsW`,
+        },
+        [
+          h('div', { className: 'next-menu-item-inner' }, [
+            h('span', { className: 'next-menu-item-text', 'aria-selected': selected ? 'true' : 'false' }, [
+              h('span', { text: label }),
+            ]),
+          ]),
+        ],
+      );
+
+    // 2. 根目录「全部」「未分组」与「回收站」均严格拦截
+    for (const badFolder of ['全部', '未分组']) {
+      const badDoc = new FakeDocument(videoUrl, [
+        shopNameNode,
+        h('div', { id: 'qn-sucai-app' }, [
+          h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(0, badFolder, true)]),
+          h('nav', { 'aria-label': 'Breadcrumb' }, [
+            h('ul', { className: 'next-breadcrumb' }, [
+              h('li', { className: 'next-breadcrumb-item' }, [
+                h('span', { className: 'next-breadcrumb-text activated', text: badFolder }),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]);
+      const ctx = adapter.detectContext(badDoc, videoUrl);
+      assert.equal(ctx.pageType, 'material');
+      assert.equal(ctx.mediaScope, 'video');
+      assert.equal(ctx.shopName, 'Rhinowalk犀牛漫步骑行馆');
+      assert.equal(ctx.shopId, 'Rhinowalk犀牛漫步骑行馆');
+      assert.equal(adapter.checkMaterialFolder(badDoc, 'BYM0101').isRoot, true);
+    }
+
+    const trashDoc = new FakeDocument(videoUrl, [
+      h('div', { id: 'qn-sucai-app' }, [
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(1292292687, 'BYM0101', true)]),
+        h('nav', { 'aria-label': 'Breadcrumb' }, [
+          h('ul', { className: 'next-breadcrumb' }, [
+            h('li', { className: 'next-breadcrumb-item' }, [
+              h('span', { className: 'next-breadcrumb-text activated', text: '回收站' }),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    assert.equal(adapter.checkMaterialFolder(trashDoc, 'BYM0101').isRoot, true);
+
+    // 2b. 回收站/未选分组下执行搜索时面包屑「相关‘xxx’的搜索结果」必须拦截；官方分组剥离「官方」徽章；多级路径末级为默认目录也拦截
+    const trashSearchDoc = new FakeDocument(videoUrl, [
+      h('div', { id: 'qn-sucai-app' }, [
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(1292292687, 'BYM0101', false)]),
+        h('nav', { 'aria-label': 'Breadcrumb' }, [
+          h('ul', { className: 'next-breadcrumb' }, [
+            h('li', { className: 'next-breadcrumb-item' }, [
+              h('span', { className: 'next-breadcrumb-text activated', text: '相关‘BYM’的搜索结果' }),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    assert.equal(adapter.checkMaterialFolder(trashSearchDoc, 'BYM0101').isRoot, true);
+
+    const officialDoc = new FakeDocument(videoUrl, [
+      h('div', { id: 'qn-sucai-app' }, [
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [
+          h('li', { role: 'option', id: '1289908485', className: 'next-menu-item next-selected Menu_treeItem__1McsW' }, [
+            h('span', { className: 'next-menu-item-text', 'aria-selected': 'true' }, [
+              h('span', { className: 'OfficeFolderTag_officialFolderBK__Eup2A', text: '官方' }),
+              h('span', { text: '官方-客服视频' }),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    assert.equal(adapter.checkMaterialFolder(officialDoc, '官方-客服视频').currentFolder, '官方-客服视频');
+
+    // 非视频空间 URL 即使存在 Menu_tree__ 也不误判为视频空间，且淘宝图片空间返回 mediaScope === 'image'
+    const imgSpaceCtx = adapter.detectContext(
+      new FakeDocument('https://qn.taobao.com/home.htm/material', [
+        h('div', { id: 'qn-sucai-app' }, [h('ul', { className: 'Menu_tree__8eD-h' }, [])]),
+      ]),
+      'https://qn.taobao.com/home.htm/material',
+    );
+    assert.equal(imgSpaceCtx.mediaScope, 'image');
+
+    // 图片空间上传批次拦截视频文件（防止注入 .up-pic-dialog 伪成功并覆写视频映射）
+    const imgDocForBlock = new FakeDocument('https://sucai.wangpu.taobao.com/manage.htm', [
+      h('div', { className: 'con-header-bread' }, [
+        h('span', { className: 'next-breadcrumb-text', text: '全部图片' }),
+        h('span', { className: 'next-breadcrumb-text activated', text: 'BYM0101' }),
+      ]),
+    ]);
+    const blockedVidRes = await adapter.uploadMaterialBatch(
+      imgDocForBlock,
+      [{ filename: 'BYM0101_演示.mp4', role: 'video', mimeType: 'video/mp4', base64: 'AAAA', sha256: 'a'.repeat(64) }],
+      gate,
+      'tb:test',
+      { expectedFolder: 'BYM0101' },
+    );
+    assert.equal(blockedVidRes.ok, false);
+    assert.equal(blockedVidRes.blocked, true);
+
+    // 视频空间选中分组后处于搜索态面包屑时必须 fail-closed 返回空目录；且忽略 SPA 保活残留的 .con-header-bread
+    const videoSearchDoc = new FakeDocument(videoUrl, [
+      h('div', { className: 'con-header-bread', hidden: true }, [
+        h('span', { className: 'next-breadcrumb-text activated', text: 'STALE_IMG_DIR' }),
+      ]),
+      h('div', { id: 'qn-sucai-app' }, [
+        h('div', { className: 'next-breadcrumb' }, [
+          h('span', { className: 'next-breadcrumb-text activated', text: '相关‘BYM’的搜索结果' }),
+        ]),
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(1292292687, 'BYM0101', true)]),
+      ]),
+    ]);
+    const searchCheck = adapter.checkMaterialFolder(videoSearchDoc, 'BYM0101');
+    assert.equal(searchCheck.ok, false);
+    assert.equal(searchCheck.isRoot, true);
+    assert.equal(searchCheck.currentFolder, '视频空间根目录');
+
+    // 3. 空目录识别（.VideoList_empty__TScTD + 「暂时没有视频哦」）与多级目标路径取末级匹配
+    const emptyDoc = new FakeDocument(videoUrl, [
+      h('div', { id: 'qn-sucai-app' }, [
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(1292292687, 'BYM0101', true)]),
+        h('div', { className: 'VideoList_empty__TScTD' }, [h('span', { text: '暂时没有视频哦' })]),
+      ]),
+    ]);
+    assert.equal(adapter.checkMaterialFolder(emptyDoc, 'Rhinowalk > BYM0101').ok, true);
+    assert.equal(adapter.isMaterialFolderEmpty(emptyDoc), true);
+
+    // 4. 列表/表格视图（listMode === 'list'）扫描兼容，含审核中行 id 为空时从 nameInfo 提取 ID
+    const tableDoc = new FakeDocument(videoUrl, [
+      h('div', { id: 'qn-sucai-app' }, [
+        h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [makeMenuOpt(1292292687, 'BYM0101', true)]),
+        h('div', { className: 'next-table-body' }, [
+          h('table', {}, [
+            h('tr', { className: 'next-table-row', id: '99887766' }, [
+              h('td', {}, [
+                h('img', { src: 'https://img.alicdn.com/cover_tbl.jpg', alt: 'BYM0101-展示.mp4' }),
+                h('p', { className: 'Table_fileName__abc' }, [h('span', { text: 'BYM0101-展示.mp4' })]),
+              ]),
+            ]),
+            h('tr', { className: 'next-table-row', id: '' }, [
+              h('td', {}, [
+                h('img', { src: 'https://img.alicdn.com/cover_rev.jpg', alt: 'BYM0101-审核中.mp4' }),
+                h('div', { className: 'Table_nameInfo__xyz' }, [
+                  h('p', { className: 'Table_fileName__abc' }, [h('span', { text: 'BYM0101-审核中.mp4' })]),
+                  h('button', { text: 'ID: 77665544' }),
+                ]),
+              ]),
+            ]),
+          ]),
+        ]),
+      ]),
+    ]);
+    const tableScan = await adapter.scanMaterialFolderAssets(tableDoc, { expectedFolder: 'BYM0101' });
+    assert.equal(tableScan.ok, true);
+    assert.equal(tableScan.items.length, 2);
+    assert.equal(tableScan.items[0].remoteId, '99887766');
+    assert.equal(tableScan.items[0].filename, 'BYM0101-展示.mp4');
+    assert.equal(tableScan.items[1].remoteId, '77665544');
+
+    // 5. 建夹回归（点「新建文件夹」→「新建文件」弹窗 placeholder="请输入文件名称" → 选中新建分组）
+    const menuTree = h('ul', { role: 'listbox', className: 'next-menu Menu_tree__8eD-h' }, [
+      makeMenuOpt(0, '全部', true),
+    ]);
+    const selectOption = (opt) => {
+      for (const child of menuTree.children) {
+        child.className = 'next-menu-item next-nav-item Menu_treeItem__1McsW';
+        const txt = child.querySelector('.next-menu-item-text');
+        if (txt) txt.setAttribute('aria-selected', 'false');
+      }
+      opt.className = 'next-menu-item next-nav-item next-selected Menu_treeItem__1McsW';
+      const txt = opt.querySelector('.next-menu-item-text');
+      if (txt) txt.setAttribute('aria-selected', 'true');
+    };
+    const videoListEl = h('div', { className: 'VideoList_list__4rf9w' }, [
+      h('div', { className: 'VideoList_videoItem__+R8HI', id: '4286040535128445' }, [
+        h('img', {
+          src: 'https://img.alicdn.com/bym0101_old.jpg',
+          alt: 'BYM0101-车把包展示.mp4',
+          title: 'BYM0101-车把包展示.mp4',
+        }),
+        h('p', { className: 'VideoList_itemTitle__w4NC2' }, [
+          h('span', { className: 'VideoList_itemTitleContent__EYPGN', text: 'BYM0101-车把包展示.mp4' }),
+        ]),
+      ]),
+    ]);
+    let dialogDirLabel = 'BYM0101';
+    let asyncDialogDirTarget = '';
+    let uploadOutcome = 'success'; // 'success' | 'check_success' | 'error' | 'identify_error' | 'stuck_uploading' | 'close_early' | 'no_start'
+    let nextRemoteId = '5566778899';
+    let nextRemoteTitle = 'BYM0101-新主图视频.mp4';
+    let activeDialog = null;
+
+    const buildVideoUploadDialog = (docRef) => {
+      const boardHost = h('div', { className: 'UploadBoard_uploadBoardFormItem__z9uj4' }, []);
+      const mountInitialBoard = () => {
+        boardHost.children = [];
+        const fileInput = h('input', {
+          type: 'file',
+          name: 'file',
+          accept: '.wmv,.avi,.mov,.mp4,.mkv',
+          multiple: '',
+        });
+        fileInput.multiple = true;
+        const origDispatch = fileInput.dispatchEvent.bind(fileInput);
+        fileInput.dispatchEvent = (ev) => {
+          origDispatch(ev);
+          if (ev.type !== 'change' || uploadOutcome === 'no_start') return true;
+          const continueBtn = h('button', {
+            type: 'button',
+            className: 'next-btn next-btn-primary',
+            disabled: '',
+            text: '继续上传',
+            onClick: () => mountInitialBoard(),
+          });
+          const statusNode = h('div', { className: 'UploadStatus_uploadStatus__KfBmI', text: '等待中' });
+          boardHost.children = [
+            h('div', { className: 'UploadList_uploadItemListContainer__TPl-I' }, [statusNode, continueBtn]),
+          ];
+          boardHost.children[0].parentElement = boardHost;
+          setTimeout(() => {
+            if (uploadOutcome === 'close_early') {
+              dlg.hidden = true;
+              activeDialog = null;
+              return;
+            }
+            if (uploadOutcome === 'error') {
+              statusNode.textContent = '发布失败：编码不支持';
+            } else if (uploadOutcome === 'identify_error') {
+              statusNode.textContent = '生成封面图中：系统开小差了，请稍后再试';
+            } else if (uploadOutcome === 'stuck_uploading') {
+              statusNode.textContent = '上传成功';
+            } else if (uploadOutcome === 'check_success') {
+              statusNode.textContent = '封面图生成完成';
+            } else {
+              statusNode.textContent = '发布成功';
+            }
+            continueBtn.attributes.delete('disabled');
+            continueBtn.disabled = false;
+          }, 15);
+          return true;
+        };
+        const board = h('div', { className: 'VideoUploader_uploadBoard__47jq+' }, [
+          h('div', { className: 'next-upload next-upload-dragable' }, [
+            h('div', { role: 'application', className: 'next-upload-inner' }, [fileInput]),
+          ]),
+        ]);
+        boardHost.append(board);
+      };
+      mountInitialBoard();
+
+      const dirEm = h('em', { title: dialogDirLabel, text: dialogDirLabel });
+      if (asyncDialogDirTarget) {
+        const targetText = asyncDialogDirTarget;
+        setTimeout(() => {
+          dirEm.setAttribute('title', targetText);
+          dirEm.textContent = targetText;
+        }, 20);
+      }
+
+      const closeBtn = h('button', {
+        type: 'button',
+        className: 'next-dialog-close',
+        'aria-label': '关闭',
+        onClick: () => {
+          dlg.hidden = true;
+          activeDialog = null;
+          if (uploadOutcome === 'success' || uploadOutcome === 'check_success') {
+            videoListEl.append(
+              h('div', { className: 'VideoList_videoItem__+R8HI', id: nextRemoteId }, [
+                h('img', {
+                  src: 'https://img.alicdn.com/bym0101_new.jpg',
+                  alt: nextRemoteTitle,
+                  title: nextRemoteTitle,
+                }),
+                h('p', { className: 'VideoList_itemTitle__w4NC2' }, [
+                  h('span', { className: 'VideoList_itemTitleContent__EYPGN', text: nextRemoteTitle }),
+                ]),
+              ]),
+            );
+          }
+        },
+      });
+      const dlg = h('div', { role: 'dialog', className: 'next-dialog next-dialog-v2' }, [
+        h('div', { className: 'next-dialog-header', text: '视频上传' }),
+        h('div', { className: 'Panel_uploadPanel__gpa7q' }, [
+          h('span', { className: 'next-select DirSelect_uploadDirSelect__y1OqW' }, [
+            h('span', { className: 'next-select-inner' }, [
+              h('span', { className: 'next-select-values' }, [dirEm]),
+            ]),
+          ]),
+          boardHost,
+        ]),
+        closeBtn,
+      ]);
+      docRef.body.append(dlg);
+      activeDialog = dlg;
+      return dlg;
+    };
+
+    const pageDoc = new FakeDocument(videoUrl, [
+      shopNameNode,
+      h('div', { id: 'qn-sucai-app' }, [
+        menuTree,
+        h('div', { className: 'HeadActions_buttons__xVWwF' }, [
+          h('button', {
+            type: 'button',
+            className: 'next-btn next-btn-primary HeadActions_actionButton__Oeg-+',
+            text: '新建文件夹',
+            onClick: () => {
+              const nameInp = h('input', { type: 'text', placeholder: '请输入文件名称' });
+              const disabledParent = h('input', { type: 'text', value: '全部' });
+              disabledParent.disabled = true;
+              const createDlg = h('div', { role: 'dialog', className: 'next-dialog next-dialog-v2' }, [
+                h('div', { className: 'next-dialog-header', text: '新建文件' }),
+                disabledParent,
+                nameInp,
+                h('button', {
+                  type: 'button',
+                  className: 'next-btn next-btn-primary',
+                  text: '确定',
+                  onClick: () => {
+                    const newOpt = makeMenuOpt(1292292687, nameInp.value, false);
+                    newOpt._onClick = () => selectOption(newOpt);
+                    menuTree.append(newOpt);
+                    createDlg.hidden = true;
+                  },
+                }),
+              ]);
+              pageDoc.body.append(createDlg);
+            },
+          }),
+          h('button', {
+            type: 'button',
+            className: 'next-btn next-btn-primary HeadActions_actionButton__Oeg-+',
+            text: '上传文件',
+            onClick: () => buildVideoUploadDialog(pageDoc),
+          }),
+        ]),
+        videoListEl,
+      ]),
+    ]);
+
+    // 5b. 多级路径末级为默认目录与超 30 字符目录名均拦截
+    const badLeaf = await adapter.ensureMaterialFolder(pageDoc, '品牌 > 默认文件夹', gate, 'tb:v1');
+    assert.equal(badLeaf.ok, false);
+    assert.equal(badLeaf.blocked, true);
+
+    const tooLong = await adapter.ensureMaterialFolder(pageDoc, 'A'.repeat(31), gate, 'tb:v1');
+    assert.equal(tooLong.ok, false);
+    assert.match(tooLong.reason, /最多 30 个字符/);
+
+    const ensured = await adapter.ensureMaterialFolder(pageDoc, 'Rhinowalk > BYM0101', gate, 'tb:v1');
+    assert.equal(ensured.ok, true);
+    assert.equal(ensured.created, true);
+    assert.equal(ensured.currentFolder, 'BYM0101');
+
+    // 扫描网格视频卡片
+    const gridScan = await adapter.scanMaterialFolderAssets(pageDoc, { expectedFolder: 'BYM0101' });
+    assert.equal(gridScan.ok, true);
+    assert.equal(gridScan.items.length, 1);
+    assert.equal(gridScan.items[0].remoteId, '4286040535128445');
+    assert.equal(gridScan.items[0].filename, 'BYM0101-车把包展示.mp4');
+
+    const videoSpec = {
+      sha256: 'b'.repeat(64),
+      filename: 'BYM0101-新主图视频.mp4',
+      role: 'video',
+      isVideo: true,
+      base64: Buffer.from('fake-mp4').toString('base64'),
+      contentType: 'video/mp4',
+      expectedFolder: 'BYM0101',
+    };
+
+    // 6. 拦截非视频文件
+    const imgBlocked = await adapter.uploadMaterialBatch(
+      pageDoc,
+      [{ sha256: 'c'.repeat(64), filename: 'main_01.jpg', role: 'main', base64: 'ZmFrZQ==', contentType: 'image/jpeg' }],
+      gate,
+      'tb:v1',
+      { expectedFolder: 'BYM0101' },
+    );
+    assert.equal(imgBlocked.ok, false);
+    assert.equal(imgBlocked.blocked, true);
+
+    // 7. 拦截弹窗「上传至」停留在根目录「全部」或目录不一致
+    dialogDirLabel = '全部';
+    const rootDlgBlocked = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(rootDlgBlocked.ok, false);
+    assert.equal(rootDlgBlocked.blocked, true);
+    if (activeDialog) {
+      activeDialog.hidden = true;
+      activeDialog = null;
+    }
+
+    dialogDirLabel = 'BYM0102';
+    const mismatchDlgBlocked = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(mismatchDlgBlocked.ok, false);
+    assert.equal(mismatchDlgBlocked.blocked, true);
+    if (activeDialog) {
+      activeDialog.hidden = true;
+      activeDialog = null;
+    }
+
+    // 8. 注入后未进入 UploadList 必须明确报错（绝不静默假成功）
+    dialogDirLabel = 'BYM0101';
+    uploadOutcome = 'no_start';
+    const noStartRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(noStartRes.ok, false);
+    assert.match(noStartRes.reason, /未检测到千牛视频上传任务启动/);
+    if (activeDialog) {
+      activeDialog.hidden = true;
+      activeDialog = null;
+    }
+
+    // 9. UploadList 报错（「发布失败」、无「失败」字的 identify 异常、停留在「上传成功」）均必须判失败，且支持点「继续上传」复位重传
+    uploadOutcome = 'error';
+    const failRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(failRes.ok, false);
+    assert.match(failRes.reason, /发布失败/);
+
+    uploadOutcome = 'identify_error';
+    const idFailRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(idFailRes.ok, false);
+    assert.match(idFailRes.reason, /系统开小差了/);
+
+    uploadOutcome = 'stuck_uploading';
+    const stuckRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(stuckRes.ok, false);
+
+    // 10. 未解锁「继续上传」前弹窗被提前关闭必须判失败（绝不假成功）
+    uploadOutcome = 'close_early';
+    const earlyCloseRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(earlyCloseRes.ok, false);
+    assert.match(earlyCloseRes.reason, /完成前已关闭/);
+
+    // 11. 异步 DirSelect（初始「未分组」20ms 后切换为「BYM0101」）+ 正常上传成功并回读 contentId
+    dialogDirLabel = '未分组';
+    asyncDialogDirTarget = 'BYM0101';
+    uploadOutcome = 'success';
+    nextRemoteId = '5566778899';
+    nextRemoteTitle = 'BYM0101-新主图视频.mp4';
+    const okRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.processedCount, 1);
+    assert.equal(okRes.items[0].remoteId, '5566778899');
+    assert.equal(okRes.items[0].remoteName, 'BYM0101-新主图视频.mp4');
+    assert.equal(okRes.items[0].remoteUrl, 'https://img.alicdn.com/bym0101_new.jpg');
+
+    // 12. 同名重传优先回读新 contentId（不返回旧卡片 5566778899），且兼容 supportUploadToDir 2.5s 态「封面图生成完成」
+    dialogDirLabel = 'BYM0101';
+    asyncDialogDirTarget = '';
+    uploadOutcome = 'check_success';
+    nextRemoteId = '6677889900';
+    const reupRes = await adapter.uploadMaterialBatch(pageDoc, [videoSpec], gate, 'tb:v1', { expectedFolder: 'BYM0101' });
+    assert.equal(reupRes.ok, true);
+    assert.equal(reupRes.items[0].remoteId, '6677889900');
+
+    // 13. 超过 20 字符的视频文件名按 filename.slice(0, 20) 回读真实截断标题与 contentId
+    const longName = 'BYM0101-超长车把包户外骑行实拍展示视频.mp4';
+    nextRemoteId = '8899001122';
+    nextRemoteTitle = longName.slice(0, 20);
+    uploadOutcome = 'success';
+    const longRes = await adapter.uploadMaterialBatch(
+      pageDoc,
+      [{ ...videoSpec, sha256: 'd'.repeat(64), filename: longName }],
+      gate,
+      'tb:v1',
+      { expectedFolder: 'BYM0101' },
+    );
+    assert.equal(longRes.ok, true);
+    assert.equal(longRes.items[0].remoteId, '8899001122');
+    assert.equal(longRes.items[0].remoteName, longName.slice(0, 20));
   });
 
   it('实测 DOM 回归（千牛跨域 sucai-selector-ng / videoSelector.htm 选图与选视频端到端桥接）', async () => {
@@ -4890,6 +5905,32 @@ describe('三平台发布适配器 — 品牌统一回写', () => {
       assert.equal(resReg.ok, true, `${c.name} 品牌填充应成功`);
       assert.equal(brandInputReg.value, 'DemoBrand/示例品牌', `${c.name} 应统一写入 DemoBrand/示例品牌`);
     }
+  });
+
+  it('normalizePack 透出 packId、coreRevision 与 manifestSha256 供上传留痕绑定基线', () => {
+    const norm = normalizePack({
+      ok: true,
+      data: {
+        pack: {
+          pack_id: 'ppk-pdd-tb_123',
+          core_id: 'tb_123',
+          version: 1,
+          manifest_sha256: 'ABCDEF'.repeat(10) + '1234',
+          pack: {
+            core_id: 'tb_123',
+            core_revision: 4,
+            title: '测试商品',
+            folder_name: '品牌 > BCT01',
+            media: { main: [], sku: [], detail: [], video: [], supplement: [] },
+            skus: [],
+          },
+        },
+        draft: null,
+      },
+    });
+    assert.equal(norm.packId, 'ppk-pdd-tb_123');
+    assert.equal(norm.coreRevision, 4);
+    assert.equal(norm.manifestSha256, ('abcdef'.repeat(10) + '1234'));
   });
 });
 

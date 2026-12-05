@@ -9,6 +9,7 @@
 
 import {
   PROMO_METRIC_KEYS,
+  extractPrimaryMetricText,
   isDateHeader,
   isSummaryRowLabel,
   matchEntityRole,
@@ -18,7 +19,8 @@ import {
   parseStatDate,
 } from './metrics.js';
 
-const MAX_EXTRA_COLUMNS = 40;
+const MAX_EXTRA_COLUMNS = 80;
+const DASH_ONLY_RE = /^[-—–]+$/;
 const ID_IN_CELL_RE = /(?:ID|id|编号)\s*[:：]\s*([A-Za-z0-9_-]{3,40})/;
 
 export const BUILD_ERRORS = Object.freeze({
@@ -116,7 +118,8 @@ export function buildRecordsFromTable(table, { entityKind = 'account', fallbackD
     }
     const metrics = {};
     for (const key of metricKeys) {
-      const { value, ok } = normalizeMetricValue(key, cells[columns.metrics[key]]);
+      // 表格单元格在开启「周期对比」时会包含对比期次行和涨跌幅，先提取本期主数值再解析
+      const { value, ok } = normalizeMetricValue(key, extractPrimaryMetricText(cells[columns.metrics[key]]));
       if (!ok) badNumbers += 1;
       metrics[key] = value;
     }
@@ -134,10 +137,16 @@ export function buildRecordsFromTable(table, { entityKind = 'account', fallbackD
       base.skippedRows += 1;
       continue;
     }
+    // 遍历全部未映射列并先过滤空值/占位符再截断，保留推广场景/出价方式/新客等策略推导字段
     const extra = {};
-    for (const col of columns.unmapped.slice(0, MAX_EXTRA_COLUMNS)) {
+    let extraCount = 0;
+    for (const col of columns.unmapped) {
+      if (extraCount >= MAX_EXTRA_COLUMNS) break;
       const v = cells[col.idx];
-      if (v) extra[col.label] = v.slice(0, 200);
+      if (v && !DASH_ONLY_RE.test(v)) {
+        if (!Object.prototype.hasOwnProperty.call(extra, col.label)) extraCount += 1;
+        extra[col.label] = v.slice(0, 200);
+      }
     }
     base.records.push({ stat_date: statDate, entity_id: entityId, entity_name: entityName, metrics, extra });
   }

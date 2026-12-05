@@ -798,6 +798,32 @@ describe('阶段二静态安全检查 — 零 innerHTML 与核心交互契约', 
     assert.ok(src.includes('扫描不完整'), '截断/异常扫描时应明确提示用户扫描不完整并保守保留映射');
     assert.ok(src.includes('collectShasToClearForUpload'), '上传前应使用 collectShasToClearForUpload 精准清理已选旧映射');
     assert.ok(src.includes('sha256_list: shasToClear'), '清理映射应仅传勾选的 sha256_list');
+    assert.ok(src.includes('__PDD_EXT_MATERIAL_BAR_MOUNTED__'), '应内置 SPA 重复注入幂等守卫');
+    assert.ok(src.includes('detectMediaScopeFromUrl'), 'SPA 路由切换时应检测图片/视频空间作用域变更并重建');
+    assert.ok(src.includes("ctx.mediaScope === 'video'"), '视频空间应按 mediaScope 仅比对与上传视频素材');
+    assert.ok(src.includes("ctx.mediaScope === 'image'"), '淘宝图片空间应按 mediaScope 仅比对与上传非视频素材');
+    assert.ok(src.includes('filterMappingsForScope'), '单类型空间差异比对必须按作用域过滤历史映射避免同名图片/视频冲突');
+    assert.ok(src.includes('state.canonicalFolder'), '视频空间不得用扁平目录覆盖资料包规范目录');
+    assert.ok(src.includes('isVideoAssetItem'), '视频空间过滤应复用 isVideoAssetItem');
+
+    // 同 stem 图片（BYM0101.jpg）与视频（BYM0101.mp4）共存时，传入完整 allMaterials 绝不误清图片映射
+    const imgSha = '1'.repeat(64);
+    const vidSha = '2'.repeat(64);
+    const allMats = [
+      { sha256: imgSha, role: 'main', filename: 'BYM0101.jpg' },
+      { sha256: vidSha, role: 'video', filename: 'BYM0101.mp4', isVideo: true },
+    ];
+    const imgMap = new Map([[imgSha, { sha256: imgSha, role: 'main', folderName: 'BYM0101', remoteId: 'pic1', remoteName: 'BYM0101.jpg' }]]);
+    const vidDiff = computeMaterialDiff([allMats[1]], [{ filename: 'BYM0101.mp4', remoteId: 'vid1' }], new Map(), { scanComplete: true, folderName: 'BYM0101' });
+    assert.equal(vidDiff.items[0].status, MATERIAL_DIFF_STATUS.SYNCED);
+    assert.deepEqual(
+      collectShasToClearForUpload(
+        [{ key: `${vidSha}:video`, sha256: vidSha, status: MATERIAL_DIFF_STATUS.CHANGED_LOCAL, conflictingMapping: { sha256: imgSha } }],
+        imgMap,
+        allMats,
+      ),
+      [],
+    );
     assert.equal(stripFileExt('a.jpg'), 'a');
     assert.equal(normalizeAssetNameKey('A_B C.png'), 'a-b-c');
     assert.equal(getMaterialItemKey({ sha256: 'ABCD', role: 'main' }), 'abcd:main');

@@ -14,6 +14,10 @@ export const TB_PROMO_PLATFORM = Object.freeze({
   loginHint: '请先在当前浏览器登录该店铺的阿里妈妈（万相台无界版）账号',
   shopSelectors: {
     name: [
+      // 万相台无界版顶部账号区（Magix 稳定语义属性，避免依赖混淆 className）
+      '[mx-view*="layout/user"] .ellipsis',
+      '[mx-view*="layout/user"] .color-3',
+      '[mx-view*="layout/user"]',
       '[class*="header"] [class*="shopName"]',
       '[class*="header"] [class*="nick"]',
       '[class*="userInfo"] [class*="name"]',
@@ -26,7 +30,8 @@ export const TB_PROMO_PLATFORM = Object.freeze({
       ['[data-member-id]', 'data-member-id'],
     ],
   },
-  tableSelectors: ['.next-table', '.mx-table', '.ant-table-wrapper', '[role="grid"]', 'table'],
+  // 包含 .list-card-table 以合并万相台拆分为两个 <table> 的固定表头与表体
+  tableSelectors: ['.list-card-table', '.next-table', '.mx-table', '.ant-table-wrapper', '[role="grid"]', 'table'],
   networkUrlHints: [/report/i, /rpt/i, /data/i, /query/i, /list/i],
   flow: [
     { key: 'open', title: '打开万相台报表', detail: '阿里妈妈 → 万相台无界版 → 顶部「报表」', actor: 'user', detect: 'entry' },

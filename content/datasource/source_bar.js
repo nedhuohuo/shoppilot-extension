@@ -14,6 +14,7 @@
   if (window.__PDD_EXT_SOURCE_BAR_MOUNTED__) return;
   window.__PDD_EXT_SOURCE_BAR_MOUNTED__ = true;
 
+  try {
   const load = (p) => import(chrome.runtime.getURL(p));
   const [protocolMod, domMod, shadowBarMod, sentinelMod, registryMod, specsMod, scopeMod, shopMod] =
     await Promise.all([
@@ -39,7 +40,16 @@
   } = registryMod;
   const { computeFlowState } = specsMod;
   const { buildDatasetStatusView, formatRange, summarizeActionPlan } = scopeMod;
-  const { detectShopFromDom, hasShopIdentity, resolveShopContext, shopStorageKey } = shopMod;
+  const {
+    detectShopFromDom,
+    findSplitShopWarning,
+    findTargetHintShop,
+    hasShopIdentity,
+    matchesShopIdentity,
+    parseTargetHint,
+    resolveShopContext,
+    shopStorageKey,
+  } = shopMod;
 
   let source = matchDatasourceByUrl(window.location.href);
   if (!source || source.importer !== 'finance') {
@@ -52,10 +62,19 @@
     isRuntimeContextValid,
     safeSendRuntimeMessage,
   } = await load('shared/feature_gate.js');
-  await ensureContentFeatureOrWait({
+  const featureGate = await ensureContentFeatureOrWait({
     featureKey: protocolMod.FEATURE_KEYS.DATA_ANALYTICS,
     hostId: 'pdd-ext-source-bar',
   });
+
+  // 等待登录/功能开关放行期间，用户可能已在 SPA 内切离订单/售后路由，挂载前重新校验当前 URL
+  let lastHref = window.location.href;
+  source = matchDatasourceByUrl(lastHref);
+  if (!source || source.importer !== 'finance') {
+    featureGate?.destroy?.();
+    window.__PDD_EXT_SOURCE_BAR_MOUNTED__ = false;
+    return;
+  }
 
   const PLATFORM_LABELS = { pdd: '拼多多', tb: '淘宝/天猫' };
 
@@ -92,22 +111,22 @@
   }
 
   const stored = await storageGet([shopStorageKey(source.platform), 'datasourceTargetHint']);
+  const initialTargetHint = parseTargetHint(stored.datasourceTargetHint, source.id);
+  const initialHintShop = findTargetHintShop(initialTargetHint, []);
+  const initialOverride = initialHintShop
+    ? { shop_name: initialHintShop.shop_name, shop_id: initialHintShop.shop_id }
+    : stored[shopStorageKey(source.platform)] || null;
+  if (initialHintShop) {
+    storageSet({ [shopStorageKey(source.platform)]: initialOverride });
+  }
   const initialShop = resolveShopContext({
-    override: stored[shopStorageKey(source.platform)] || null,
+    override: initialOverride,
     detected: detectShopFromDom(document, source),
   });
-  const TARGET_HINT_TTL_MS = 15 * 60 * 1000;
-  const parseTargetHint = (raw) => {
-    if (!raw || typeof raw !== 'object') return null;
-    if (raw.source_id !== source.id) return null;
-    if (!raw.start || !raw.end) return null;
-    if (raw.ts && Date.now() - Number(raw.ts) > TARGET_HINT_TTL_MS) return null;
-    return { start: String(raw.start), end: String(raw.end), ts: Number(raw.ts || Date.now()) };
-  };
 
   const state = {
     shop: initialShop,
-    shopKey: '',
+    shopKey: initialHintShop?.shop_key || '',
     shopEditing: !hasShopIdentity(initialShop),
     shopDraftName: initialShop.shop_name,
     shopDraftId: initialShop.shop_id,
@@ -124,7 +143,7 @@
     importResult: null,
     coverageStart: '',
     coverageEnd: '',
-    targetHint: parseTargetHint(stored.datasourceTargetHint),
+    targetHint: initialTargetHint,
     copiedRange: '',
   };
 
@@ -431,6 +450,82 @@
     );
   }
 
+  function applyTargetHintShop(hint, knownShops = []) {
+    const targetShop = findTargetHintShop(hint, knownShops);
+    if (!targetShop || !hasShopIdentity(targetShop)) return false;
+    if (state.shop.shop_name === targetShop.shop_name && state.shop.shop_id === targetShop.shop_id) {
+      if (targetShop.shop_key && !state.shopKey) state.shopKey = targetShop.shop_key;
+      return false;
+    }
+    const saved = { shop_name: targetShop.shop_name, shop_id: targetShop.shop_id };
+    state.shop = { ...saved, source: 'manual' };
+    state.shopKey = targetShop.shop_key || '';
+    state.shopDraftName = saved.shop_name;
+    state.shopDraftId = saved.shop_id;
+    state.shopEditing = false;
+    clearImportState();
+    storageSet({ [shopStorageKey(source.platform)]: saved });
+    void refreshCoverage();
+    return true;
+  }
+
+  function renderSplitShopWarningCard() {
+    const warn = findSplitShopWarning({
+      shop: state.shop,
+      shopKnown: state.coverageData?.shop_known,
+      knownShops: state.coverageData?.shops,
+    });
+    if (!warn) return null;
+    const existingNames = warn.knownShops.map((s) => s.shop_name || s.shop_id || s.shop_key).slice(0, 3).join('、');
+    const single = warn.knownShops.length === 1 ? warn.knownShops[0] : null;
+    return el(
+      'div',
+      { className: 'ds-card tone-warn' },
+      el('div', { className: 'ds-card-title' }, '⚠ 检测到新店铺名称，注意避免重复建店'),
+      el(
+        'div',
+        { className: 'ds-hint' },
+        `当前页识别为「${warn.detectedLabel}」（尚未建店），但资料库已有同平台店铺（${existingNames}）。若为同一家店，请先归属到已有店铺，避免推广与订单数据分裂。`,
+      ),
+      el(
+        'div',
+        { className: 'ds-row' },
+        single
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'sb-btn sb-btn-primary',
+                onClick: () => {
+                  const picked = { shop_name: single.shop_name || '', shop_id: single.shop_id || '' };
+                  state.shop = { ...picked, source: 'manual' };
+                  state.shopKey = single.shop_key;
+                  state.shopDraftName = picked.shop_name;
+                  state.shopDraftId = picked.shop_id;
+                  state.shopEditing = false;
+                  clearImportState();
+                  storageSet({ [shopStorageKey(source.platform)]: picked });
+                  void refreshCoverage();
+                },
+              },
+              `归属到「${single.shop_name || single.shop_id || single.shop_key}」`,
+            )
+          : el(
+              'button',
+              {
+                type: 'button',
+                className: 'sb-btn sb-btn-primary',
+                onClick: () => {
+                  state.shopEditing = true;
+                  render();
+                },
+              },
+              '选择已有店铺',
+            ),
+      ),
+    );
+  }
+
   function renderShopBar() {
     const has = hasShopIdentity(state.shop);
     const label = has ? state.shop.shop_name || state.shop.shop_id : '未识别店铺';
@@ -604,6 +699,8 @@
     const h = state.targetHint;
     if (!h?.start || !h?.end) return null;
     const rangeText = `${h.start} ~ ${h.end}`;
+    const targetShop = findTargetHintShop(h, state.coverageData?.shops || []);
+    const targetShopLabel = targetShop?.shop_name || targetShop?.shop_id || '';
     return el(
       'div',
       { className: 'ds-card tone-warn' },
@@ -625,6 +722,9 @@
           '清除目标',
         ),
       ),
+      targetShopLabel
+        ? el('div', { className: 'ds-hint' }, `目标店铺：${targetShopLabel}（已自动与当前采集条对齐）`)
+        : null,
       el('div', { className: 'ds-action-main' }, `建议在当前页按 ${rangeText} 导出「${source.shortLabel}」报表`),
       el(
         'div',
@@ -1129,6 +1229,7 @@
           ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.blockReason}。请人工处理验证/登录后点击「已人工处理」。`)
           : null,
         renderShopBar(),
+        renderSplitShopWarningCard(),
         state.shopEditing || !hasShopIdentity(state.shop) ? renderShopEditor() : null,
         renderTargetHintCard(),
         renderCoverageCard(view, action),
@@ -1141,7 +1242,10 @@
   // ---- 初始化 ----
   render();
   await refreshCoverage();
-  if (!hasShopIdentity(initialShop) || state.targetHint) {
+  if (state.targetHint) {
+    applyTargetHintShop(state.targetHint, state.coverageData?.shops || []);
+  }
+  if (!hasShopIdentity(state.shop) || state.targetHint) {
     bar.toggleDrawer(true, { force: true });
   }
 
@@ -1177,15 +1281,37 @@
     } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
       void refreshCoverage();
     } else if (message?.type === MSG.DATASOURCE_DATA_UPDATED) {
-      if (!message.platform || message.platform === source.platform) {
+      if (message.kind === 'merge' && (!message.platform || message.platform === source.platform)) {
+        const srcShop = message.sourceShop || null;
+        const tgtShop = message.targetShop || null;
+        if (state.targetHint && srcShop && matchesShopIdentity(state.targetHint, srcShop, { currentShopKey: state.targetHint.shop_key })) {
+          state.targetHint = null;
+        }
+        // 直接使用广播携带的 sourceShop/targetShop，仅迁移当前停留在已合并来源店的标签页
+        if (
+          srcShop &&
+          tgtShop &&
+          (tgtShop.shop_name || tgtShop.shop_id) &&
+          matchesShopIdentity(state.shop, srcShop, { currentShopKey: state.shopKey })
+        ) {
+          state.shop = { shop_name: tgtShop.shop_name || '', shop_id: tgtShop.shop_id || '', source: 'manual' };
+          state.shopKey = tgtShop.shop_key || message.shopKey || '';
+          state.shopDraftName = state.shop.shop_name;
+          state.shopDraftId = state.shop.shop_id;
+          state.shopEditing = false;
+          clearImportState();
+        }
+        void refreshCoverage();
+      } else if (!message.platform || message.platform === source.platform) {
         void refreshCoverage();
       }
     } else if (message?.type === MSG.DATASOURCE_TARGET_HINT_UPDATED) {
-      const next = parseTargetHint(message.hint);
+      const next = parseTargetHint(message.hint, source.id);
       if (next) {
         state.targetHint = next;
+        const switched = applyTargetHintShop(next, state.coverageData?.shops || []);
         bar.toggleDrawer(true, { userInitiated: true });
-        render();
+        if (!switched) render();
       }
     }
   };
@@ -1198,11 +1324,11 @@
   }
 
   // SPA 路由监听：若切到另一财务数据源则切换上下文；若离开订单/售后路径（例如跳往发布页）立即卸载避免冲突
-  let lastHref = window.location.href;
   const routeTimer = setInterval(() => {
     if (!isRuntimeContextValid()) {
       clearInterval(routeTimer);
       for (const t of detectTimers) clearTimeout(t);
+      featureGate?.destroy?.();
       sentinel.stop();
       return;
     }
@@ -1220,6 +1346,7 @@
         // ignore invalidated context
       }
       coverageSeq += 1;
+      featureGate?.destroy?.();
       sentinel.stop();
       bar.destroy();
       window.__PDD_EXT_SOURCE_BAR_MOUNTED__ = false;
@@ -1240,10 +1367,15 @@
       state.targetHint = null;
       clearImportState();
       void storageGet(['datasourceTargetHint']).then((s) => {
-        state.targetHint = parseTargetHint(s.datasourceTargetHint);
-        render();
+        state.targetHint = parseTargetHint(s.datasourceTargetHint, source.id);
+        const switched = state.targetHint ? applyTargetHintShop(state.targetHint, state.coverageData?.shops || []) : false;
+        if (!switched) render();
       });
       void refreshCoverage();
     }
   }, 1500);
+  } catch (err) {
+    window.__PDD_EXT_SOURCE_BAR_MOUNTED__ = false;
+    console.error('[source_bar] 初始化失败:', err);
+  }
 })();

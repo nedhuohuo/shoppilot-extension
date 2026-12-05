@@ -59,6 +59,11 @@ export function createProfitAnalyticsState(overrides = {}) {
       note: '',
     },
     costSaving: false,
+    // 合并同平台重复店铺面板状态
+    mergeOpen: false,
+    mergeSourceKey: '',
+    mergeTargetKey: '',
+    mergeLoading: false,
     ...overrides,
   };
 }
@@ -988,6 +993,42 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
   const allShops = ps.overview?.shops || [];
   const filteredShops =
     ps.platformFilter === 'all' ? allShops : allShops.filter((s) => s.platform === ps.platformFilter);
+  const activeShop = allShops.find((s) => s.shop_key === ps.shopKey) || filteredShops[0] || null;
+  const activePlat = activeShop?.platform || (ps.platformFilter !== 'all' ? ps.platformFilter : '');
+  const samePlatShops = activePlat ? allShops.filter((s) => s.platform === activePlat) : [];
+  let mergeGroup = samePlatShops.length >= 2 ? { platform: activePlat, shops: samePlatShops } : null;
+  if (!mergeGroup) {
+    for (const plat of ['tb', 'pdd']) {
+      const list = allShops.filter((s) => s.platform === plat);
+      if (list.length >= 2) {
+        mergeGroup = { platform: plat, shops: list };
+        break;
+      }
+    }
+  }
+  const mergeTargetKey =
+    mergeGroup && mergeGroup.shops.some((s) => s.shop_key === ps.mergeTargetKey)
+      ? ps.mergeTargetKey
+      : mergeGroup
+        ? (mergeGroup.shops.find((s) => s.shop_key === ps.shopKey) || mergeGroup.shops[0]).shop_key
+        : '';
+  const mergeSourceKey =
+    mergeGroup &&
+    mergeGroup.shops.some((s) => s.shop_key === ps.mergeSourceKey && s.shop_key !== mergeTargetKey)
+      ? ps.mergeSourceKey
+      : mergeGroup
+        ? (mergeGroup.shops.find((s) => s.shop_key !== mergeTargetKey) || mergeGroup.shops[0]).shop_key
+        : '';
+  const describeShopForMerge = (s) => {
+    const parts = [];
+    const orders = Number(s?.finance?.order_lines || 0);
+    const refunds = Number(s?.finance?.refund_count || 0);
+    if (orders > 0) parts.push(`订单 ${orders} 行`);
+    if (refunds > 0) parts.push(`售后 ${refunds} 条`);
+    if (s?.last_collected_at) parts.push('含推广数据');
+    const summary = parts.length ? parts.join(' · ') : '暂无导入数据';
+    return `${s.shop_name || s.shop_id || s.shop_key}（${summary}）`;
+  };
   const effectiveStart = ps.startDate || ps.analysis?.range?.start || '';
   const effectiveEnd = ps.endDate || ps.analysis?.range?.end || '';
   const activePreset = detectActiveDatePreset(effectiveStart, effectiveEnd, ps.overview?.today || '');
@@ -1063,6 +1104,24 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
             ),
           ),
         ),
+        mergeGroup && callbacks.onMergeShops
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: `dash-btn${ps.mergeOpen ? ' dash-btn-primary' : ''}`,
+                title: '同一店铺在千牛与万相台被识别成不同名称时，可一键无损合并数据',
+                disabled: Boolean(ps.mergeLoading),
+                onClick: () =>
+                  callbacks.onMergePanelChange?.({
+                    mergeOpen: !ps.mergeOpen,
+                    mergeTargetKey,
+                    mergeSourceKey,
+                  }),
+              },
+              ps.mergeOpen ? '收起合并' : '合并重复店铺',
+            )
+          : null,
       ),
       el('span', { className: 'profit-toolbar-sep', 'aria-hidden': 'true' }),
       el(
@@ -1166,6 +1225,84 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
         ps.loading ? '计算中…' : '刷新分析',
       ),
     ),
+    mergeGroup && ps.mergeOpen && callbacks.onMergeShops
+      ? el(
+          'div',
+          { className: 'dash-card profit-merge-card', 'data-panel': 'shop-merge' },
+          el(
+            'div',
+            { className: 'profit-card-head' },
+            el(
+              'strong',
+              null,
+              `合并同平台重复店铺（${mergeGroup.platform === 'tb' ? '淘宝/天猫' : '拼多多'}）`,
+            ),
+            el(
+              'span',
+              { className: 'dash-muted' },
+              '将来源店铺的推广记录、订单、售后及全部扩展字段无损并入主店铺，并移除重复条目',
+            ),
+          ),
+          el(
+            'div',
+            { className: 'profit-toolbar-group', style: { flexWrap: 'wrap', gap: '8px', marginTop: '8px' } },
+            el('span', { className: 'dash-muted' }, '合并并移除：'),
+            el(
+              'select',
+              {
+                className: 'dash-select',
+                'aria-label': '来源重复店铺',
+                disabled: Boolean(ps.mergeLoading),
+                onChange: (e) => callbacks.onMergePanelChange?.({ mergeSourceKey: e.target.value }),
+              },
+              ...mergeGroup.shops.map((s) =>
+                el(
+                  'option',
+                  { value: s.shop_key, selected: s.shop_key === mergeSourceKey },
+                  describeShopForMerge(s),
+                ),
+              ),
+            ),
+            el('span', { className: 'dash-muted' }, '→ 保留为主店铺：'),
+            el(
+              'select',
+              {
+                className: 'dash-select',
+                'aria-label': '保留目标主店铺',
+                disabled: Boolean(ps.mergeLoading),
+                onChange: (e) => callbacks.onMergePanelChange?.({ mergeTargetKey: e.target.value }),
+              },
+              ...mergeGroup.shops.map((s) =>
+                el(
+                  'option',
+                  { value: s.shop_key, selected: s.shop_key === mergeTargetKey },
+                  describeShopForMerge(s),
+                ),
+              ),
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-primary',
+                disabled: Boolean(ps.mergeLoading) || !mergeSourceKey || !mergeTargetKey || mergeSourceKey === mergeTargetKey,
+                onClick: () => callbacks.onMergeShops(mergeSourceKey, mergeTargetKey),
+              },
+              ps.mergeLoading ? '合并中…' : '确认合并店铺',
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn',
+                disabled: Boolean(ps.mergeLoading),
+                onClick: () => callbacks.onMergePanelChange?.({ mergeOpen: false }),
+              },
+              '取消',
+            ),
+          ),
+        )
+      : null,
     ps.tab === 'overview'
       ? renderOverviewTab(ps, callbacks)
       : ps.tab === 'import'

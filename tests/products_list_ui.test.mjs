@@ -238,6 +238,73 @@ test('平台表头纯中文与精简状态文案：去除「已保存 · 」等�
     assert.equal(ready.textContent, '已就绪');
     assert.equal(ready.textContent.includes('已保存'), false);
 
+    // 原始资料变更（未上传但资料包落后）时不再显示绿色「已就绪」，改为高对比度白话提醒
+    const detailStale = renderPlatformPackCell(
+      {
+        revision: 3,
+        packs: { tb: { blocking_count: 0, ready: true, core_revision: 2 } },
+        platform_sync: {
+          tb: {
+            has_uploaded: false,
+            needs_update: false,
+            pack_stale: true,
+            badge_text: '详情更新，待同步',
+            summary_text: '原始资料有更新：详情图更新（新增 1）',
+          },
+        },
+      },
+      'tb',
+    );
+    assert.equal(detailStale.textContent, '详情更新，待同步');
+    assert.equal(detailStale.className.includes('tag-sync-alert'), true);
+
+    // 既有更新又缺必填项时同时展示两者
+    const staleAndMissing = renderPlatformPackCell(
+      {
+        revision: 4,
+        packs: { pdd: { blocking_count: 2, ready: false, core_revision: 2 } },
+      },
+      'pdd',
+    );
+    assert.equal(staleAndMissing.textContent.includes('资料更新，待同步'), true);
+    assert.equal(staleAndMissing.textContent.includes('缺 2 项'), true);
+
+    // 服务端明确返回 pack_stale: false 时，不被旧 pack.core_revision 误判为待同步
+    const serverExplicitSynced = renderPlatformPackCell(
+      {
+        revision: 4,
+        packs: { tb: { blocking_count: 0, ready: true, core_revision: 2 } },
+        platform_sync: {
+          tb: {
+            has_uploaded: true,
+            needs_update: false,
+            pack_stale: false,
+            summary_text: '已同步（共 1 次上传）',
+          },
+        },
+      },
+      'tb',
+    );
+    assert.equal(serverExplicitSynced.textContent, '已就绪');
+
+    // 无已编译资料包但存在待同步上传记录时，不应被「未整理」吞掉提醒
+    const uploadedWithoutPack = renderPlatformPackCell(
+      {
+        packs: {},
+        platform_sync: {
+          jd: {
+            has_uploaded: true,
+            needs_update: true,
+            badge_text: 'SKU、详情更新，待同步',
+            summary_text: '上传后有更新：SKU 更新（新增 1）、详情图更新（新增 1）',
+          },
+        },
+      },
+      'jd',
+    );
+    assert.equal(uploadedWithoutPack.textContent, 'SKU、详情更新，待同步');
+    assert.equal(uploadedWithoutPack.className.includes('tag-sync-alert'), true);
+
     const statsEl = renderAssetStatsCell({ main: 5, sku: 2, detail: 23, video: 1 });
     assert.equal(statsEl.className.includes('dash-asset-stats'), true);
     assert.equal(statsEl.textContent, '主5SKU2详23视1');
@@ -613,6 +680,7 @@ test('DAM 同区域图片与视频支持拖拽换位并移除左右切换按钮�
           { asset_id: 'm2', role: 'main', position: 2, filename: 'BCT0212_主图1-1_02.jpg', width: 800, height: 800 },
           { asset_id: 'v1', role: 'video', position: 1, filename: 'BCT0212_主图视频_1.mp4', mime_type: 'video/mp4' },
           { asset_id: 'v2', role: 'video', position: 2, filename: 'BCT0212_主图视频_2.mp4', mime_type: 'video/mp4' },
+          { asset_id: 's1', role: 'supplement', position: 1, filename: '安装 演示.mp4', mime_type: 'video/mp4' },
           { asset_id: 'b1', role: 'backup', position: 1, filename: '旧留档参考.jpg', width: 1000, height: 1000 },
         ],
       },
@@ -637,7 +705,7 @@ test('DAM 同区域图片与视频支持拖拽换位并移除左右切换按钮�
     const arrowBtns = root.findAll((n) => n.tagName === 'BUTTON' && (n.textContent === '←' || n.textContent === '→'));
     assert.equal(arrowBtns.length, 0, '应完全移除左右切换按钮');
     const handles = root.findAll((n) => n.className.includes('dam-drag-handle'));
-    assert.equal(handles.length, 5, '所有图片与视频卡片均应带拖拽排序把手');
+    assert.equal(handles.length, 6, '所有图片与视频卡片均应带拖拽排序把手');
 
     // 2. 同区域视频拖拽换位：拖动 v2 到 v1 位置
     const videoCards = root
@@ -705,6 +773,53 @@ test('DAM 同区域图片与视频支持拖拽换位并移除左右切换按钮�
     assert.equal(savedAssets[0].asset_id, 'b1');
     assert.equal(savedAssets[0].filename, '车前包支架实拍.jpg');
     assert.equal(root.textContent.includes('车前包支架实拍.jpg'), true);
+
+    // 5. 空间补充区同样支持自由行内编辑名称（核心发布区不展示编辑按钮）
+    const mainSecNow = root.findAll((n) => n.getAttribute('data-dam-section') === 'main')[0];
+    assert.equal(mainSecNow.findAll((n) => n.className.includes('dam-rename-btn')).length, 0, '核心发布区不应展示自由改名按钮');
+    savedAssets = null;
+    const suppSec = root.findAll((n) => n.getAttribute('data-dam-section') === 'supplement')[0];
+    const suppRenameBtn = suppSec.findAll((n) => n.className.includes('dam-rename-btn'))[0];
+    assert.ok(suppRenameBtn, '空间补充区卡片应提供名称编辑入口');
+    suppRenameBtn.click();
+
+    const suppRenameInput = root.findAll((n) => n.className.includes('dam-rename-input'))[0];
+    assert.ok(suppRenameInput);
+    suppRenameInput.value = '车把快拆 实拍（竖版）';
+    suppRenameInput.dispatchEvent({ type: 'input' });
+    const suppConfirmBtn = root.findAll((n) => n.className.includes('dam-rename-action') && n.textContent === '✓')[0];
+    assert.ok(suppConfirmBtn);
+    suppConfirmBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.ok(savedAssets, '编辑已落盘补充素材名称后应立即调用 onSaveAssets 落盘');
+    assert.equal(savedAssets[0].asset_id, 's1');
+    assert.equal(savedAssets[0].role, 'supplement');
+    assert.equal(savedAssets[0].filename, '车把快拆 实拍（竖版）.mp4');
+    assert.equal(root.textContent.includes('车把快拆 实拍（竖版）.mp4'), true);
+
+    // 6. 从核心区刚移入空间补充区（尚未落盘）的素材行内改名应暂存，点击底部保存时随 filename 一并提交
+    savedAssets = null;
+    const discardMainBtn = root
+      .findAll((n) => n.getAttribute('data-dam-section') === 'main')[0]
+      .findAll((n) => n.tagName === 'BUTTON' && n.textContent.trim() === '弃用→补充')[0];
+    discardMainBtn.click();
+    const movedCard = root
+      .findAll((n) => n.getAttribute('data-dam-section') === 'supplement')[0]
+      .findAll((n) => n.getAttribute('data-asset-id') === 'm1')[0];
+    movedCard.findAll((n) => n.className.includes('dam-rename-btn'))[0].click();
+    const stagedInput = root.findAll((n) => n.className.includes('dam-rename-input'))[0];
+    stagedInput.value = '主图备用 自由名';
+    stagedInput.dispatchEvent({ type: 'input' });
+    root.findAll((n) => n.className.includes('dam-rename-action') && n.textContent === '✓')[0].click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(savedAssets, null, '未落盘移入补充区的素材改名应先暂存');
+    const saveAllBtn = root.findAll((n) => n.tagName === 'BUTTON' && n.textContent.includes('保存变更并同步文件名'))[0];
+    saveAllBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    const savedM1 = savedAssets?.find((a) => a.asset_id === 'm1');
+    assert.equal(savedM1?.role, 'supplement');
+    assert.equal(savedM1?.filename, '主图备用 自由名.jpg');
   } finally {
     restore();
   }

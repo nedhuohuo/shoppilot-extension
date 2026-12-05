@@ -51,7 +51,16 @@
   } = scopeMod;
   const { PROMO_METRIC_LABELS } = metricsMod;
   const { findBestTable } = tableMod;
-  const { detectShopFromDom, hasShopIdentity, resolveShopContext, shopStorageKey } = shopMod;
+  const {
+    detectShopFromDom,
+    findSplitShopWarning,
+    findTargetHintShop,
+    hasShopIdentity,
+    matchesShopIdentity,
+    parseTargetHint,
+    resolveShopContext,
+    shopStorageKey,
+  } = shopMod;
   const { PROMO_STATES, createPromoCollector } = collectorMod;
 
   const platform = matchPromoPlatform(window.location.href);
@@ -113,21 +122,21 @@
   }
 
   const stored = await storageGet([shopStorageKey(platform), SPEC_KEY, CAPTURE_KEY, 'datasourceTargetHint']);
-  const shopOverride = stored[shopStorageKey(platform)] || null;
+  const initialTargetHint = parseTargetHint(stored.datasourceTargetHint, `${platform}.promo`);
+  const initialHintShop = findTargetHintShop(initialTargetHint, []);
+  const shopOverride = initialHintShop
+    ? { shop_name: initialHintShop.shop_name, shop_id: initialHintShop.shop_id }
+    : stored[shopStorageKey(platform)] || null;
+  if (initialHintShop) {
+    storageSet({ [shopStorageKey(platform)]: shopOverride });
+  }
   const initialShop = resolveShopContext({ override: shopOverride, detected: detectShopFromDom(document, platformMeta) });
-  const TARGET_HINT_TTL_MS = 15 * 60 * 1000;
-  const parseTargetHint = (raw) => {
-    if (!raw || typeof raw !== 'object') return null;
-    if (raw.source_id !== `${platform}.promo`) return null;
-    if (!raw.start || !raw.end) return null;
-    if (raw.ts && Date.now() - Number(raw.ts) > TARGET_HINT_TTL_MS) return null;
-    return { start: String(raw.start), end: String(raw.end), ts: Number(raw.ts || Date.now()) };
-  };
 
   const ui = {
     shopEditing: !hasShopIdentity(initialShop),
     shopDraftName: initialShop.shop_name,
     shopDraftId: initialShop.shop_id,
+    shopError: '',
     importFile: null, // { filename, fileBase64, contentType }
     importLoading: false,
     importError: '',
@@ -135,7 +144,7 @@
     importResult: null,
     coverageStart: '',
     coverageEnd: '',
-    targetHint: parseTargetHint(stored.datasourceTargetHint),
+    targetHint: initialTargetHint,
     optionsExpanded: false,
     copiedRange: '',
   };
@@ -422,6 +431,7 @@
               const shop = { shop_name: picked.shop_name || '', shop_id: picked.shop_id || '' };
               ui.shopDraftName = shop.shop_name;
               ui.shopDraftId = shop.shop_id;
+              ui.shopError = '';
               ui.shopEditing = false;
               clearImportUi();
               storageSet({ [shopStorageKey(platform)]: shop });
@@ -443,6 +453,7 @@
       value: ui.shopDraftName || '',
       onInput: (e) => {
         ui.shopDraftName = e.target.value;
+        if (ui.shopError) ui.shopError = '';
       },
     });
     const idInput = el('input', {
@@ -451,6 +462,7 @@
       value: ui.shopDraftId || '',
       onInput: (e) => {
         ui.shopDraftId = e.target.value;
+        if (ui.shopError) ui.shopError = '';
       },
     });
     return el(
@@ -467,6 +479,7 @@
                 type: 'button',
                 className: 'pb-mini-btn',
                 onClick: () => {
+                  ui.shopError = '';
                   ui.shopEditing = false;
                   render(state);
                 },
@@ -475,6 +488,10 @@
             )
           : null,
       ),
+      state.buffer.length && !hasShopIdentity(state.shop)
+        ? el('div', { className: 'pb-hint' }, `已暂存本页 ${state.buffer.length} 行数据，保存店铺后将自动试算并启用「确认入库」。`)
+        : null,
+      ui.shopError ? el('div', { className: 'sb-banner-warn' }, ui.shopError) : null,
       shopPicker ? el('div', { className: 'pb-row' }, shopPicker) : null,
       el('div', { className: 'pb-row' }, nameInput, idInput),
       el(
@@ -488,9 +505,12 @@
             onClick: () => {
               const shop = { shop_name: String(ui.shopDraftName || '').trim(), shop_id: String(ui.shopDraftId || '').trim() };
               if (!hasShopIdentity(shop)) {
-                bar.setLiveTicker('请至少填写店铺名称或店铺 ID', 'warn');
+                ui.shopError = '请至少填写店铺名称或店铺 ID';
+                bar.setLiveTicker(ui.shopError, 'warn');
+                render(collector.getState());
                 return;
               }
+              ui.shopError = '';
               storageSet({ [shopStorageKey(platform)]: shop });
               ui.shopEditing = false;
               clearImportUi();
@@ -509,6 +529,7 @@
               const detected = detectShopFromDom(document, platformMeta);
               ui.shopDraftName = detected.shop_name;
               ui.shopDraftId = detected.shop_id;
+              ui.shopError = hasShopIdentity(detected) ? '' : '当前页面未自动识别到店铺名，请手动填写后保存';
               ui.shopEditing = !hasShopIdentity(detected);
               clearImportUi();
               void collector.setShop(detected);
@@ -536,6 +557,78 @@
       ];
     }
     return [];
+  }
+
+  function applyTargetHintShop(hint, knownShops = []) {
+    const targetShop = findTargetHintShop(hint, knownShops);
+    if (!targetShop || !hasShopIdentity(targetShop)) return false;
+    const cur = collector.getState().shop;
+    if (cur.shop_name === targetShop.shop_name && cur.shop_id === targetShop.shop_id) return false;
+    const saved = { shop_name: targetShop.shop_name, shop_id: targetShop.shop_id };
+    ui.shopDraftName = saved.shop_name;
+    ui.shopDraftId = saved.shop_id;
+    ui.shopError = '';
+    ui.shopEditing = false;
+    clearImportUi();
+    storageSet({ [shopStorageKey(platform)]: saved });
+    void collector.setShop({ ...saved, source: 'manual' });
+    return true;
+  }
+
+  function renderSplitShopWarningCard(state) {
+    const warn = findSplitShopWarning({
+      shop: state.shop,
+      shopKnown: state.plan?.shop_known,
+      knownShops: state.plan?.shops,
+    });
+    if (!warn) return null;
+    const existingNames = warn.knownShops.map((s) => s.shop_name || s.shop_id || s.shop_key).slice(0, 3).join('、');
+    const single = warn.knownShops.length === 1 ? warn.knownShops[0] : null;
+    return el(
+      'div',
+      { className: 'pb-card tone-warn' },
+      el('div', { className: 'pb-card-title' }, '⚠ 检测到新店铺名称，注意避免重复建店'),
+      el(
+        'div',
+        { className: 'pb-hint' },
+        `当前页识别为「${warn.detectedLabel}」（尚未建店），但资料库已有同平台店铺（${existingNames}）。若为同一家店，请先归属到已有店铺，避免推广与订单数据分裂。`,
+      ),
+      el(
+        'div',
+        { className: 'pb-row' },
+        single
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'sb-btn sb-btn-primary',
+                onClick: () => {
+                  const picked = { shop_name: single.shop_name || '', shop_id: single.shop_id || '' };
+                  ui.shopDraftName = picked.shop_name;
+                  ui.shopDraftId = picked.shop_id;
+                  ui.shopError = '';
+                  ui.shopEditing = false;
+                  clearImportUi();
+                  storageSet({ [shopStorageKey(platform)]: picked });
+                  void collector.setShop({ ...picked, source: 'manual' });
+                },
+              },
+              `归属到「${single.shop_name || single.shop_id || single.shop_key}」`,
+            )
+          : el(
+              'button',
+              {
+                type: 'button',
+                className: 'sb-btn sb-btn-primary',
+                onClick: () => {
+                  ui.shopEditing = true;
+                  render(state);
+                },
+              },
+              '选择已有店铺',
+            ),
+      ),
+    );
   }
 
   function renderShopBar(state) {
@@ -651,8 +744,44 @@
         ),
       );
     }
+    if (action.availableLagDays > 1 && action.latestAvailableDate) {
+      bullets.push(
+        el(
+          'div',
+          { className: 'pb-hint' },
+          `• 平台出数说明：最新可采至 ${action.latestAvailableDate}，更近日期暂采不到属正常现象`,
+        ),
+      );
+    }
     if (action.otherDatasetsNote) {
       bullets.push(el('div', { className: 'pb-hint' }, `• ${action.otherDatasetsNote}`));
+      const switchableOthers = !platformMeta.importRecommended
+        ? getPlanDatasets(state).filter(
+            (d) => d?.dataset?.dataset_id && d.dataset.dataset_id !== state.specId && Boolean(d?.scope?.recommended),
+          )
+        : [];
+      if (switchableOthers.length) {
+        bullets.push(
+          el(
+            'div',
+            { className: 'pb-row' },
+            ...switchableOthers.map((d) =>
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pb-mini-btn',
+                  onClick: () => {
+                    storageSet({ [SPEC_KEY]: d.dataset.dataset_id });
+                    void collector.setSpec(d.dataset.dataset_id, { manual: true });
+                  },
+                },
+                `切到「${d.dataset.label}」`,
+              ),
+            ),
+          ),
+        );
+      }
     }
 
     return el(
@@ -744,6 +873,8 @@
     const h = ui.targetHint;
     if (!h?.start || !h?.end) return null;
     const rangeText = `${h.start} ~ ${h.end}`;
+    const targetShop = findTargetHintShop(h, state.plan?.shops || []);
+    const targetShopLabel = targetShop?.shop_name || targetShop?.shop_id || '';
     return el(
       'div',
       { className: 'pb-card tone-warn' },
@@ -765,6 +896,9 @@
           '清除目标',
         ),
       ),
+      targetShopLabel
+        ? el('div', { className: 'pb-hint' }, `目标店铺：${targetShopLabel}（已自动与当前采集条对齐）`)
+        : null,
       el('div', { className: 'pb-action-main' }, `请在页面将日期改为 ${rangeText} 并导出「分天数据」`),
       el(
         'div',
@@ -1059,11 +1193,15 @@
 
     if (ex) {
       const mapped = Object.entries(ex.mappedMetrics || {}).map(([k, h]) => `${PROMO_METRIC_LABELS[k] || k}←${h}`);
+      const repeatNote =
+        ex.rowCount > 0 && (ex.added ?? 0) === 0 && state.captureCount > 1
+          ? '（本页数据已在暂存区，如需更多请翻页后再点）'
+          : '';
       nodes.push(
         el(
           'div',
           { className: 'pb-hint' },
-          `最近读取（${ex.strategy === 'network_json' ? '接口捕获' : '页面表格'}）：本页 ${ex.rowCount} 行，新增暂存 ${ex.added ?? 0} 行${ex.skippedRows ? `，跳过汇总/空行 ${ex.skippedRows}` : ''}`,
+          `最近读取（${ex.strategy === 'network_json' ? '接口捕获' : '页面表格'}）：本页 ${ex.rowCount} 行，新增暂存 ${ex.added ?? 0} 行${ex.skippedRows ? `，跳过汇总/空行 ${ex.skippedRows}` : ''}${repeatNote}`,
         ),
       );
       if (mapped.length) nodes.push(el('div', { className: 'pb-hint' }, `已识别指标：${mapped.join('，')}`));
@@ -1088,7 +1226,7 @@
       onEntryPage: isPromoEntryPage(platform, window.location.href),
       hasPreview: Boolean(ui.importPreview || state.preview),
       hasResult: Boolean(ui.importResult || state.result),
-      needsCollect: Boolean(action.needsCollect),
+      needsCollect: Boolean(action.needsCollect || ui.targetHint),
     });
     const ICON = { done: '✓', current: '●', todo: '', idle: '' };
     const chain = [];
@@ -1105,7 +1243,13 @@
     const current = steps.filter((s) => s.status === 'current');
     let nowLine;
     if (allIdle) {
-      nowLine = el('div', { className: 'pb-hint' }, '今日无需采集，以上流程在需要采集时再按顺序执行');
+      nowLine = el(
+        'div',
+        { className: 'pb-hint' },
+        action.otherDatasetsNote
+          ? '当前报表已完成；上方还有其他待采报表，切换报表后按以上流程继续采集'
+          : '今日无需采集，以上流程在需要采集时再按顺序执行',
+      );
     } else if (steps.every((s) => s.status === 'done')) {
       nowLine = el('div', { className: 'pb-flow-now' }, el('b', null, '✓ 本次采集已完成'));
     } else {
@@ -1205,6 +1349,16 @@
   }
 
   function renderDrawer(state, datasets, action) {
+    const hasExtractCard = Boolean(state.buffer.length || state.preview || state.result || state.lastExtract);
+    // 抽屉打开时 shadow_bar 会隐藏底部 ticker，因此必须在抽屉顶部直接展示错误/阻断提示
+    const errorBanner =
+      state.status !== PROMO_STATES.BLOCKED && state.error
+        ? el(
+            'div',
+            { className: state.status === PROMO_STATES.ERROR ? 'sb-banner-danger' : 'sb-banner-warn' },
+            state.error,
+          )
+        : null;
     bar.setDrawerContent(
       el(
         'div',
@@ -1212,13 +1366,15 @@
         state.status === PROMO_STATES.BLOCKED
           ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.error}。请人工完成验证 / 重新登录后，在侧边栏解除熔断。`)
           : null,
+        errorBanner,
         renderShopBar(state),
+        renderSplitShopWarningCard(state),
         ui.shopEditing || !hasShopIdentity(state.shop) ? renderShopEditor(state) : null,
+        hasExtractCard ? renderBufferAndExtractCard(state) : null,
         renderTargetHintCard(state),
         renderNeedCard(state, action),
         renderFlowCard(state, action),
         renderFileImportSection(state, action),
-        renderBufferAndExtractCard(state),
         renderInventoryCard(state, datasets),
         renderOptionsFold(state),
       ),
@@ -1248,15 +1404,17 @@
     const isAllFresh = Boolean(state.plan?.scope) && !action.needsCollect;
     const readyBadge = ui.importPreview
       ? [`报表待入库 ${ui.importPreview.totals?.accepted ?? 0} 行`, 'primary']
-      : state.buffer.length
-        ? [`已缓冲 ${state.buffer.length} 行`, 'primary']
-        : !state.plan?.scope
-          ? ['检查中', 'neutral']
-          : isAllFresh
-            ? ['✓ 无需采集', 'success']
-            : action.verdictState === 'refresh'
-              ? ['↻ 需要刷新', 'primary']
-              : ['● 需要采集', 'warn'];
+      : state.buffer.length && !hasShopIdentity(state.shop)
+        ? ['待确认店铺', 'warn']
+        : state.buffer.length
+          ? [`已缓冲 ${state.buffer.length} 行`, 'primary']
+          : !state.plan?.scope
+            ? ['检查中', 'neutral']
+            : isAllFresh
+              ? ['✓ 无需采集', 'success']
+              : action.verdictState === 'refresh'
+                ? ['↻ 需要刷新', 'primary']
+                : ['● 需要采集', 'warn'];
 
     const badge = {
       [PROMO_STATES.IDLE]: ['初始化', 'neutral'],
@@ -1313,9 +1471,15 @@
         className: platformMeta.importRecommended ? 'sb-btn sb-btn-ghost' : 'sb-btn sb-btn-primary',
         disabled: busy || blocked,
         title: '只读读取当前页已显示的报表数据，累积到缓冲区（可翻页后多次点击）',
-        onClick: () => {
+        onClick: async () => {
           ui.importResult = null;
-          void collector.collectCurrentPage();
+          await collector.collectCurrentPage();
+          const st = collector.getState();
+          if (!hasShopIdentity(st.shop)) ui.shopEditing = true;
+          // 采集后始终展开明细并定位到顶部，确保试算预览或阻断原因（如未确认店铺）即时可见
+          bar.toggleDrawer(true, { userInitiated: true });
+          render(st);
+          if (bar.drawerBodyEl) bar.drawerBodyEl.scrollTop = 0;
         },
       },
       state.status === PROMO_STATES.EXTRACTING ? '读取中…' : '采集当前页',
@@ -1323,6 +1487,12 @@
     const confirmCount = impPv ? impPv.totals?.accepted ?? 0 : pv ? pv.accepted : 0;
     const impHasCov = Boolean(impPv && ui.coverageStart && ui.coverageEnd);
     const confirmDisabled = busy || blocked || (!impPv && (!state.buffer.length || !pv)) || (!impHasCov && confirmCount === 0);
+    const confirmTitle =
+      !impPv && state.buffer.length && !hasShopIdentity(state.shop)
+        ? '请先在引导面板确认当前店铺，保存后自动试算并启用入库'
+        : !impPv && !state.buffer.length
+          ? '请先点击「采集当前页」或导入报表'
+          : '确认后才写入资料库（按店铺 / 报表分别存放）';
 
     bar.setActions(
       barFileInput,
@@ -1334,7 +1504,7 @@
           type: 'button',
           className: 'sb-btn sb-btn-success',
           disabled: confirmDisabled,
-          title: '确认后才写入资料库（按店铺 / 报表分别存放）',
+          title: confirmTitle,
           onClick: () => {
             if (impPv) void runFileImport({ dryRun: false });
             else void collector.submit();
@@ -1393,18 +1563,22 @@
   // ---- 初始化 ----
   if (stored[CAPTURE_KEY]) void enableCapture(true);
   render(collector.getState());
-  await collector.refreshPlan();
-  if (!hasShopIdentity(initialShop) || ui.targetHint) bar.toggleDrawer(true, { force: true });
+  const firstPlan = await collector.refreshPlan();
+  if (ui.targetHint) {
+    applyTargetHintShop(ui.targetHint, firstPlan?.shops || []);
+  }
+  if (!hasShopIdentity(collector.getState().shop) || ui.targetHint) bar.toggleDrawer(true, { force: true });
 
   // SPA 页头异步渲染：首屏未识别店铺时稍后再只读识别一次（用户手动确认的店铺不覆盖）
   for (const delay of [2000, 6000]) {
     setTimeout(() => {
       if (!isRuntimeContextValid()) return;
       const st = collector.getState();
-      if (st.shop.source !== 'none') return;
+      if (st.shop.source !== 'none' || st.status === PROMO_STATES.BLOCKED) return;
       const detected = detectShopFromDom(document, platformMeta);
       if (hasShopIdentity(detected)) {
         ui.shopEditing = false;
+        ui.shopError = '';
         ui.shopDraftName = detected.shop_name;
         ui.shopDraftId = detected.shop_id;
         void collector.setShop(detected);
@@ -1442,18 +1616,41 @@
         } else if (message?.type === MSG.BRIDGE_SETTINGS_CHANGED) {
           void collector.refreshPlan();
         } else if (message?.type === MSG.DATASOURCE_DATA_UPDATED) {
-          if (
+          if (message.kind === 'merge' && (!message.platform || message.platform === platform)) {
+            const srcShop = message.sourceShop || null;
+            const tgtShop = message.targetShop || null;
+            if (ui.targetHint && srcShop && matchesShopIdentity(ui.targetHint, srcShop, { currentShopKey: ui.targetHint.shop_key })) {
+              ui.targetHint = null;
+            }
+            const curShop = collector.getState().shop;
+            // 仅当本标签页当前处于已合并的 sourceShop 时切换到 targetShop，避免误切同平台其他店铺
+            if (
+              srcShop &&
+              tgtShop &&
+              (tgtShop.shop_name || tgtShop.shop_id) &&
+              matchesShopIdentity(curShop, srcShop)
+            ) {
+              ui.shopDraftName = tgtShop.shop_name || '';
+              ui.shopDraftId = tgtShop.shop_id || '';
+              ui.shopEditing = false;
+              clearImportUi();
+              void collector.setShop({ shop_name: tgtShop.shop_name || '', shop_id: tgtShop.shop_id || '', source: 'manual' });
+            } else {
+              void collector.refreshPlan();
+            }
+          } else if (
             (!message.platform || message.platform === platform) &&
             (!message.kind || message.kind === 'promo')
           ) {
             void collector.refreshPlan();
           }
         } else if (message?.type === MSG.DATASOURCE_TARGET_HINT_UPDATED) {
-          const next = parseTargetHint(message.hint);
+          const next = parseTargetHint(message.hint, `${platform}.promo`);
           if (next) {
             ui.targetHint = next;
+            const switched = applyTargetHintShop(next, collector.getState().plan?.shops || []);
             bar.toggleDrawer(true, { userInitiated: true });
-            render(collector.getState());
+            if (!switched) render(collector.getState());
           }
         }
       });

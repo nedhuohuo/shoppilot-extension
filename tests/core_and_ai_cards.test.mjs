@@ -2277,7 +2277,8 @@ test('platform_packs: shows core-staleness banner when product.revision > pack.c
     });
 
     await new Promise((r) => setTimeout(r, 20));
-    assert.ok(root.textContent.includes('原件已变更 (r4 > r2)'), '应显示核心修订领先提示');
+    assert.ok(root.textContent.includes('资料更新，待同步'), '应显示直白的待同步提示');
+    assert.equal(root.textContent.includes('r4 > r2'), false, '不应向用户暴露内部 rN 版本号');
     assert.equal(mappingQueries[0]?.folder_name, '示例品牌 > 示例品牌车前包BCT0208', '加载映射应携带当前核心目录');
 
     const v2Btn = root.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '切换 v2 目录')[0];
@@ -3919,6 +3920,250 @@ test('kb_qa & ai_chat: Q&A drawer shows verified citations, unverified degradati
     assert.ok(chatKbPill, 'AI 助手回复下方应展示参考知识库胶囊');
     chatKbPill.click();
     assert.equal(kbOpened[0].doc_id, 'kb_demo1');
+  } finally {
+    shim.restore();
+  }
+});
+
+test('platform_packs: renders per-platform update badges, detailed upload update alert, and upload history table', async () => {
+  const shim = installDomShim();
+  try {
+    const sampleUploads = Array.from({ length: 6 }, (_, i) => ({
+      upload_id: `upl_${i + 1}`,
+      platform: 'pdd',
+      upload_type: i === 0 ? 'publish_fill' : 'material_upload',
+      upload_type_label: i === 0 ? '发布页填充' : '素材空间上传',
+      shop_id: 'pdd_shop_1',
+      shop_name: '拼多多演示店',
+      folder_name: '演示 > BCT200',
+      pack_id: 'ppk-pdd-tb_up1',
+      core_revision: 1,
+      pack_manifest_sha256: 'a1b2c3d4e5f60000111122223333444455556666777788889999aaaabbbbcccc',
+      uploaded_count: i === 0 ? 3 : 5,
+      total_count: i === 0 ? 3 : 5,
+      failed_count: 0,
+      status: 'completed',
+      status_label: '已完成',
+      summary: i === 0 ? '发布页按序填充：基础信息 / SKU与价库 / 空间选图' : `素材空间上传第 ${i} 次`,
+      items: [{ role: 'main', filename: 'main1.png' }],
+      created_at: `2026-12-01T0${i}:30:00+00:00`,
+    }));
+
+    const pddSyncStale = {
+      platform: 'pdd',
+      upload_count: 6,
+      has_uploaded: true,
+      needs_update: true,
+      material_stale: true,
+      publish_stale: true,
+      current_core_revision: 3,
+      last_upload: sampleUploads[0],
+      changes: [
+        { code: 'core_title', scope: 'core', category: 'info', stage: 'publish', label: '商品标题已修改' },
+        { code: 'media_detail', scope: 'core', category: 'media', stage: 'both', label: '详情图变更（新增 1）' },
+        { code: 'pack_sku_price', scope: 'pack', category: 'info', stage: 'publish', label: 'SKU 售价已调整（1 项）' },
+      ],
+      summary_text: '上传后有更新：商品标题已修改、详情图变更（新增 1）、SKU 售价已调整（1 项）',
+    };
+    const tbSyncOk = {
+      platform: 'tb',
+      upload_count: 2,
+      has_uploaded: true,
+      needs_update: false,
+      material_stale: false,
+      publish_stale: false,
+      current_core_revision: 3,
+      last_upload: { ...sampleUploads[1], platform: 'tb', core_revision: 3 },
+      changes: [],
+      summary_text: '已同步（共 2 次上传）',
+    };
+    const jdSyncNone = {
+      platform: 'jd',
+      upload_count: 0,
+      has_uploaded: false,
+      needs_update: false,
+      material_stale: false,
+      publish_stale: false,
+      changes: [],
+      summary_text: '',
+    };
+
+    const prod = {
+      core_id: 'tb_up1',
+      title: '折叠车前包（新版）',
+      specific_model: 'BCT200',
+      revision: 3,
+      skus: [{ sku_id: 's1', spec: '黑色', merchant_code: 'BCT200-BK', stock: 50, enabled: true }],
+      assets: [
+        { asset_id: 'a1', role: 'main', position: 1, filename: 'main1.png', width: 1000, height: 1000, disposition: 'use' },
+      ],
+      packs: { pdd: { pack_id: 'ppk-pdd-tb_up1' }, tb: { pack_id: 'ppk-tb-tb_up1' }, jd: null },
+      platform_uploads: { pdd: sampleUploads, tb: [], jd: [] },
+      platform_sync: { pdd: pddSyncStale, tb: tbSyncOk, jd: jdSyncNone },
+    };
+
+    let currentPddSync = pddSyncStale;
+    const syncLoadedCalls = [];
+    const root = renderPlatformPacks({
+      product: prod,
+      initialPlatform: 'pdd',
+      initialMode: 'view',
+      onSyncStatusLoaded: (plat, syncSt, uploads) => {
+        syncLoadedCalls.push({ plat, needs_update: syncSt?.needs_update, count: uploads?.length || 0 });
+      },
+      loadLatestPack: async (_cid, plat) => {
+        if (plat === 'pdd') {
+          return {
+            pack: { pack_id: 'ppk-pdd-tb_up1', version: 1, pack: { core_revision: 3, title: prod.title, folder_name: '演示 > BCT200' } },
+            draft: { shop_id: 'pdd_shop_1', draft: { title: prod.title, folder_name: '演示 > BCT200' } },
+            uploads: sampleUploads,
+            sync_status: currentPddSync,
+          };
+        }
+        return {
+          pack: { pack_id: 'ppk-tb-tb_up1', version: 1, pack: { core_revision: 3, title: prod.title } },
+          draft: { shop_id: 'tb_shop_1', draft: { title: prod.title } },
+          uploads: [],
+          sync_status: tbSyncOk,
+        };
+      },
+      loadMappings: async () => [],
+    });
+    await new Promise((r) => setTimeout(r, 25));
+
+    // 1. 三平台子标签徽标：PDD 展示白话变更待同步标签，TB 展示「已上传(2)」，JD 展示「未生成」
+    const subtabs = root.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'));
+    assert.equal(subtabs.length, 3);
+    assert.match(subtabs[0].textContent, /拼多多/);
+    assert.match(subtabs[0].textContent, /标题更新等 3 项，待同步/);
+    assert.match(subtabs[1].textContent, /淘宝/);
+    assert.match(subtabs[1].textContent, /已上传\(2\)/);
+    assert.match(subtabs[2].textContent, /京东/);
+    assert.match(subtabs[2].textContent, /未生成/);
+
+    // 2. 顶部提醒横幅列出白话标题、上次同步信息、两阶段标签与全部变动项（不出现内部 rN/基线黑话）
+    const alertBox = root.findAll((n) => String(n.className || '').includes('packs-upload-alert'))[0];
+    assert.ok(alertBox, '存在上传后更新时应渲染顶部提醒横幅');
+    assert.match(alertBox.textContent, /标题更新等 3 项，待同步/);
+    assert.match(alertBox.textContent, /素材空间待补传/);
+    assert.match(alertBox.textContent, /发布页待同步/);
+    assert.match(alertBox.textContent, /商品标题已修改/);
+    assert.match(alertBox.textContent, /详情图变更（新增 1）/);
+    assert.match(alertBox.textContent, /SKU 售价已调整（1 项）/);
+    assert.equal(/基线 r\d+/.test(alertBox.textContent), false, '不应暴露内部基线修订号');
+
+    // 2b. 详情图分区标题也应高亮并展示「详情更新，待同步」
+    const detailSection = root.findAll((n) => n.dataset?.section === 'detail_images')[0];
+    assert.ok(detailSection, '应渲染详情图分区');
+    assert.ok(String(detailSection.className || '').includes('has-update-alert'));
+    assert.match(detailSection.textContent, /详情更新，待同步/);
+
+    // 3. 平台上传记录表默认展示最近 5 条，点击「展开全部 (6)」显示全部 6 条
+    const historyCard = root.findAll((n) => n.dataset?.card === 'upload_history')[0];
+    assert.ok(historyCard, '应渲染平台上传记录卡片');
+    assert.match(historyCard.textContent, /平台上传记录 \(6\)/);
+    const initialRows = historyCard.findAll((n) => n.tagName === 'TBODY')[0].findAll((n) => n.tagName === 'TR');
+    assert.equal(initialRows.length, 5);
+
+    const expandBtn = historyCard.findAll((n) => n.tagName === 'BUTTON' && n.textContent.includes('展开全部'))[0];
+    assert.ok(expandBtn, '超过 5 条记录时应展示展开全部按钮');
+    expandBtn.click();
+    const expandedRows = root
+      .findAll((n) => n.dataset?.card === 'upload_history')[0]
+      .findAll((n) => n.tagName === 'TBODY')[0]
+      .findAll((n) => n.tagName === 'TR');
+    assert.equal(expandedRows.length, 6);
+
+    // 4. 切换至已同步的 TB 子页后不应出现更新提醒横幅，且 onSyncStatusLoaded 回调正常通知上层刷新顶栏徽标
+    const tbTab = root.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'))[1];
+    tbTab.click();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(root.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0);
+    assert.ok(syncLoadedCalls.some((c) => c.plat === 'pdd' && c.needs_update === true));
+    assert.ok(syncLoadedCalls.some((c) => c.plat === 'tb' && c.needs_update === false));
+
+    // 5. 仅发布页落后时（素材空间已同步 r3，发布页仍停留在 r1），横幅锚点必须展示 r1 的发布页记录而非已同步的 r3 素材上传记录
+    const publishOnlyStaleRoot = renderPlatformPacks({
+      product: {
+        ...prod,
+        platform_sync: {
+          ...prod.platform_sync,
+          pdd: {
+            platform: 'pdd',
+            upload_count: 2,
+            has_uploaded: true,
+            needs_update: true,
+            material_stale: false,
+            publish_stale: true,
+            current_core_revision: 3,
+            last_upload: { ...sampleUploads[1], upload_type: 'material_upload', upload_type_label: '素材空间上传', core_revision: 3 },
+            last_material_upload: { ...sampleUploads[1], upload_type: 'material_upload', upload_type_label: '素材空间上传', core_revision: 3 },
+            last_publish_upload: { ...sampleUploads[0], upload_type: 'publish_fill', upload_type_label: '发布页填充', core_revision: 1 },
+            changes: [{ code: 'core_title', scope: 'core', category: 'info', stage: 'publish', label: '商品标题已修改' }],
+          },
+        },
+      },
+      initialPlatform: 'pdd',
+      initialMode: 'view',
+      loadLatestPack: async () => null,
+      loadMappings: async () => [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const staleAlertText = publishOnlyStaleRoot
+      .findAll((n) => String(n.className || '').includes('packs-upload-alert'))[0]
+      ?.textContent || '';
+    assert.match(staleAlertText, /标题更新，待同步/);
+    assert.match(staleAlertText, /发布页填充/);
+    assert.equal(/基线 r\d+/.test(staleAlertText), false, '不应暴露内部基线修订号');
+
+    // 6. 尚未上传过但原始详情图已更新（pack_stale）-> 子标签、横幅与详情区块均醒目提醒，并提供「去更新资料包」快捷按钮
+    let navigatedToEdit = false;
+    const packStaleRoot = renderPlatformPacks({
+      product: {
+        ...prod,
+        revision: 4,
+        packs: { pdd: { pack_id: 'ppk-pdd-tb_up1', core_revision: 3 }, tb: null, jd: null },
+        platform_uploads: { pdd: [], tb: [], jd: [] },
+        platform_sync: {
+          pdd: {
+            platform: 'pdd',
+            upload_count: 0,
+            has_uploaded: false,
+            needs_update: false,
+            pack_stale: true,
+            material_stale: false,
+            publish_stale: false,
+            badge_text: '详情更新，待同步',
+            summary_text: '原始资料有更新：详情图更新（新增 2）',
+            changes: [],
+            pack_changes: [
+              { code: 'media_detail', scope: 'core', category: 'media', short_label: '详情更新', label: '详情图更新（新增 2）' },
+            ],
+          },
+          tb: jdSyncNone,
+          jd: jdSyncNone,
+        },
+      },
+      initialPlatform: 'pdd',
+      initialMode: 'view',
+      onNavigateMode: (plat, nextMode) => {
+        if (plat === 'pdd' && nextMode === 'edit') navigatedToEdit = true;
+      },
+      loadLatestPack: async () => null,
+      loadMappings: async () => [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const pddSubtab = packStaleRoot.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'))[0];
+    assert.match(pddSubtab.textContent, /详情更新，待同步/);
+    const packAlert = packStaleRoot.findAll((n) => n.dataset?.alert === 'pack_update')[0];
+    assert.ok(packAlert, '未上传但资料包落后时也应渲染醒目横幅');
+    assert.match(packAlert.textContent, /详情更新，待同步/);
+    assert.match(packAlert.textContent, /详情图更新（新增 2）/);
+    assert.match(packAlert.textContent, /资料包待更新/);
+    const ctaBtn = packAlert.findAll((n) => n.tagName === 'BUTTON' && n.textContent.includes('去更新资料包'))[0];
+    assert.ok(ctaBtn, '浏览态资料包落后时应提供快捷更新按钮');
+    ctaBtn.click();
+    assert.equal(navigatedToEdit, true);
   } finally {
     shim.restore();
   }

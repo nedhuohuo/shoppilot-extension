@@ -22,6 +22,7 @@ import {
   indexMappingsBySha,
   isForbiddenSubmitElement,
   isRootOrDefaultFolder,
+  isVideoAssetItem,
   normalizeFolderName,
   normalizeFolderPath,
   normalizePack,
@@ -36,6 +37,7 @@ export const TB_SELECTORS = Object.freeze({
     shopName: [
       '#qn_header [class*="UserArea_shopName"]',
       '[class*="UserArea_shopName"]',
+      '[class*="shopName--"]',
       '#qn_header [class*="UserArea_userName"]',
       '[class*="UserArea_userName"]',
       '[data-testid="qn-shop-name"]',
@@ -272,7 +274,592 @@ export const TB_SELECTORS = Object.freeze({
 const ONSALE_RE = /出售中|在售中|已上架|销售中|在售宝贝|onsale/i;
 const REVIEW_RE = /审核中|待审核|管控审核中|合规审核中|under_review|auditing/i;
 const DRAFT_RE = /草稿|仓库中|待上架|draft/i;
-const TB_EMPTY_HINT_RE = /^(暂无文件|暂无素材|暂无图片|该分组暂无文件|当前目录暂无文件|文件夹为空|没有找到相关素材|暂无数据|这里空空的|没有找到图片)/;
+const TB_EMPTY_HINT_RE = /^(暂无文件|暂无素材|暂无图片|暂无视频|暂时没有视频|该分组暂无文件|当前目录暂无文件|文件夹为空|没有找到相关素材|暂无数据|这里空空的|没有找到图片)/;
+const TB_VIDEO_SPACE_URL_RE = /qn\.taobao\.com\/home\.htm\/sucai-video/i;
+const TB_NON_VIDEO_SPACE_URL_RE = /(?:sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/material|item\.upload\.taobao\.com)/i;
+const TB_VIDEO_SEARCH_BREAD_RE = /^相关[‘'"].*[’'"]的搜索结果$/;
+// sucai-batch-upload 73344: 成功时「继续上传」在 2.5s 解锁（此时可能仍显示「封面图生成完成」，3s 后转为「发布成功」）；
+// 任何异常均带 .next-icon-error、追加「：错误原因」或停留在其他中间态文案
+const TB_VIDEO_SUCCESS_STATUS_SET = new Set(['发布成功', '封面图生成完成']);
+const TB_VIDEO_TITLE_MAX_LEN = 20;
+const TB_VIDEO_FOLDER_MAX_LEN = 30;
+
+function isTbNodeHidden(node) {
+  return Boolean(
+    !node ||
+      node.hidden ||
+      node.style?.display === 'none' ||
+      node.style?.visibility === 'hidden',
+  );
+}
+
+function isTbVideoSpace(doc, url = '') {
+  const href = String(url || doc?.location?.href || '');
+  if (TB_VIDEO_SPACE_URL_RE.test(href)) return true;
+  if (href && TB_NON_VIDEO_SPACE_URL_RE.test(href)) return false;
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  return Boolean(doc.querySelector('#qn-sucai-app [class*="VideoList_"], [class*="VideoList_videoItem__"]'));
+}
+
+// 千牛新版顶栏 .shopName--* 内嵌隐藏下拉菜单，优先读取直属文本节点避免拼接菜单项文案
+function readTbShopNameText(el) {
+  if (!el) return '';
+  if (el.childNodes && el.childNodes.length > 0) {
+    const directText = Array.from(el.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => String(n.textContent || '').trim())
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (directText) return directText;
+  }
+  return (
+    String(el.textContent || '')
+      .split(/\n+/)
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .find(Boolean) || ''
+  );
+}
+
+// 千牛视频空间仅支持单层扁平文件夹；直接按分隔符取末级，避免「品牌 > 默认文件夹」绕过根目录拦截
+function extractTbLeafFolder(rawFolder) {
+  const parts = String(rawFolder ?? '')
+    .split(/[>›»/\\]+/)
+    .map((p) => normalizeFolderName(p))
+    .filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : '';
+}
+
+function findTbVideoFolderItems(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  return Array.from(doc.querySelectorAll('ul[class*="Menu_tree__"] li[role="option"]') || []).filter(
+    (n) => !isInsideExtensionBar(n),
+  );
+}
+
+function readTbVideoFolderOptionName(li) {
+  if (!li) return '';
+  const textEl = li.querySelector?.('.next-menu-item-text') || li;
+  // 官方文件夹（如「官方 官方-客服视频」）内含 OfficeFolderTag_officialFolder* 徽章，剥离后与面包屑/DirSelect 对齐
+  const badge = textEl.querySelector?.('[class*="officialFolder"]');
+  if (badge) {
+    const full = String(textEl.textContent || '').trim();
+    const badgeTxt = String(badge.textContent || '').trim();
+    if (badgeTxt && full.startsWith(badgeTxt)) {
+      return normalizeFolderName(full.slice(badgeTxt.length));
+    }
+  }
+  return normalizeFolderName(textEl.getAttribute?.('title') || textEl.textContent || '');
+}
+
+function readTbVideoSpaceFolder(doc) {
+  if (!doc || typeof doc.querySelector !== 'function') {
+    return { currentFolder: '', folderPath: '', isTrash: false };
+  }
+  const breadEl = queryFirst(doc, [
+    '#qn-sucai-app .next-breadcrumb .next-breadcrumb-text.activated',
+    'nav[aria-label="Breadcrumb"] .next-breadcrumb-text.activated',
+  ]);
+  const breadText =
+    breadEl && !isInsideExtensionBar(breadEl)
+      ? normalizeFolderName(breadEl.getAttribute?.('title') || breadEl.textContent || '')
+      : '';
+  if (breadText === '回收站') {
+    return { currentFolder: '回收站', folderPath: '回收站', isTrash: true };
+  }
+  // 选中分组后执行搜索时，左侧 li.next-selected 仍高亮，必须优先拦截搜索态面包屑，严禁将搜索结果当成完整目录扫描
+  if (breadText && TB_VIDEO_SEARCH_BREAD_RE.test(breadText)) {
+    return { currentFolder: '', folderPath: '', isTrash: false };
+  }
+
+  const selected = findTbVideoFolderItems(doc).find(
+    (li) =>
+      /\bnext-selected\b/.test(String(li.className || '')) ||
+      Boolean(li.querySelector?.('[aria-selected="true"]')),
+  );
+  if (selected) {
+    const label = readTbVideoFolderOptionName(selected);
+    if (label) {
+      return { currentFolder: label, folderPath: label, isTrash: label === '回收站' };
+    }
+  }
+  if (!breadText) {
+    return { currentFolder: '', folderPath: '', isTrash: false };
+  }
+  return { currentFolder: breadText, folderPath: breadText, isTrash: false };
+}
+
+function extractTbVideoPageItems(doc, pageNum = 1) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  const cards = Array.from(doc.querySelectorAll('[class*="VideoList_videoItem__"]') || []).filter(
+    (n) => !isInsideExtensionBar(n) && !isTbNodeHidden(n),
+  );
+  const items = [];
+  if (cards.length > 0) {
+    for (const card of cards) {
+      const titleEl = card.querySelector?.('[class*="VideoList_itemTitleContent__"]');
+      const imgEl = card.querySelector?.('img');
+      const filename = String(
+        titleEl?.getAttribute?.('title') ||
+          titleEl?.textContent ||
+          imgEl?.getAttribute?.('title') ||
+          imgEl?.getAttribute?.('alt') ||
+          '',
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!filename) continue;
+      const stem = stripFileExt(filename).toLowerCase();
+      if (!stem) continue;
+      items.push({
+        filename,
+        stem,
+        normKey: normalizeAssetNameKey(filename),
+        remoteId: String(card.id || '').trim(),
+        remoteUrl: String(imgEl?.getAttribute?.('src') || '').trim(),
+        page: pageNum,
+      });
+    }
+    return items;
+  }
+
+  // 兼容视频空间切换为列表/表格视图（listMode === 'list'）
+  const rows = Array.from(doc.querySelectorAll('#qn-sucai-app .next-table-body tr.next-table-row') || []).filter(
+    (n) => !isInsideExtensionBar(n) && !isTbNodeHidden(n),
+  );
+  for (const row of rows) {
+    const nameEl = row.querySelector?.('p[class*="fileName"]');
+    const imgEl = row.querySelector?.('img');
+    const filename = String(
+      nameEl?.getAttribute?.('title') ||
+        nameEl?.textContent ||
+        imgEl?.getAttribute?.('title') ||
+        imgEl?.getAttribute?.('alt') ||
+        '',
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!filename) continue;
+    const stem = stripFileExt(filename).toLowerCase();
+    if (!stem) continue;
+    const idHolder = row.id ? row : row.querySelector?.('div[class*="label"][id]');
+    let remoteId = String(idHolder?.id || '').trim();
+    // 审核中行 id 为空，但 nameInfo 内仍渲染「ID: <contentId>」复制按钮文本
+    if (!remoteId) {
+      const nameInfoText = String(row.querySelector?.('div[class*="nameInfo"]')?.textContent || '');
+      const idMatch = nameInfoText.match(/ID[:：]\s*(\d+)/i);
+      if (idMatch) remoteId = idMatch[1];
+    }
+    items.push({
+      filename,
+      stem,
+      normKey: normalizeAssetNameKey(filename),
+      remoteId,
+      remoteUrl: String(imgEl?.getAttribute?.('src') || '').trim(),
+      page: pageNum,
+    });
+  }
+  return items;
+}
+
+function findTbVideoToolbarButton(doc, textPattern) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const re = textPattern instanceof RegExp ? textPattern : new RegExp(String(textPattern));
+  const headBtns = Array.from(doc.querySelectorAll('[class*="HeadActions_buttons"] button') || []).filter(
+    (n) => !isInsideExtensionBar(n) && !isForbiddenSubmitElement(n) && !isTbNodeHidden(n),
+  );
+  for (const btn of headBtns) {
+    const txt = String(btn.textContent || '').replace(/\s+/g, '').trim();
+    if (re.test(txt)) return btn;
+  }
+  return null;
+}
+
+function findTbVideoUploadDialog(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const dialogs = Array.from(doc.querySelectorAll('[role="dialog"], .next-dialog') || []);
+  for (const dlg of dialogs) {
+    if (isInsideExtensionBar(dlg) || isTbNodeHidden(dlg)) continue;
+    if (
+      dlg.querySelector?.(
+        '[class*="Panel_uploadPanel"], [class*="VideoUploader_uploadBoard"], [class*="UploadList_uploadItemListContainer"]',
+      )
+    ) {
+      return dlg;
+    }
+  }
+  return null;
+}
+
+function findTbVideoCreateFolderDialog(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  const uploadDlg = findTbVideoUploadDialog(doc);
+  const dialogs = Array.from(doc.querySelectorAll('[role="dialog"], .next-dialog') || []);
+  for (const dlg of dialogs) {
+    if (dlg === uploadDlg || isInsideExtensionBar(dlg) || isTbNodeHidden(dlg)) continue;
+    const headerText = String(dlg.querySelector?.('.next-dialog-header')?.textContent || '').trim();
+    if (/新建文件/.test(headerText) || dlg.querySelector?.('input[placeholder*="文件名称"]')) {
+      return dlg;
+    }
+  }
+  return null;
+}
+
+// 仅读取 DirSelect 已选值 <em>，不回退 .next-select-inner 避免把占位符「请选择」误判为已加载目录
+function readTbVideoUploadDialogDir(upDialog) {
+  const valueEm = upDialog?.querySelector?.('[class*="DirSelect_uploadDirSelect"] .next-select-values em');
+  if (!valueEm) return '';
+  return normalizeFolderName(valueEm.getAttribute?.('title') || valueEm.textContent || '');
+}
+
+function findTbVideoUploadFileInput(upDialog) {
+  if (!upDialog || typeof upDialog.querySelectorAll !== 'function') return null;
+  const nodes = Array.from(
+    upDialog.querySelectorAll('[class*="VideoUploader_uploadBoard"] input[type="file"]') || [],
+  );
+  return nodes.find((node) => isTbValidUploadFileInput(node)) || null;
+}
+
+function collectTbVideoUploadErrors(upDialog) {
+  if (!upDialog || typeof upDialog.querySelectorAll !== 'function') {
+    return ['未检测到千牛视频上传弹窗，无法确认上传结果'];
+  }
+  const statusNodes = Array.from(
+    upDialog.querySelectorAll('[class*="UploadStatus_uploadStatus"]') || [],
+  );
+  // 严格 fail-closed：未匹配到任何状态节点时绝不静默判成功
+  if (statusNodes.length === 0) {
+    return ['未检测到千牛视频上传状态节点，无法确认上传是否成功'];
+  }
+  const errors = [];
+  for (const node of statusNodes) {
+    const text = String(node.textContent || '').replace(/\s+/g, ' ').trim();
+    const hasErrorIcon = Boolean(node.querySelector?.('.next-icon-error'));
+    if (hasErrorIcon || !text || !TB_VIDEO_SUCCESS_STATUS_SET.has(text)) {
+      errors.push(text || '上传状态异常');
+    }
+  }
+  return errors;
+}
+
+// sucai-batch-upload 发布视频时将 title 截断为 filename.slice(0, 20)，回读时兼容精确/截断匹配
+function matchesTbVideoItemName(remoteItem, localFilename) {
+  const local = String(localFilename || '').trim();
+  if (!local || !remoteItem?.filename) return false;
+  const targetStem = stripFileExt(local).toLowerCase();
+  const targetNorm = normalizeAssetNameKey(local);
+  if (
+    remoteItem.filename.includes(local) ||
+    (targetStem && remoteItem.stem === targetStem) ||
+    (targetNorm && remoteItem.normKey === targetNorm)
+  ) {
+    return true;
+  }
+  if (local.length > TB_VIDEO_TITLE_MAX_LEN) {
+    const truncated = local.slice(0, TB_VIDEO_TITLE_MAX_LEN).trim();
+    const truncLower = truncated.toLowerCase();
+    const remoteLower = remoteItem.filename.toLowerCase();
+    if (remoteLower === truncLower || (truncated && normalizeAssetNameKey(truncated) === remoteItem.normKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mapUploadedTbBatchResults(batchToInject, pageItems, folderLabel, { videoSpace = false, prevIds = null } = {}) {
+  return batchToInject.map((spec) => {
+    const targetStem = stripFileExt(spec.filename || '').toLowerCase();
+    const targetNorm = normalizeAssetNameKey(spec.filename || '');
+    const candidates = pageItems.filter((it) =>
+      videoSpace
+        ? matchesTbVideoItemName(it, spec.filename)
+        : (spec.filename && it.filename.includes(spec.filename)) ||
+          (targetStem && it.stem === targetStem) ||
+          (targetNorm && it.normKey === targetNorm),
+    );
+    // 重传同名视频时优先取本轮新出现的 contentId，避免误命中旧卡片
+    const matched =
+      (prevIds ? candidates.find((it) => it.remoteId && !prevIds.has(it.remoteId)) : null) ||
+      candidates[0] ||
+      null;
+    const defaultName = isVideoAssetItem(spec) ? 'asset.mp4' : 'asset.jpg';
+    return {
+      ok: true,
+      folderName: folderLabel,
+      remoteId: matched?.remoteId || `tb_local_${String(spec.sha256 || '').slice(0, 12)}`,
+      remoteName: matched?.filename || spec.filename || defaultName,
+      remoteUrl: matched?.remoteUrl || '',
+      sha256: spec.sha256 || '',
+      role: spec.role || (videoSpace ? 'video' : 'main'),
+    };
+  });
+}
+
+async function verifyTbVideoUploadDialogDir(upDialog, expectedFolderName, waitMs, pollMs) {
+  // DirSelect 初始值为「未分组」(0)，随后异步拉取 mtop.taobao.seller.content.material.group.list 才渲染目标分组名；
+  // 需等到与 expectedFolderName 一致或超时后再 fail-closed 判定
+  await waitForTbCondition(() => {
+    const cur = readTbVideoUploadDialogDir(upDialog);
+    if (!cur) return false;
+    return expectedFolderName ? cur === expectedFolderName : !isRootOrDefaultFolder(cur);
+  }, waitMs, pollMs);
+
+  const dialogDir = readTbVideoUploadDialogDir(upDialog);
+  if (!dialogDir || isRootOrDefaultFolder(dialogDir)) {
+    return {
+      ok: false,
+      blocked: true,
+      reason: `千牛视频上传弹窗目标目录为「${dialogDir || '未知'}」（默认根目录），已拦截防止污染根目录，请先在弹窗「上传至」选择商品文件夹`,
+    };
+  }
+  if (expectedFolderName && dialogDir !== expectedFolderName) {
+    return {
+      ok: false,
+      blocked: true,
+      reason: `千牛视频上传弹窗目标目录「${dialogDir}」与当前锁定目录「${expectedFolderName}」不一致，已拦截，请关闭弹窗重开或手动对齐「上传至」目录`,
+    };
+  }
+  return { ok: true, dialog: upDialog };
+}
+
+async function openAndVerifyTbVideoUploadDialog(doc, expectedFolderName, waitMs, pollMs) {
+  let upDialog = findTbVideoUploadDialog(doc);
+  if (!upDialog) {
+    const uploadBtn = findTbVideoToolbarButton(doc, /^上传文件$/);
+    if (!uploadBtn) {
+      return { ok: false, reason: '未找到千牛视频空间「上传文件」按钮' };
+    }
+    safeClick(uploadBtn);
+    upDialog = await waitForTbCondition(() => findTbVideoUploadDialog(doc), waitMs, pollMs);
+    if (!upDialog) {
+      return { ok: false, reason: '点击「上传文件」后未检测到千牛视频上传弹窗' };
+    }
+  }
+  return verifyTbVideoUploadDialogDir(upDialog, expectedFolderName, waitMs, pollMs);
+}
+
+/**
+ * 千牛视频空间（qn.taobao.com/home.htm/sucai-video/*）上传执行器：
+ * 点「上传文件」→ 等待并校验弹窗「上传至」目录 → 注入 <input type="file"> →
+ * 等待 UploadList 出现并直至「继续上传」解锁（含封面生成、发布与 3s 分组移动）→
+ * 校验状态无异常 → 等待 5s 状态回调/关闭弹窗触发列表刷新并回读 contentId（兼容 20 字符标题截断）。
+ */
+async function uploadTbVideoSpaceBatch(doc, specs, folderCheck, { shouldStop = null, onPhase = null } = {}) {
+  const nonVideo = specs.find((spec) => !isVideoAssetItem(spec));
+  if (nonVideo) {
+    return {
+      ok: false,
+      blocked: true,
+      processedCount: 0,
+      items: [],
+      reason: `千牛视频空间仅支持上传视频文件，已拦截非视频素材：${nonVideo.filename || 'unknown'}`,
+    };
+  }
+
+  const isBrowserEnv = typeof window !== 'undefined';
+  const waitMs = isBrowserEnv ? 3000 : 80;
+  const pollMs = isBrowserEnv ? 100 : 10;
+  const uploadPollMs = isBrowserEnv ? 250 : 10;
+  const startTimeoutMs = isBrowserEnv ? 10000 : 80;
+  const uploadTimeoutMs = isBrowserEnv ? 180000 : 200;
+  const autoCloseWaitMs = isBrowserEnv ? 5500 : 15;
+  const refreshWaitMs = isBrowserEnv ? 2500 : 20;
+
+  let opened = await openAndVerifyTbVideoUploadDialog(doc, folderCheck.currentFolder, waitMs, pollMs);
+  if (!opened.ok) {
+    return { ok: false, blocked: Boolean(opened.blocked), processedCount: 0, items: [], reason: opened.reason };
+  }
+  let upDialog = opened.dialog;
+
+  // 若弹窗停留在上一轮上传清单（UploadList），等「继续上传」解锁后重置回上传区
+  if (upDialog.querySelector?.('[class*="UploadList_uploadItemListContainer"]')) {
+    const initialContinue = findClickableByText(upDialog, [/^继续上传$/]);
+    if (!initialContinue || isTbButtonDisabled(initialContinue)) {
+      onPhase?.('waiting_ready');
+    }
+    const readyDeadline = Date.now() + uploadTimeoutMs;
+    while (Date.now() < readyDeadline) {
+      if (shouldStop?.()) {
+        return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
+      }
+      const curDlg = findTbVideoUploadDialog(doc);
+      if (!curDlg) {
+        opened = await openAndVerifyTbVideoUploadDialog(doc, folderCheck.currentFolder, waitMs, pollMs);
+        if (!opened.ok) {
+          return { ok: false, blocked: Boolean(opened.blocked), processedCount: 0, items: [], reason: opened.reason };
+        }
+        upDialog = opened.dialog;
+        break;
+      }
+      const continueBtn = findClickableByText(curDlg, [/^继续上传$/]);
+      if (continueBtn && !isTbButtonDisabled(continueBtn)) {
+        safeClick(continueBtn);
+        upDialog = curDlg;
+        break;
+      }
+      await sleepMs(uploadPollMs);
+    }
+    if (upDialog.querySelector?.('[class*="UploadList_uploadItemListContainer"]')) {
+      const resetOk = await waitForTbCondition(() => findTbVideoUploadFileInput(upDialog), waitMs, pollMs);
+      if (!resetOk) {
+        return { ok: false, processedCount: 0, items: [], reason: '上一轮千牛视频上传尚未结束或未能切回上传区，请稍后重试' };
+      }
+    }
+    // 等待期间用户可能改动过「上传至」下拉，注入前复核目录门禁
+    const recheck = await verifyTbVideoUploadDialogDir(upDialog, folderCheck.currentFolder, waitMs, pollMs);
+    if (!recheck.ok) {
+      return { ok: false, blocked: Boolean(recheck.blocked), processedCount: 0, items: [], reason: recheck.reason };
+    }
+  }
+
+  const fileInput = await waitForTbCondition(() => findTbVideoUploadFileInput(upDialog), waitMs, pollMs);
+  if (!fileInput) {
+    return {
+      ok: false,
+      processedCount: 0,
+      items: [],
+      reason: '未找到千牛视频空间上传控件（.VideoUploader_uploadBoard input[type="file"]）',
+    };
+  }
+
+  const preItems = extractTbVideoPageItems(doc, 1);
+  const prevIds = new Set(preItems.map((it) => it.remoteId).filter(Boolean));
+  const supportsMultiple = Boolean(fileInput.multiple || fileInput.getAttribute?.('multiple') !== null);
+  const batchToInject = supportsMultiple ? specs : specs.slice(0, 1);
+  const prevMatchCount = preItems.filter((it) => matchesTbVideoItemName(it, batchToInject[0]?.filename)).length;
+
+  // 异步等待弹窗与目录复核后、真正注入文件前再次检查风控熔断/急停
+  if (shouldStop?.()) {
+    return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
+  }
+
+  onPhase?.('uploading');
+  const injectRes = injectFilesToInput(fileInput, batchToInject);
+  if (!injectRes.ok) {
+    return { ok: false, processedCount: 0, items: [], reason: injectRes.reason || '视频文件注入失败' };
+  }
+
+  // 确认上传组件确实切入 UploadList（弹窗提前关闭一律判失败，绝不静默假成功）
+  let started = false;
+  const startDeadline = Date.now() + startTimeoutMs;
+  while (Date.now() <= startDeadline) {
+    if (shouldStop?.()) {
+      return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
+    }
+    const curDlg = findTbVideoUploadDialog(doc);
+    if (!curDlg) {
+      return { ok: false, processedCount: 0, items: [], reason: '千牛视频上传弹窗在任务启动前已关闭' };
+    }
+    if (curDlg.querySelector?.('[class*="UploadList_uploadItemListContainer"]')) {
+      started = true;
+      break;
+    }
+    await sleepMs(pollMs);
+  }
+  if (!started) {
+    const toastNode = Array.from(
+      doc.querySelectorAll?.('.next-message-error .next-message-content, .next-message.next-error') || [],
+    ).find((n) => !isInsideExtensionBar(n) && !isTbNodeHidden(n) && String(n.textContent || '').trim());
+    const toastMsg = String(toastNode?.textContent || '').replace(/\s+/g, ' ').trim();
+    return {
+      ok: false,
+      processedCount: 0,
+      items: [],
+      reason: toastMsg
+        ? `千牛视频上传未启动：${toastMsg}`
+        : '文件注入后未检测到千牛视频上传任务启动，请检查视频格式或大小',
+    };
+  }
+
+  // 等待「继续上传」解锁（autoClose 仅在解锁 5s 后触发，因此解锁前弹窗消失说明被提前关闭，必须报错）
+  let finalDialog = null;
+  const finishDeadline = Date.now() + uploadTimeoutMs;
+  while (Date.now() <= finishDeadline) {
+    if (shouldStop?.()) {
+      return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
+    }
+    const curDlg = findTbVideoUploadDialog(doc);
+    if (!curDlg) {
+      return {
+        ok: false,
+        processedCount: 0,
+        items: [],
+        reason: '千牛视频上传弹窗在完成前已关闭，请在页面确认上传结果后重新扫描差异',
+      };
+    }
+    const continueBtn = findClickableByText(curDlg, [/^继续上传$/]);
+    if (continueBtn && !isTbButtonDisabled(continueBtn)) {
+      finalDialog = curDlg;
+      break;
+    }
+    await sleepMs(uploadPollMs);
+  }
+  if (!finalDialog) {
+    return {
+      ok: false,
+      processedCount: 0,
+      items: [],
+      reason: '千牛视频上传等待超时，请在页面上传弹窗确认进度后重新扫描差异',
+    };
+  }
+
+  const errTexts = collectTbVideoUploadErrors(finalDialog);
+  if (errTexts.length > 0) {
+    return {
+      ok: false,
+      processedCount: 0,
+      items: [],
+      reason: `千牛视频上传失败：${errTexts.join('；')}`,
+    };
+  }
+
+  // sucai-batch-upload 需延迟 5s 上报 onGetUploadStatus，之后关闭弹窗才会触发 onAfterUpload 刷新列表
+  const closeWaitDeadline = Date.now() + autoCloseWaitMs;
+  while (Date.now() < closeWaitDeadline) {
+    if (shouldStop?.() || !findTbVideoUploadDialog(doc)) break;
+    await sleepMs(uploadPollMs);
+  }
+  const stillOpen = findTbVideoUploadDialog(doc);
+  if (stillOpen && !shouldStop?.()) {
+    const closeBtn = queryFirst(stillOpen, [
+      'button.next-dialog-close',
+      'a.next-dialog-close',
+      '.next-dialog-close',
+      'button[aria-label="关闭"]',
+      'a[aria-label="关闭"]',
+    ]);
+    if (closeBtn && !isForbiddenSubmitElement(closeBtn)) {
+      try {
+        safeClick(closeBtn);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 等待列表刷新出新增视频以回读真实 contentId（同名重传时要求出现新 id 或数量增加）
+  const firstFilename = batchToInject[0]?.filename || '';
+  if (firstFilename && !shouldStop?.()) {
+    await waitForTbCondition(() => {
+      const matched = extractTbVideoPageItems(doc, 1).filter((it) => matchesTbVideoItemName(it, firstFilename));
+      return matched.length > prevMatchCount || matched.some((it) => it.remoteId && !prevIds.has(it.remoteId));
+    }, refreshWaitMs, pollMs);
+  }
+
+  const pageItems = extractTbVideoPageItems(doc, 1);
+  const results = mapUploadedTbBatchResults(
+    batchToInject,
+    pageItems,
+    folderCheck.folderPath || folderCheck.currentFolder,
+    { videoSpace: true, prevIds },
+  );
+  return {
+    ok: true,
+    processedCount: results.length,
+    items: results,
+  };
+}
 
 function isInsideExtensionBar(node) {
   return Boolean(node?.closest?.('#sp-material-space-bar, #sp-publish-fill-bar'));
@@ -729,6 +1316,9 @@ function parseTbDataPicture(raw) {
 
 function extractTbMaterialPageItems(doc, pageNum = 1) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+  if (isTbVideoSpace(doc)) {
+    return extractTbVideoPageItems(doc, pageNum);
+  }
   const cards = queryAllFirst(doc, TB_SELECTORS.material.uploadedItems).filter((c) => !isInsideExtensionBar(c));
   const items = [];
   const seen = new Set();
@@ -885,7 +1475,12 @@ function readTbCurrentFolderFromDom(doc) {
   if (!doc || typeof doc.querySelectorAll !== 'function') {
     return { currentFolder: '', folderPath: '' };
   }
-  // 1. 优先读取旺铺素材中心真实面包屑 (.con-header-bread .next-breadcrumb-text)
+  // 1. 千牛视频空间（qn.taobao.com/home.htm/sucai-video/*）：严格优先且 fail-closed，避免 SPA 保活残留的 .con-header-bread 干扰
+  if (isTbVideoSpace(doc)) {
+    return readTbVideoSpaceFolder(doc);
+  }
+
+  // 2. 旺铺素材中心真实面包屑 (.con-header-bread .next-breadcrumb-text)
   const breadNodes = Array.from(
     doc.querySelectorAll('.con-header-bread .next-breadcrumb-text, .con-header-bread .next-breadcrumb-item') || [],
   ).filter((n) => !isInsideExtensionBar(n));
@@ -906,7 +1501,7 @@ function readTbCurrentFolderFromDom(doc) {
     }
   }
 
-  // 2. 兜底左侧 zTree 选中节点 (#leftTree a.curSelectedNode)
+  // 3. 兜底左侧 zTree 选中节点 (#leftTree a.curSelectedNode)
   const treeSelected = doc.querySelector?.('#leftTree a.curSelectedNode');
   if (treeSelected && !isInsideExtensionBar(treeSelected)) {
     const leaf = normalizeFolderName(treeSelected.getAttribute?.('title') || treeSelected.textContent || '');
@@ -1036,15 +1631,16 @@ export class TbAdapter extends BasePlatformAdapter {
     const href = String(url || doc?.location?.href || '');
     const params = parseUrlParams(href);
 
+    const videoSpace = isTbVideoSpace(doc, href);
     let pageType = 'unknown';
-    if (/(?:sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/material)/i.test(href)) {
+    if (/(?:sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/(?:material|sucai-video))/i.test(href)) {
       pageType = 'material';
     } else if (/item\.upload\.taobao\.com\/sell\/v2\/publish/i.test(href)) {
       pageType = 'publish';
     }
 
     const shopNameEl = queryFirst(doc, TB_SELECTORS.context.shopName);
-    const shopName = String(shopNameEl?.textContent || '').trim() || '淘宝/千牛当前店铺';
+    const shopName = readTbShopNameText(shopNameEl) || '淘宝/千牛当前店铺';
     const shopIdEl = queryFirst(doc, TB_SELECTORS.context.shopIdAttr);
     const shopId =
       params.get('shopId') ||
@@ -1105,6 +1701,7 @@ export class TbAdapter extends BasePlatformAdapter {
     return {
       platform: this.platform,
       pageType,
+      mediaScope: videoSpace ? 'video' : (pageType === 'material' ? 'image' : 'all'),
       shopId: String(shopId),
       shopName,
       listingState,
@@ -1116,17 +1713,21 @@ export class TbAdapter extends BasePlatformAdapter {
   }
 
   checkMaterialFolder(doc, expectedFolder = '', { allowAnySubfolder = false } = {}) {
-    const { currentFolder, folderPath } = readTbCurrentFolderFromDom(doc);
-    const targetFolder = normalizeFolderName(expectedFolder);
+    const videoSpace = isTbVideoSpace(doc);
+    const { currentFolder, folderPath, isTrash } = readTbCurrentFolderFromDom(doc);
+    const targetFolder = videoSpace ? extractTbLeafFolder(expectedFolder) : normalizeFolderName(expectedFolder);
 
-    if (isRootOrDefaultFolder(currentFolder)) {
+    if (isTrash || currentFolder === '回收站' || isRootOrDefaultFolder(currentFolder)) {
+      const rootLabel = videoSpace ? '视频空间根目录' : '图片空间根目录';
       return {
         ok: false,
         isRoot: true,
-        currentFolder: currentFolder || '图片空间根目录',
-        folderPath: currentFolder || '图片空间根目录',
+        currentFolder: currentFolder || rootLabel,
+        folderPath: currentFolder || rootLabel,
         expectedFolder: targetFolder,
-        reason: '当前处于千牛图片空间默认根目录，严禁直接上传，请先进入商品专属文件夹',
+        reason: videoSpace
+          ? '当前处于千牛视频空间默认根目录（全部/未分组）或回收站，严禁直接上传，请先进入商品专属文件夹'
+          : '当前处于千牛图片空间默认根目录，严禁直接上传，请先进入商品专属文件夹',
       };
     }
 
@@ -1164,7 +1765,7 @@ export class TbAdapter extends BasePlatformAdapter {
 
   isMaterialFolderEmpty(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-    const kongBox = doc.querySelector?.('.itemListBox-kong, .itemListBox-kong-dec');
+    const kongBox = doc.querySelector?.('.itemListBox-kong, .itemListBox-kong-dec, [class*="VideoList_empty__"]');
     let hasEmptyHint = Boolean(
       kongBox &&
         !isInsideExtensionBar(kongBox) &&
@@ -1369,8 +1970,9 @@ export class TbAdapter extends BasePlatformAdapter {
   }
 
   async ensureMaterialFolder(doc, expectedFolder, gate, shopKey = 'tb') {
-    const target = normalizeFolderName(expectedFolder);
-    if (isRootOrDefaultFolder(target)) {
+    const videoSpace = isTbVideoSpace(doc);
+    const target = videoSpace ? extractTbLeafFolder(expectedFolder) : normalizeFolderName(expectedFolder);
+    if (target === '回收站' || isRootOrDefaultFolder(target)) {
       return { ok: false, blocked: true, reason: '目标文件夹名不得为默认根目录' };
     }
 
@@ -1382,6 +1984,68 @@ export class TbAdapter extends BasePlatformAdapter {
     const pollMs = isBrowserEnv ? 60 : 10;
 
     return gate.runApiTrigger(shopKey, async () => {
+      if (videoSpace) {
+        const existingOpt = findTbVideoFolderItems(doc).find((li) => readTbVideoFolderOptionName(li) === target);
+        if (existingOpt) {
+          safeClick(existingOpt);
+          await waitForTbCondition(() => this.checkMaterialFolder(doc, target).ok, waitMs, pollMs);
+          const post = this.checkMaterialFolder(doc, target);
+          return { ok: post.ok, created: false, folder: target, currentFolder: post.currentFolder, reason: post.reason };
+        }
+
+        if (target.length > TB_VIDEO_FOLDER_MAX_LEN) {
+          return {
+            ok: false,
+            reason: `千牛视频空间文件夹名称最多 ${TB_VIDEO_FOLDER_MAX_LEN} 个字符（当前 ${target.length} 个），请缩短后重试`,
+          };
+        }
+
+        const createBtn = findTbVideoToolbarButton(doc, /^新建文件夹$/);
+        if (!createBtn) return { ok: false, reason: '未找到千牛视频空间「新建文件夹」按钮' };
+        safeClick(createBtn);
+
+        const dlg = await waitForTbCondition(() => findTbVideoCreateFolderDialog(doc), waitMs, pollMs);
+        if (!dlg) return { ok: false, reason: '点击「新建文件夹」后未检测到千牛视频空间建夹弹窗' };
+        const nameInput = await waitForTbCondition(
+          () =>
+            findTbQueryFirst(dlg, [
+              'input[placeholder*="请输入文件名称"]',
+              'input[placeholder*="文件名称"]',
+              'input[type="text"]',
+              'input',
+            ]),
+          waitMs,
+          pollMs,
+        );
+        if (!nameInput) return { ok: false, reason: '未找到千牛视频空间文件夹名称输入框' };
+        await setNativeInputValue(nameInput, target, { settleMs: 25 });
+
+        const confirmBtn =
+          findClickableByText(dlg, [/^确定$/, /^确认$/]) ||
+          dlg.querySelector?.('button.next-btn-primary');
+        if (!confirmBtn) return { ok: false, reason: '未找到千牛视频空间建夹确认按钮' };
+        safeClick(confirmBtn);
+
+        // 千牛视频空间新建分组后不会自动切换选中，需等待新分组出现在左侧菜单并点击进入
+        const createdOpt = await waitForTbCondition(
+          () => findTbVideoFolderItems(doc).find((li) => readTbVideoFolderOptionName(li) === target) || null,
+          waitMs,
+          pollMs,
+        );
+        if (createdOpt && !this.checkMaterialFolder(doc, target).ok) {
+          safeClick(createdOpt);
+          await waitForTbCondition(() => this.checkMaterialFolder(doc, target).ok, waitMs, pollMs);
+        }
+        const post = this.checkMaterialFolder(doc, target);
+        return {
+          ok: post.ok,
+          created: Boolean(createdOpt),
+          folder: target,
+          currentFolder: post.currentFolder,
+          reason: post.reason,
+        };
+      }
+
       const folderNodes = queryAllFirst(doc, TB_SELECTORS.material.folderItems).filter((n) => !isInsideExtensionBar(n));
       const existing = folderNodes.find((n) => {
         const cardNameEl = n.closest?.('.block-mid-lis')?.querySelector?.('.mid-lis-name[title], .mid-lis-name .name');
@@ -1465,6 +2129,22 @@ export class TbAdapter extends BasePlatformAdapter {
         return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
       }
 
+      if (isTbVideoSpace(doc)) {
+        return uploadTbVideoSpaceBatch(doc, specs, folderCheck, { shouldStop, onPhase });
+      }
+
+      // 淘宝/千牛图片空间仅支持图片，拦截视频防止注入 .up-pic-dialog 伪成功并覆写视频映射
+      const videoSpec = specs.find((spec) => isVideoAssetItem(spec));
+      if (videoSpec) {
+        return {
+          ok: false,
+          blocked: true,
+          processedCount: 0,
+          items: [],
+          reason: `千牛图片空间不支持上传视频，已拦截：${videoSpec.filename || 'unknown'}（请前往千牛视频空间上传）`,
+        };
+      }
+
       // 若页面有旺铺「上传」工具栏按钮且尚未打开 .up-pic-dialog，则先点击打开上传弹窗
       let upDialog = doc.querySelector?.('.up-pic-dialog, .up-dialog');
       let fileInput = findTbUploadFileInput(doc, { preferDialog: true });
@@ -1505,45 +2185,42 @@ export class TbAdapter extends BasePlatformAdapter {
       const supportsMultiple = Boolean(fileInput.multiple || fileInput.getAttribute?.('multiple') !== null);
       const batchToInject = supportsMultiple ? specs : specs.slice(0, 1);
 
+      // 异步等待上传弹窗与控件后、真正注入文件前再次检查风控熔断/急停
+      if (shouldStop?.()) {
+        return { ok: false, stopped: true, processedCount: 0, items: [], reason: '已手动停止上传' };
+      }
+
       onPhase?.('uploading');
       const injectRes = injectFilesToInput(fileInput, batchToInject);
       if (!injectRes.ok) {
         return { ok: false, processedCount: 0, items: [], reason: injectRes.reason || '文件注入失败' };
       }
 
-      // 旺铺上传弹窗注入后等待进度条完成并点击「确定」(.drop-confirm)
+      // 旺铺上传弹窗注入后等待进度条完成并点击「确定」(.drop-confirm)；超时未就绪必须判失败，绝不伪造成功映射
       if (upDialog) {
         await sleepMs(isBrowserEnv ? 350 : 15);
         const confirmBtn = await waitForTbCondition(() => {
           const btn = upDialog.querySelector?.('button.drop-confirm') || findClickableByText(upDialog, [/^确定$/]);
           return btn && !isTbButtonDisabled(btn) ? btn : null;
         }, isBrowserEnv ? 12000 : 120, pollMs);
-        if (confirmBtn && !isTbButtonDisabled(confirmBtn)) {
-          safeClick(confirmBtn);
-          await sleepMs(isBrowserEnv ? 350 : 15);
+        if (!confirmBtn || isTbButtonDisabled(confirmBtn)) {
+          return {
+            ok: false,
+            processedCount: 0,
+            items: [],
+            reason: '千牛图片上传弹窗「确定」按钮超时未就绪，请检查文件格式、体积或网络后重试',
+          };
         }
+        safeClick(confirmBtn);
+        await sleepMs(isBrowserEnv ? 350 : 15);
       }
 
       const pageItems = extractTbMaterialPageItems(doc, 1);
-      const results = batchToInject.map((spec) => {
-        const targetStem = stripFileExt(spec.filename || '').toLowerCase();
-        const targetNorm = normalizeAssetNameKey(spec.filename || '');
-        const matched = pageItems.find(
-          (it) =>
-            (spec.filename && it.filename.includes(spec.filename)) ||
-            (targetStem && it.stem === targetStem) ||
-            (targetNorm && it.normKey === targetNorm),
-        );
-        return {
-          ok: true,
-          folderName: folderCheck.folderPath || folderCheck.currentFolder,
-          remoteId: matched?.remoteId || `tb_local_${String(spec.sha256 || '').slice(0, 12)}`,
-          remoteName: matched?.filename || spec.filename || 'asset.jpg',
-          remoteUrl: matched?.remoteUrl || '',
-          sha256: spec.sha256 || '',
-          role: spec.role || 'main',
-        };
-      });
+      const results = mapUploadedTbBatchResults(
+        batchToInject,
+        pageItems,
+        folderCheck.folderPath || folderCheck.currentFolder,
+      );
 
       return {
         ok: true,

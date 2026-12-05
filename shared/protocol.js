@@ -178,6 +178,8 @@ export const API_ENDPOINTS = Object.freeze({
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/latest`,
   packDraftPatch: (coreId, platform) =>
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/draft`,
+  packUploads: (coreId, platform) =>
+    `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/uploads`,
   materialMappings: '/api/ext/v1/materials/mappings',
   materialMappingsClear: '/api/ext/v1/materials/mappings/clear',
   materialFile: (sha256) => `/api/ext/v1/materials/file/${encodeURIComponent(sha256)}`,
@@ -219,6 +221,7 @@ export const API_ENDPOINTS = Object.freeze({
   financeCosts: '/api/ext/v1/finance/costs',
   financeCostDelete: (costKey) => `/api/ext/v1/finance/costs/${encodeURIComponent(costKey)}`,
   financeShopDefaults: '/api/ext/v1/finance/shop-defaults',
+  financeShopsMerge: '/api/ext/v1/finance/shops/merge',
   datasourcesCoverage: '/api/ext/v1/datasources/coverage',
   analyticsCompleteness: '/api/ext/v1/analytics/completeness',
   analyticsChat: '/api/ext/v1/analytics/chat',
@@ -310,6 +313,7 @@ export const MSG = Object.freeze({
   PACK_COMPILE: 'ext.packs.compile',
   PACK_LATEST: 'ext.packs.latest',
   PACK_DRAFT_PATCH: 'ext.packs.draft.patch',
+  PACK_UPLOAD_RECORD: 'ext.packs.uploads.record',
 
   // 素材空间上传与发布填充
   MATERIAL_MAPPINGS_GET: 'ext.materials.mappings.get',
@@ -384,6 +388,7 @@ export const MSG = Object.freeze({
   FINANCE_COST_SAVE: 'ext.finance.cost.save',
   FINANCE_COST_DELETE: 'ext.finance.cost.delete',
   FINANCE_SHOP_DEFAULTS_SAVE: 'ext.finance.shop_defaults.save',
+  FINANCE_SHOPS_MERGE: 'ext.finance.shops.merge',
 
   // 统一数据源采集中心与经营分析 AI 问答
   DATASOURCES_COVERAGE: 'ext.datasources.coverage',

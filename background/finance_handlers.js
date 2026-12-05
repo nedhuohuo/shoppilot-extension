@@ -45,6 +45,7 @@ export function createFinanceMessageHandlers({
   openTab = (url) => chrome.tabs.create({ url, active: true }),
   getExtensionPrefix = () => (typeof chrome !== 'undefined' && chrome.runtime?.getURL ? chrome.runtime.getURL('') : ''),
   onDataUpdated = () => {},
+  onShopMerged = () => {},
   saveTargetHint = () => {},
 } = {}) {
   if (!bridge) throw new Error('createFinanceMessageHandlers 需要 bridge');
@@ -97,6 +98,39 @@ export function createFinanceMessageHandlers({
       assertFirstParty(sender);
       return bridge.requestJson(API_ENDPOINTS.financeShopDefaults, { method: 'POST', body: payload || {} });
     },
+    [MSG.FINANCE_SHOPS_MERGE]: async (payload, sender) => {
+      assertFirstParty(sender);
+      const sourceKey = String(payload?.source_shop_key || '').trim();
+      const targetKey = String(payload?.target_shop_key || '').trim();
+      const res = await bridge.requestJson(API_ENDPOINTS.financeShopsMerge, {
+        method: 'POST',
+        body: {
+          source_shop_key: sourceKey,
+          target_shop_key: targetKey,
+        },
+      });
+      const platform = String(res?.target_shop?.platform || res?.source_shop?.platform || '').trim();
+      const sourceShop = {
+        shop_key: String(res?.source_shop?.shop_key || sourceKey).trim(),
+        shop_name: String(res?.source_shop?.shop_name || '').trim(),
+        shop_id: String(res?.source_shop?.shop_id || '').trim(),
+      };
+      const targetShop = {
+        shop_key: String(res?.target_shop?.shop_key || targetKey).trim(),
+        shop_name: String(res?.target_shop?.shop_name || '').trim(),
+        shop_id: String(res?.target_shop?.shop_id || '').trim(),
+      };
+      // 先完成本地店铺锁定与补采提示迁移再广播，避免采集条先收到通知并读到合并前的已删店铺
+      await onShopMerged({ platform, sourceShop, targetShop });
+      void onDataUpdated({
+        kind: 'merge',
+        platform,
+        shopKey: targetShop.shop_key,
+        sourceShop,
+        targetShop,
+      });
+      return res;
+    },
     [MSG.DATASOURCES_COVERAGE]: async (payload, sender) => {
       assertDatasource(sender);
       return bridge.requestJson(API_ENDPOINTS.datasourcesCoverage, {
@@ -122,6 +156,8 @@ export function createFinanceMessageHandlers({
           start,
           end,
           shop_key: String(payload?.shop_key || '').trim().slice(0, 80),
+          shop_name: String(payload?.shop_name || '').trim().slice(0, 80),
+          shop_id: String(payload?.shop_id || '').trim().slice(0, 64),
           ts: Date.now(),
         });
       }

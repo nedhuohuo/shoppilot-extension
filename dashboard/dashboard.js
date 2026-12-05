@@ -33,6 +33,10 @@ import { appendChildren, clearNode, el } from '../shared/dom_primitives.js';
 import { renderAuthGateView, renderMustChangePasswordModal } from './components/auth_gate.js';
 import { renderAdminPanel } from './components/admin_panel.js';
 import { createCoverThumbLoader, resolveProductCoverSha256 } from '../shared/product_cover.js';
+import {
+  findAnyPlatformPendingState,
+  findPlatformPendingState,
+} from '../shared/platform_sync_notice.js';
 import { openMediaLightbox } from './components/media_lightbox.js';
 import { createProfitAnalyticsState, renderProfitAnalyticsView } from './components/profit_analytics.js';
 import {
@@ -552,20 +556,55 @@ function resetTenantUiState() {
   }
 }
 
-async function loadCurrentProduct() {
-  if (!state.selectedCoreId) {
-    state.currentProduct = null;
-    return;
+function syncDetailPacksTabBadge() {
+  if (typeof document === 'undefined') return;
+  const tabBtn = document.querySelector('.dash-tab[data-tab-key="packs"]');
+  if (!tabBtn) return;
+  const pending = findAnyPlatformPendingState(state.currentProduct);
+  tabBtn.classList?.toggle('has-update-alert', pending.needsSync);
+  const existing = tabBtn.querySelector('.dash-tab-badge');
+  if (pending.needsSync) {
+    if (existing) {
+      existing.textContent = pending.badgeText;
+      existing.title = pending.summaryText;
+    } else {
+      tabBtn.appendChild(
+        el(
+          'span',
+          { className: 'dash-tab-badge is-warn', title: pending.summaryText },
+          pending.badgeText,
+        ),
+      );
+    }
+  } else if (existing) {
+    existing.remove();
   }
-  const tasks = [sendSw(MSG.PRODUCT_DETAIL, { core_id: state.selectedCoreId })];
+}
+
+let productLoadSeq = 0;
+
+async function loadCurrentProduct() {
+  const reqSeq = ++productLoadSeq;
+  const reqCoreId = state.selectedCoreId;
+  if (!reqCoreId) {
+    state.currentProduct = null;
+    return false;
+  }
+  const tasks = [sendSw(MSG.PRODUCT_DETAIL, { core_id: reqCoreId })];
   if (hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE)) {
     tasks.push(loadBrands());
   }
   const [res] = await Promise.all(tasks);
+  // 丢弃过期或跨商品切页后的慢响应，避免覆写当前详情态
+  if (reqSeq !== productLoadSeq || state.selectedCoreId !== reqCoreId) {
+    return false;
+  }
   state.currentProduct = res.ok ? res.data : null;
   if (!res.ok) {
     state.notice = { tone: 'err', text: `加载商品详情失败：${res.error}` };
   }
+  syncDetailPacksTabBadge();
+  return true;
 }
 
 async function loadPublications() {
@@ -928,11 +967,15 @@ function handleFixAnalyticsGap(gap) {
   }
   if (srcId) {
     const activeShopKey = state.view === 'profit' ? state.profit.shopKey : state.analytics.shopKey;
+    const knownShops = state.profit.overview?.shops || [];
+    const activeShop = knownShops.find((s) => s?.shop_key === activeShopKey) || null;
     void sendSw(MSG.DATASOURCE_OPEN_PAGE, {
       source_id: srcId,
       ...(gap?.suggested_start ? { suggested_start: gap.suggested_start } : {}),
       ...(gap?.suggested_end ? { suggested_end: gap.suggested_end } : {}),
       ...(activeShopKey ? { shop_key: activeShopKey } : {}),
+      ...(activeShop?.shop_name ? { shop_name: activeShop.shop_name } : {}),
+      ...(activeShop?.shop_id ? { shop_id: activeShop.shop_id } : {}),
     });
     return;
   }
@@ -971,6 +1014,44 @@ function renderProfitView() {
         void loadProfitData();
       },
       onRefresh: () => void loadProfitData(),
+      onMergePanelChange: (patch) => {
+        Object.assign(ps, patch || {});
+        render();
+      },
+      onMergeShops: async (sourceKey, targetKey) => {
+        if (!sourceKey || !targetKey || sourceKey === targetKey || ps.mergeLoading) return;
+        ps.mergeLoading = true;
+        ps.error = '';
+        ps.notice = null;
+        render();
+        const res = await sendSw(MSG.FINANCE_SHOPS_MERGE, {
+          source_shop_key: sourceKey,
+          target_shop_key: targetKey,
+        });
+        ps.mergeLoading = false;
+        if (!res.ok) {
+          ps.error = `合并重复店铺失败：${res.error || '未知错误'}`;
+          render();
+          return;
+        }
+        const target = res.data?.target_shop || {};
+        const merged = res.data?.merged || {};
+        // 本地 promoShopOverride 与 datasourceTargetHint 已由 Service Worker 在广播前按 source_shop 精确迁移
+        ps.mergeOpen = false;
+        ps.mergeSourceKey = '';
+        ps.mergeTargetKey = '';
+        ps.shopKey = target.shop_key || targetKey;
+        if (ps.importShopKey === sourceKey) ps.importShopKey = ps.shopKey;
+        ps.startDate = '';
+        ps.endDate = '';
+        ps.defaultsDraft = null;
+        ps.aiSummary = null;
+        ps.notice = {
+          tone: 'ok',
+          text: `已无损合并至「${target.shop_name || target.shop_key}」：迁移推广 ${merged.promo_records_moved ?? 0} 条、订单 ${merged.orders_moved ?? 0} 行、售后 ${merged.refunds_moved ?? 0} 条。`,
+        };
+        await loadProfitData();
+      },
       onQuickDatePreset: (days) => {
         const range = computeQuickDateRange(days, ps.overview?.today || '');
         ps.startDate = range.startDate;
@@ -1719,11 +1800,31 @@ function renderSidebar() {
 }
 
 export function renderPlatformPackCell(prod, platform) {
-  const info = prod?.packs?.[platform] || prod?.platform_packs?.[platform];
+  const info = prod?.packs?.[platform] || null;
+  const blocking = info ? (info.blocking_count || info.gaps?.length || 0) : 0;
+  const pending = findPlatformPendingState(prod, platform, { pack: info });
+  if (pending.needsSync) {
+    const alertTitle = blocking > 0
+      ? `${pending.summaryText}；另缺少 ${blocking} 个必填项`
+      : pending.summaryText;
+    const alertTag = el(
+      'span',
+      { className: 'dash-tag tag-sync-alert', title: alertTitle },
+      pending.badgeText,
+    );
+    if (blocking > 0) {
+      return el(
+        'div',
+        { className: 'plat-cell-stack' },
+        alertTag,
+        el('span', { className: 'dash-tag tag-warn dash-mono', title: `资料包缺少 ${blocking} 个必填项` }, `缺 ${blocking} 项`),
+      );
+    }
+    return alertTag;
+  }
   if (!info) {
     return el('span', { className: 'dash-tag tag-neutral', title: '尚未整理该平台资料包' }, '未整理');
   }
-  const blocking = info.blocking_count || info.gaps?.length || 0;
   if (blocking > 0) {
     return el(
       'span',
@@ -2888,9 +2989,19 @@ function renderProductDetailView() {
   }
 
   const coreId = product.core_id || product.id;
+  const anyPlatformPending = findAnyPlatformPendingState(product);
   const tabs = [
     ...(canCapture ? [{ key: 'dam', label: '原始素材' }] : []),
-    ...(canPublish ? [{ key: 'packs', label: '三方平台' }] : []),
+    ...(canPublish
+      ? [
+          {
+            key: 'packs',
+            label: '三方平台',
+            badge: anyPlatformPending.needsSync ? anyPlatformPending.badgeText : '',
+            badgeTitle: anyPlatformPending.summaryText,
+          },
+        ]
+      : []),
     ...(canCapture ? [{ key: 'core', label: '核心事实与 SKU' }] : []),
     ...(canPublish ? [{ key: 'history', label: '版本与发布回执' }] : []),
   ];
@@ -2933,12 +3044,34 @@ function renderProductDetailView() {
       },
       loadLatestPack: (cid, plat) => swOrThrow(MSG.PACK_LATEST, { core_id: cid, platform: plat }),
       loadMappings: (query) => swOrThrow(MSG.MATERIAL_MAPPINGS_GET, query),
+      onSyncStatusLoaded: (plat, syncSt, uploads, latestPack = null) => {
+        if (state.currentProduct?.core_id === coreId) {
+          state.currentProduct.platform_sync = {
+            ...(state.currentProduct.platform_sync || {}),
+            [plat]: syncSt,
+          };
+          if (latestPack && typeof latestPack === 'object') {
+            state.currentProduct.packs = {
+              ...(state.currentProduct.packs || {}),
+              [plat]: latestPack,
+            };
+          }
+          if (Array.isArray(uploads)) {
+            state.currentProduct.platform_uploads = {
+              ...(state.currentProduct.platform_uploads || {}),
+              [plat]: uploads,
+            };
+          }
+          syncDetailPacksTabBadge();
+        }
+      },
       onSaveDraft: (cid, plat, draft) =>
         swOrThrow(MSG.PACK_DRAFT_PATCH, { core_id: cid, platform: plat, ...draft }),
       onSaveCoreSkus: async (cid, skus) => {
         const updated = await swOrThrow(MSG.PRODUCT_CORE_PATCH, { core_id: cid, skus });
         if (updated && state.currentProduct?.core_id === cid) {
           state.currentProduct = updated;
+          syncDetailPacksTabBadge();
         }
         return updated;
       },
@@ -2947,6 +3080,7 @@ function renderProductDetailView() {
         const updated = await swOrThrow(MSG.PRODUCT_CORE_PATCH, { core_id: cid, brand_id: nextBrandId });
         if (updated && state.currentProduct?.core_id === cid) {
           state.currentProduct = updated;
+          syncDetailPacksTabBadge();
         }
         await loadBrands();
         return updated;
@@ -3133,14 +3267,28 @@ function renderProductDetailView() {
               'button',
               {
                 type: 'button',
-                className: `dash-tab ${state.detailTab === t.key ? 'is-active' : ''}`,
+                className: `dash-tab ${state.detailTab === t.key ? 'is-active' : ''} ${t.badge ? 'has-update-alert' : ''}`,
+                dataset: { tabKey: t.key },
                 onClick: () => {
                   state.detailTab = t.key;
                   state.detailMode = 'view';
-                  render();
+                  if (t.key === 'packs') {
+                    // 立即切换视图并后台刷新最新上传同步态；仅在仍停留当前商品的三方平台页时重绘
+                    render();
+                    void loadCurrentProduct().then((applied) => {
+                      if (applied && state.selectedCoreId === coreId && state.detailTab === 'packs') {
+                        render();
+                      }
+                    });
+                  } else {
+                    render();
+                  }
                 },
               },
               t.label,
+              t.badge
+                ? el('span', { className: 'dash-tab-badge is-warn', title: t.badgeTitle || '' }, t.badge)
+                : null,
             ),
           ),
         )

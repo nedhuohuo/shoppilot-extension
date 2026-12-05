@@ -17,6 +17,30 @@
   const HOST_ID = 'sp-publish-fill-bar';
   if (document.getElementById(HOST_ID)) return;
 
+  // 直接读取 draft 与 pack 原始目录字段（不经过 normalizePack 的 model 回退），归一化后再过滤占位目录
+  function extractEffectivePackFolder(packResp, normalizeFolderPath, isMatchableFolder) {
+    const raw = packResp?.data && typeof packResp.data === 'object' ? packResp.data : (packResp ?? {});
+    const draftRaw = raw?.draft?.draft?.folder_name ?? raw?.draft?.folder_name ?? '';
+    const packObj = raw?.pack && typeof raw.pack === 'object' ? raw.pack : raw;
+    const payloadObj =
+      packObj?.pack && typeof packObj.pack === 'object'
+        ? packObj.pack
+        : (packObj?.payload && typeof packObj.payload === 'object' ? packObj.payload : packObj);
+    const packRaw =
+      packObj?.folderName ??
+      packObj?.folder_name ??
+      packObj?.material_folder ??
+      payloadObj?.folderName ??
+      payloadObj?.folder_name ??
+      payloadObj?.material_folder ??
+      '';
+    for (const candidate of [draftRaw, packRaw]) {
+      const normalized = normalizeFolderPath(candidate);
+      if (normalized && isMatchableFolder(normalized)) return normalized;
+    }
+    return '';
+  }
+
   function detectPlatformFromUrl(href) {
     const s = String(href || '');
     if (/mms\.pinduoduo\.com/i.test(s)) return 'pdd';
@@ -68,6 +92,7 @@
       { LISTING_STATE, normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
       {
         hasCompiledPackResponse,
+        isMatchableFolder,
         resolvePublishReadiness,
         getPublishActionStates,
         getTopBadgeSpec,
@@ -415,21 +440,10 @@
       }
 
       const normalizedPack = normalizePack(packResp);
-      const rawPackPayload = packResp?.data ?? packResp;
-      const savedDraftFolder = normalizeFolderPath(
-        rawPackPayload?.draft?.draft?.folder_name ??
-          rawPackPayload?.draft?.folder_name ??
-          '',
-      );
-      const isAutoPlaceholderFolder = (name) => /^[A-Za-z0-9_-]+_tb_\d+$/i.test(String(name || '').trim());
-      const cleanDraftFolder = isAutoPlaceholderFolder(savedDraftFolder) ? '' : savedDraftFolder;
-      const cleanPackFolder = isAutoPlaceholderFolder(normalizedPack.folderName)
-        ? ''
-        : normalizeFolderPath(normalizedPack.folderName);
 
       // 严格优先草稿已锁定的核心目录（如新建并锁定的 v2），其次资料包目录，最后才回退历史映射目录
       refreshShopContext();
-      let resolvedFolder = cleanDraftFolder || cleanPackFolder;
+      let resolvedFolder = extractEffectivePackFolder(packResp, normalizeFolderPath, isMatchableFolder);
       let mapResp;
       try {
         mapResp = await sendSwMessage({
@@ -472,7 +486,7 @@
       if (!resolvedFolder) {
         const mappedFolder = state.mappings
           .map((m) => normalizeFolderPath(m?.folder_name ?? m?.folderName ?? ''))
-          .find((f) => f && !isAutoPlaceholderFolder(f));
+          .find((f) => f && isMatchableFolder(f));
         resolvedFolder = mappedFolder || state.pack.model || '';
       }
       state.pack.folderName = resolvedFolder;
@@ -706,6 +720,55 @@
       }
     }
 
+    const PUBLISH_STEP_NAMES = {
+      basic: '基础信息',
+      skus: 'SKU与价库',
+      images: '空间选图',
+      videos: '空间视频',
+    };
+
+    async function recordPublishFillUpload({ steps, totalSteps, failedCount = 0, status = 'completed', summary = '' }) {
+      if (!state.pack?.coreId) return;
+      const stepItems = Array.isArray(steps) ? steps : [];
+      if (stepItems.length === 0 && Number(failedCount) <= 0) return;
+      refreshShopContext();
+      let remoteGoodsId = '';
+      try {
+        const extracted = adapter.extractReceipt(document, location.href);
+        remoteGoodsId = String(extracted?.goodsId || extracted?.draftId || '').trim();
+      } catch {
+        // 忽略页面只读探测瞬时异常，不影响记录填充事件
+      }
+      const resp = await sendSwMessage({
+        type: MSG.PACK_UPLOAD_RECORD,
+        core_id: state.pack.coreId,
+        platform,
+        upload_type: 'publish_fill',
+        shop_id: ctx.shopId || '',
+        shop_name: ctx.shopName || '',
+        folder_name: normalizeFolderPath(state.pack.folderName || ''),
+        pack_id: state.pack.packId || '',
+        core_revision: state.pack.coreRevision || 0,
+        pack_manifest_sha256: state.pack.manifestSha256 || '',
+        uploaded_count: stepItems.length,
+        total_count: Math.max(stepItems.length, Number(totalSteps) || stepItems.length),
+        failed_count: Number(failedCount) || 0,
+        status,
+        remote_goods_id: remoteGoodsId,
+        page_url: location.href,
+        summary,
+        items: stepItems,
+      });
+      if (resp?.ok === false) {
+        pushLog({
+          tier: '上传记录',
+          step: '发布页填充留痕',
+          message: `归档填充记录失败：${resp.error || 'record_upload_failed'}`,
+          tone: 'warn',
+        });
+      }
+    }
+
     async function handleSingleAction(moduleKey) {
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates[moduleKey] !== false) return;
@@ -716,7 +779,26 @@
       bar.setDrawerSize('compact');
       renderBar();
       try {
-        await runSingleModule(moduleKey, { inSequence: false });
+        const res = await runSingleModule(moduleKey, { inSequence: false });
+        const stepLabel = PUBLISH_STEP_NAMES[moduleKey] || moduleKey;
+        if (res?.ok && !res?.locked && !res?.skipped) {
+          // 单步填充仅覆盖单个区块，记为 partial，避免误清除其他未填区块的更新提醒（整页同步由按序填充全通过或记录回执确认）
+          await recordPublishFillUpload({
+            steps: [{ step: moduleKey, label: stepLabel, status: 'completed' }],
+            totalSteps: 1,
+            failedCount: 0,
+            status: 'partial',
+            summary: `发布页单步填充：${stepLabel}`,
+          });
+        } else if (!res?.ok && !res?.locked && !res?.skipped) {
+          await recordPublishFillUpload({
+            steps: [],
+            totalSteps: 1,
+            failedCount: 1,
+            status: 'failed',
+            summary: `发布页单步填充失败：${stepLabel}`,
+          });
+        }
       } finally {
         state.running = false;
         renderBar();
@@ -735,6 +817,9 @@
 
       const sequence = ['basic', 'skus', 'images', 'videos'];
       const stepNames = { images: '③ 空间选图', videos: '④ 空间视频' };
+      const completedSteps = [];
+      let failedSteps = 0;
+      let skippedMissingMedia = 0;
       // 进入执行前快照分组就绪态（执行中 state.running 会让所有按钮暂时禁用）
       const startStates = getPublishActionStates({ ...getCurrentReadiness(), running: false });
       try {
@@ -747,6 +832,9 @@
           if ((stepKey === 'images' || stepKey === 'videos') && startStates[stepKey]) {
             const readinessNow = getCurrentReadiness();
             const groupMissing = readinessNow?.groups?.[stepKey]?.missing || 0;
+            if (groupMissing > 0) {
+              skippedMissingMedia += 1;
+            }
             pushLog({
               tier: '流程控制',
               step: stepNames[stepKey],
@@ -758,7 +846,18 @@
             });
             continue;
           }
-          await runSingleModule(stepKey, { inSequence: true });
+          const stepRes = await runSingleModule(stepKey, { inSequence: true });
+          if (stepRes?.ok && !stepRes?.locked) {
+            if (!stepRes?.skipped || stepRes?.alreadyFilled) {
+              completedSteps.push({
+                step: stepKey,
+                label: PUBLISH_STEP_NAMES[stepKey] || stepKey,
+                status: 'completed',
+              });
+            }
+          } else if (!stepRes?.locked) {
+            failedSteps += 1;
+          }
         }
         if (!state.stopRequested && !state.riskBroken && state.pack) {
           state.diffReport = adapter.readbackDiff(document, state.pack);
@@ -767,6 +866,30 @@
             step: '自动回读 Diff',
             message: `核对完成：一致 ${state.diffReport.summary.matched}/${state.diffReport.summary.total}（差异 ${state.diffReport.summary.mismatched} · 缺失 ${state.diffReport.summary.missing}）`,
             tone: state.diffReport.ok ? 'ok' : 'warn',
+          });
+        }
+        if ((completedSteps.length > 0 || failedSteps > 0) && !state.readOnlyLocked) {
+          const stepText = completedSteps.map((s) => s.label).join(' / ');
+          const isPartial =
+            failedSteps > 0 || skippedMissingMedia > 0 || state.stopRequested || state.riskBroken;
+          const status = completedSteps.length === 0 ? 'failed' : (isPartial ? 'partial' : 'completed');
+          const notes = [];
+          if (state.diffReport?.summary) {
+            notes.push(`核对一致 ${state.diffReport.summary.matched}/${state.diffReport.summary.total}`);
+          }
+          if (skippedMissingMedia > 0) {
+            notes.push(`跳过 ${skippedMissingMedia} 项待补传媒体分组`);
+          }
+          const noteSuffix = notes.length > 0 ? `（${notes.join('，')}）` : '';
+          await recordPublishFillUpload({
+            steps: completedSteps,
+            totalSteps: completedSteps.length + failedSteps + skippedMissingMedia,
+            failedCount: failedSteps,
+            status,
+            summary:
+              completedSteps.length > 0
+                ? `发布页按序填充：${stepText}${noteSuffix}`
+                : `发布页按序填充失败（失败 ${failedSteps} 项）`,
           });
         }
       } finally {
@@ -800,19 +923,23 @@
     async function handleRecordReceipt() {
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates.receipt) return;
+      refreshShopContext();
       const receipt = adapter.extractReceipt(document, location.href);
+      const targetMode = platform === 'tb' ? 'warehouse' : platform === 'jd' ? 'not_onsale' : 'draft';
       const resp = await sendSwMessage({
         type: MSG.PUBLICATION_RECEIPT_SAVE,
         platform,
-        coreId: state.pack.coreId,
-        packVersion: state.pack.packVersion,
-        shopId: receipt.shopId,
-        goodsId: receipt.goodsId,
-        draftId: receipt.draftId,
-        pageUrl: receipt.pageUrl,
-        listingState: receipt.listingState,
-        statusHint: receipt.statusHint,
-        receipt,
+        core_id: state.pack.coreId,
+        pack_id: state.pack.packId || '',
+        core_revision: state.pack.coreRevision || 0,
+        pack_manifest_sha256: state.pack.manifestSha256 || '',
+        shop_id: receipt.shopId || ctx.shopId || '',
+        shop_name: ctx.shopName || '',
+        folder_name: normalizeFolderPath(state.pack.folderName || ''),
+        target_mode: targetMode,
+        remote_goods_id: String(receipt.goodsId || receipt.draftId || ''),
+        page_url: receipt.pageUrl || location.href,
+        diff_summary: state.diffReport?.summary || {},
       });
       state.lastReceipt = receipt;
       pushLog({
@@ -1232,29 +1359,71 @@
       const now = Date.now();
       if (now - lastMappingsSyncAt < 1200) return;
       lastMappingsSyncAt = now;
+      const seq = state.loadSeq;
+      const coreId = state.selectedCoreId;
       refreshPageContext({ rerender: false });
+      const prevFolder = normalizeFolderPath(state.pack.folderName || '');
+      let nextFolder = prevFolder;
       try {
-        const folderName = normalizeFolderPath(state.pack.folderName || '');
+        // 同步在其他标签页（素材空间）刚重新锁定的核心目录，并与映射原子更新，避免新目录混用旧映射
+        const latestPackResp = await sendSwMessage({
+          type: MSG.PACK_LATEST,
+          core_id: coreId,
+          platform,
+        });
+        if (state.running || seq !== state.loadSeq || state.selectedCoreId !== coreId || !state.pack) return;
+        if (latestPackResp?.ok !== false && hasCompiledPackResponse(latestPackResp)) {
+          const latestFolder = extractEffectivePackFolder(latestPackResp, normalizeFolderPath, isMatchableFolder);
+          if (latestFolder) {
+            nextFolder = latestFolder;
+          }
+        }
         const mapResp = await sendSwMessage({
           type: MSG.MATERIAL_MAPPINGS_GET,
           platform,
           shop_id: ctx.shopId,
-          core_id: state.selectedCoreId,
-          ...(folderName ? { folder_name: folderName } : {}),
+          core_id: coreId,
+          ...(nextFolder ? { folder_name: nextFolder } : {}),
         });
-        if (mapResp?.ok === false) return;
+        if (state.running || seq !== state.loadSeq || state.selectedCoreId !== coreId || !state.pack) return;
+        const folderChanged = nextFolder !== prevFolder;
+        if (mapResp?.ok === false) {
+          if (folderChanged) {
+            state.pack.folderName = nextFolder;
+            state.mappings = [];
+            state.mappingsBySha = new Map();
+            state.mappingsError = String(mapResp.error || '加载新锁定目录素材映射失败');
+            renderBar();
+          }
+          return;
+        }
         const rawMappings = mapResp?.data ?? mapResp;
         const nextMappings = Array.isArray(rawMappings)
           ? rawMappings
           : (Array.isArray(rawMappings?.mappings)
             ? rawMappings.mappings
             : (Array.isArray(rawMappings?.items) ? rawMappings.items : []));
+        state.pack.folderName = nextFolder;
         state.mappings = nextMappings;
         state.mappingsBySha = indexMappingsBySha(nextMappings);
         state.mappingsError = '';
+        if (folderChanged) {
+          pushLog({
+            tier: '只读',
+            step: '同步核心目录',
+            message: `检测到素材空间已更新锁定目录：${nextFolder}（已映射 ${nextMappings.length} 项）`,
+            tone: 'ok',
+          });
+        }
         renderBar();
-      } catch {
-        // 切回标签页时的静默同步失败不覆盖现有界面
+      } catch (err) {
+        if (nextFolder !== prevFolder && !state.running && seq === state.loadSeq && state.pack) {
+          state.pack.folderName = nextFolder;
+          state.mappings = [];
+          state.mappingsBySha = new Map();
+          state.mappingsError = String(err?.message || err || '加载新锁定目录素材映射失败');
+          renderBar();
+        }
       }
     }
 

@@ -2,9 +2,9 @@
  * AI 店铺经营分析场景组件（零 innerHTML，纯 DOM 构建）。
  *
  * 核心原则：
- * - 数据缺口横幅始终由后端 completeness 驱动、顶部固定展示且不可折叠；
- * - 所有回答数字由后端校验渲染，受缺口影响的数字带 ⚠ 标注，下方提供指标溯源明细；
- * - 严重缺失（核心数据源覆盖 < 80%）时后端不调用 AI，直接给出缺口与补采集跳转入口。
+ * - 数据缺口横幅仅在页面顶部固定展示且不可折叠，消息气泡内不重复展示任何警告横幅或行内 ⚠ 标注；
+ * - 历史实际指标由后端占位符校验渲染并在下方提供可展开溯源明细，情景假设与派生测算直接自然展示；
+ * - 严重缺失（核心数据源覆盖 < 80%）时后端不调用 AI，直接提示按顶部缺口清单补齐数据。
  */
 
 import { el } from '../../shared/dom_primitives.js';
@@ -99,42 +99,68 @@ export function createAnalyticsChatState(overrides = {}) {
   };
 }
 
-function renderWarnSpans(text) {
-  const nodes = [];
-  const src = String(text || '');
-  const warnRe = /(⚠（[^）]+）|⚠)/g;
-  let last = 0;
-  let m;
-  while ((m = warnRe.exec(src)) !== null) {
-    if (m.index > last) nodes.push(src.slice(last, m.index));
-    nodes.push(el('span', { className: 'ana-warn-mark', title: '该指标受上方数据缺口影响' }, m[0]));
-    last = m.index + m[0].length;
-  }
-  if (last < src.length) nodes.push(src.slice(last));
-  return nodes;
-}
-
 function renderInlineMarkdown(text) {
   const nodes = [];
   const src = String(text || '');
-  // 支持 **加粗**、`代码`、以及 ⚠（受第N项影响） 高亮（即使嵌套在 **...** 内也能高亮）
+  // 支持 **加粗** 与 `代码`（不在消息正文中渲染行内警告徽章，缺口提示统一由顶部横幅承担）
   const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`)/g;
   let last = 0;
   let m;
   while ((m = tokenRe.exec(src)) !== null) {
     if (m.index > last) {
-      nodes.push(...renderWarnSpans(src.slice(last, m.index)));
+      nodes.push(src.slice(last, m.index));
     }
     const tok = m[0];
     if (tok.startsWith('**') && tok.endsWith('**')) {
-      nodes.push(el('strong', null, ...renderWarnSpans(tok.slice(2, -2))));
+      nodes.push(el('strong', null, tok.slice(2, -2)));
     } else if (tok.startsWith('`') && tok.endsWith('`')) {
       nodes.push(el('code', { className: 'dash-mono ana-code' }, tok.slice(1, -1)));
     }
     last = m.index + tok.length;
   }
-  if (last < src.length) nodes.push(...renderWarnSpans(src.slice(last)));
+  if (last < src.length) nodes.push(src.slice(last));
   return nodes;
+}
+
+function parseMarkdownTableRow(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.startsWith('|') || trimmed.length < 3) return null;
+  // 按字符切分 `|`，跳过转义 `\|` 与行内代码 `` `...` `` 中的竖线，避免误切列或截断尾列
+  const cells = [];
+  let buf = '';
+  let inCode = false;
+  let endedWithPipe = false;
+  for (let idx = 1; idx < trimmed.length; idx += 1) {
+    const ch = trimmed[idx];
+    if (ch === '\\' && !inCode && idx + 1 < trimmed.length && trimmed[idx + 1] === '|') {
+      buf += '|';
+      idx += 1;
+      continue;
+    }
+    if (ch === '`') {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(buf.trim());
+      buf = '';
+      if (idx === trimmed.length - 1) endedWithPipe = true;
+      continue;
+    }
+    buf += ch;
+  }
+  if (!endedWithPipe) {
+    cells.push(buf.trim());
+  }
+  return cells.length >= 2 ? cells : null;
+}
+
+function isMarkdownTableSeparator(line, expectedCols) {
+  const cells = parseMarkdownTableRow(line);
+  if (!cells) return false;
+  if (typeof expectedCols === 'number' && cells.length !== expectedCols) return false;
+  return cells.every((c) => /^:?-{2,}:?$/.test(c));
 }
 
 export function renderMarkdownBlocks(markdown) {
@@ -150,10 +176,45 @@ export function renderMarkdownBlocks(markdown) {
     listType = null;
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
     if (!line) {
       flushList();
+      continue;
+    }
+    // 支持标准 GFM Markdown 表格（纯 DOM 构建，零 innerHTML）
+    const headerCells = parseMarkdownTableRow(line);
+    if (headerCells && i + 1 < lines.length && isMarkdownTableSeparator(lines[i + 1], headerCells.length)) {
+      flushList();
+      const bodyRows = [];
+      i += 2;
+      while (i < lines.length) {
+        const rowCells = parseMarkdownTableRow(lines[i]);
+        if (!rowCells) {
+          i -= 1;
+          break;
+        }
+        bodyRows.push(
+          el(
+            'tr',
+            null,
+            ...headerCells.map((_, colIdx) => el('td', null, ...renderInlineMarkdown(rowCells[colIdx] ?? ''))),
+          ),
+        );
+        i += 1;
+      }
+      blocks.push(
+        el(
+          'div',
+          { className: 'profit-table-wrap' },
+          el(
+            'table',
+            { className: 'dash-table ana-md-table' },
+            el('thead', null, el('tr', null, ...headerCells.map((h) => el('th', null, ...renderInlineMarkdown(h))))),
+            el('tbody', null, ...bodyRows),
+          ),
+        ),
+      );
       continue;
     }
     const hMatch = /^(#{1,4})\s+(.*)$/.exec(line);
@@ -203,14 +264,13 @@ function actionLabelForSource(sourceId) {
  */
 export function renderCompletenessBanner(
   completeness,
-  { onFixGap = null, onApplyOverlapRange = null, compact = false } = {},
+  { onFixGap = null, onApplyOverlapRange = null } = {},
 ) {
   if (!completeness || typeof completeness !== 'object') return null;
   const level = String(completeness.level || 'complete');
   const gaps = Array.isArray(completeness.gaps) ? completeness.gaps : [];
 
   if (level === 'complete' && gaps.length === 0) {
-    if (compact) return null;
     return el(
       'div',
       { className: 'ana-gap-banner tone-complete', 'data-completeness-level': 'complete' },
@@ -220,12 +280,12 @@ export function renderCompletenessBanner(
   }
 
   const isSevere = level === 'severe';
-  const badgeText = isSevere ? '🔴 数据严重缺失（已暂停 AI 生成）' : '🟡 数据部分缺失（结论带 ⚠ 标注）';
+  const badgeText = isSevere ? '🔴 数据严重缺失（已暂停 AI 生成）' : '🟡 数据部分缺失';
   const tone = isSevere ? 'severe' : 'partial';
   const overlap = completeness.available_overlap;
   const showOverlapBtn =
     Boolean(onApplyOverlapRange && overlap?.start && overlap?.end) &&
-    (isSevere || gaps.some((g) => g.kind === 'promo_missing' || g.kind === 'orders_missing')) &&
+    (isSevere || gaps.some((g) => g.kind === 'promo_missing' || g.kind === 'promo_lag' || g.kind === 'orders_missing')) &&
     (overlap.start !== completeness.range_start || overlap.end !== completeness.range_end);
   const shortSpan = overlap?.start && overlap?.end ? `${overlap.start.slice(5)}~${overlap.end.slice(5)}` : '';
 
@@ -281,7 +341,7 @@ export function renderCompletenessBanner(
   );
 }
 
-function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations, onFixGap, onApplyOverlapRange }) {
+function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
   if (msg.role === 'user') {
     return el(
       'div',
@@ -292,7 +352,6 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations, onF
   }
 
   const citations = Array.isArray(msg.citations) ? msg.citations : [];
-  const violations = Array.isArray(msg.violations) ? msg.violations : [];
   const citeOpen = Boolean(expandedCitations?.[idx]);
   const engineLabel =
     msg.engine === 'dify'
@@ -316,20 +375,11 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations, onF
       rangeText ? el('span', { className: 'dash-muted dash-mono' }, ` · ${rangeText}`) : null,
       msg.data_version ? el('span', { className: 'dash-muted' }, ` · 数据版本 ${String(msg.data_version).slice(0, 16).replace('T', ' ')}`) : null,
     ),
+    // 顶部横幅已固定展示最新数据完整性状态，消息气泡内禁止再渲染警告横幅或警示条
     el(
       'div',
       { className: 'ana-msg-bubble is-assistant' },
-      msg.completeness && msg.completeness.level !== 'complete'
-        ? renderCompletenessBanner(msg.completeness, { onFixGap, onApplyOverlapRange, compact: true })
-        : null,
       renderMarkdownBlocks(msg.answer_md || msg.text || ''),
-      violations.length > 0
-        ? el(
-            'div',
-            { className: 'ana-violation-note' },
-            `已自动校验并拦截 ${violations.length} 处未核验输出（${violations.slice(0, 3).join('、')}）。`,
-          )
-        : null,
       citations.length > 0
         ? el(
             'div',
@@ -559,7 +609,7 @@ export function renderAnalyticsChatPanel({
             el(
               'div',
               { className: 'dash-muted' },
-              '所有业务数字严格由代码计算并通过指标占位符核验；数据有缺口时顶部强制明示；支持追问具体单品、日期（如“上周”“近30天”“11月”）及退货/推广归因。',
+              '历史实际指标由代码计算核验，支持基于当前数据进行假设情景与保本 ROI 测算；数据缺口仅在顶部横幅明示。',
             ),
           )
         : null,
@@ -567,8 +617,6 @@ export function renderAnalyticsChatPanel({
         renderMessageCard(m, i, {
           expandedCitations: st.expandedCitations,
           onToggleCitations,
-          onFixGap,
-          onApplyOverlapRange,
         }),
       ),
       st.sending ? el('div', { className: 'ana-loading' }, '正在计算事实包并生成经营分析…') : null,
