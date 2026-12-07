@@ -537,7 +537,9 @@ export function classifyTabContext(tab) {
       (host === 'qn.taobao.com' &&
         (path.startsWith('/home.htm/material') || path.startsWith('/home.htm/sucai-video')))
     ) {
-      return { ...base, kind: 'material_space', platform: 'tb' };
+      const mediaScope =
+        host === 'qn.taobao.com' && path.startsWith('/home.htm/sucai-video') ? 'video' : 'image';
+      return { ...base, kind: 'material_space', platform: 'tb', mediaScope };
     }
     if (host === 'item.upload.taobao.com' && path.includes('publish')) {
       return { ...base, kind: 'publish_page', platform: 'tb' };

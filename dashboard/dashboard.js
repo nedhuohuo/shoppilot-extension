@@ -196,6 +196,7 @@ const state = {
   pubPlatformFilter: 'all',
   notice: null,
   pendingPackNotice: null,
+  pendingDamNotice: null,
   aiConfig: null,
   chat: {
     coreId: '',
@@ -523,6 +524,7 @@ function resetTenantUiState() {
   state.publications = [];
   state.notice = null;
   state.pendingPackNotice = null;
+  state.pendingDamNotice = null;
   state.aiConfig = null;
   state.difyChat = null;
   state.chat = {
@@ -3111,8 +3113,12 @@ function renderProductDetailView() {
         : null,
     });
   } else if (state.detailTab === 'dam') {
+    const damInitialNotice =
+      state.pendingDamNotice?.coreId === coreId ? state.pendingDamNotice.notice : null;
+    if (damInitialNotice) state.pendingDamNotice = null;
     tabContent = renderDamGallery({
       product,
+      initialNotice: damInitialNotice,
       loadLocalMediaUrl,
       onSaveAssets: async (payload) => {
         const updatedAssets = await swOrThrow(MSG.PRODUCT_ASSETS_PATCH, { core_id: coreId, ...payload });
@@ -3135,8 +3141,17 @@ function renderProductDetailView() {
         return updated;
       },
       onUploadSupplement: async (uploadSpec) => {
-        await swOrThrow(MSG.PRODUCT_ASSET_UPLOAD, { core_id: coreId, ...uploadSpec });
+        const { deferRefresh, ...payload } = uploadSpec || {};
+        const uploaded = await swOrThrow(MSG.PRODUCT_ASSET_UPLOAD, { core_id: coreId, ...payload });
+        if (!deferRefresh) {
+          await loadCurrentProduct();
+          render();
+        }
+        return uploaded;
+      },
+      onRefreshProduct: async (notice) => {
         await loadCurrentProduct();
+        if (notice) state.pendingDamNotice = { coreId, notice };
         render();
       },
     });

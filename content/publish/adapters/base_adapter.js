@@ -180,9 +180,12 @@ export function normalizeNumericText(val) {
 /**
  * 兼容后端不同层级结构，将资料包规范化为统一结构。
  */
-const VIDEO_FILE_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv)$/i;
+const VIDEO_FILE_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv|flv|ts)$/i;
 const FOLDER_PATH_SEP_RE = /[>›»/\\]+/;
-const FOLDER_ROOT_SEGMENTS = new Set(['默认', '默认文件夹', '默认目录', '全部文件', '全部图片', '全部素材', '根目录']);
+const FOLDER_ROOT_SEGMENTS = new Set(['默认', '默认文件夹', '默认目录', '全部文件', '全部图片', '全部素材', '全部视频', '未分组', '根目录', '回收站']);
+const GENERIC_VERSION_SEGMENT_RE = /^(?:v\d+|ver\d+|新版|旧版|备份|backup|new|old)$/i;
+
+export const TB_VIDEO_FOLDER_MAX_LEN = 30;
 
 export function normalizeFolderPath(raw) {
   const text = String(raw ?? '').trim();
@@ -198,6 +201,37 @@ export function normalizeFolderPath(raw) {
     return '';
   }
   return parts.join(' > ');
+}
+
+/**
+ * 规整千牛视频空间单层扁平目录名（取末级分段，根目录/未分组/回收站一律返回空串）。
+ */
+export function normalizeTbVideoFolder(raw) {
+  const parts = String(raw ?? '')
+    .split(FOLDER_PATH_SEP_RE)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  const leaf = parts[parts.length - 1];
+  return FOLDER_ROOT_SEGMENTS.has(leaf) ? '' : leaf;
+}
+
+/**
+ * 在 video_folder_name 未锁定时，根据图片目录非通用末级（或商品型号）生成 ≤30 字建议分组名。
+ */
+export function suggestTbVideoFolder(imageFolder, modelCode = '') {
+  const parts = String(imageFolder ?? '')
+    .split(FOLDER_PATH_SEP_RE)
+    .map((p) => p.trim())
+    .filter((p) => p && !FOLDER_ROOT_SEGMENTS.has(p));
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const seg = parts[i];
+    if (seg.length >= 3 && !GENERIC_VERSION_SEGMENT_RE.test(seg) && !/^[A-Za-z0-9_-]+_tb_\d+$/i.test(seg)) {
+      return seg.slice(0, TB_VIDEO_FOLDER_MAX_LEN).trim();
+    }
+  }
+  const fallback = normalizeTbVideoFolder(modelCode);
+  return fallback ? fallback.slice(0, TB_VIDEO_FOLDER_MAX_LEN).trim() : '';
 }
 
 export function isVideoAssetItem(item) {
@@ -336,6 +370,16 @@ export function normalizePack(rawPack) {
       model ??
       '',
   );
+  // 淘宝视频空间为独立单层分组；草稿显式清空（''）时不再回退旧 pack，未锁定时保持空串
+  const rawVideoFolder =
+    'video_folder_name' in draftInner
+      ? draftInner.video_folder_name
+      : (pack.videoFolderName ??
+          payload.videoFolderName ??
+          pack.video_folder_name ??
+          payload.video_folder_name ??
+          '');
+  const videoFolderName = normalizeTbVideoFolder(rawVideoFolder);
 
   const draftSkusByKey = new Map();
   if (Array.isArray(draftInner.skus)) {
@@ -366,6 +410,13 @@ export function normalizePack(rawPack) {
       imageSha256: String(sku.image_sha256 ?? sku.imageSha256 ?? sku.sha256 ?? ''),
     };
   });
+  const referencePrice = String(
+    payload.reference_price ??
+      payload.referencePrice ??
+      pack.reference_price ??
+      pack.referencePrice ??
+      '',
+  ).trim();
 
   const media = payload.media ?? pack.media ?? payload;
   const normAsset = (item, fallbackRole, idx) => {
@@ -461,7 +512,9 @@ export function normalizePack(rawPack) {
     model,
     itemNum,
     folderName,
+    videoFolderName,
     skus,
+    referencePrice,
     mainImages,
     skuImages,
     detailImages,
@@ -484,6 +537,7 @@ export function indexMappingsBySha(mappings) {
       sha256: sha,
       role: String(m?.role ?? ''),
       folderName: String(m?.folder_name ?? m?.folderName ?? ''),
+      mediaScope: String(m?.media_scope ?? m?.mediaScope ?? '').trim().toLowerCase(),
       remoteId: String(m?.remote_id ?? m?.remoteId ?? ''),
       remoteName: String(m?.remote_name ?? m?.remoteName ?? m?.filename ?? ''),
       remoteUrl: String(m?.remote_url ?? m?.remoteUrl ?? ''),

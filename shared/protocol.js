@@ -409,6 +409,7 @@ export const PLATFORM_URLS = Object.freeze({
   tb: {
     label: '淘宝/千牛',
     materialSpace: 'https://sucai.wangpu.taobao.com/',
+    videoSpace: 'https://qn.taobao.com/home.htm/sucai-video/home',
     publish: 'https://item.upload.taobao.com/sell/v2/publish.htm',
     endpointNote: '保存草稿 / 放入仓库（严禁立即上架）',
   },

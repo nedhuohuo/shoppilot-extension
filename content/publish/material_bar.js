@@ -57,9 +57,14 @@
     const wantVideo = mediaScope === 'video';
     const scoped = new Map();
     for (const [sha, m] of mappingsBySha.entries()) {
+      const explicitScope = String(m?.mediaScope || m?.media_scope || '').trim().toLowerCase();
       const isVideoMapping =
-        videoShas.has(sha) ||
-        isVideoFn({ role: m?.role || '', filename: m?.remoteName || '' });
+        explicitScope === 'video'
+          ? true
+          : explicitScope === 'image'
+            ? false
+            : videoShas.has(sha) ||
+              isVideoFn({ role: m?.role || '', filename: m?.remoteName || '' });
       if (isVideoMapping === wantVideo) scoped.set(sha, m);
     }
     return scoped;
@@ -122,7 +127,15 @@
       { MSG, PLATFORM_URLS },
       { RiskGate, RiskBreakerError },
       { startRiskSentinel },
-      { isVideoAssetItem, normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
+      {
+        isVideoAssetItem,
+        normalizePack,
+        normalizeFolderPath,
+        normalizeTbVideoFolder,
+        suggestTbVideoFolder,
+        indexMappingsBySha,
+        parseUrlParams,
+      },
       {
         MATERIAL_DIFF_STATUS,
         stripFileExt,
@@ -212,8 +225,10 @@
       pack: null,
       packMissing: false,
       canonicalFolder: '',
+      videoFolder: '',
       targetFolder: '',
       lockedFolder: '',
+      otherSpacePendingCount: 0,
       locking: false,
       batchSize: 5,
       mappingsBySha: new Map(),
@@ -369,12 +384,18 @@
     );
 
     function getEffectiveTargetFolder() {
+      if (isVideoSpace) {
+        return normalizeTbVideoFolder(
+          state.lockedFolder || state.targetFolder || state.videoFolder || '',
+        );
+      }
       return normalizeFolderPath(state.lockedFolder || state.targetFolder || state.pack?.folderName || '');
     }
 
     function getDetectedFolderPath(check = state.folderCheck) {
       if (!check || !check.ok || check.isRoot) return '';
-      return normalizeFolderPath(check.folderPath || check.currentFolder || '');
+      const raw = check.folderPath || check.currentFolder || '';
+      return isVideoSpace ? normalizeTbVideoFolder(raw) : normalizeFolderPath(raw);
     }
 
     function isCurrentFolderLocked() {
@@ -423,16 +444,65 @@
       return items.filter((e) => state.selectedKeys.has(e.key));
     }
 
-    async function fetchFolderScopedMappings(coreId, folderName) {
+    async function fetchFolderScopedMappings(coreId, folderName, scope = mediaScope) {
       refreshShopContext();
+      const scopeParam = scope === 'image' || scope === 'video' ? { media_scope: scope } : {};
       const mapResp = await sendSwMessage({
         type: MSG.MATERIAL_MAPPINGS_GET,
         platform,
         shop_id: ctx.shopId,
         core_id: coreId,
+        ...scopeParam,
         ...(folderName ? { folder_name: folderName } : {}),
       });
       return indexMappingsBySha(mapResp?.data ?? mapResp);
+    }
+
+    async function refreshOtherSpacePendingCount({ refreshFolders = false } = {}) {
+      if (!state.pack || (!isImageSpace && !isVideoSpace)) {
+        state.otherSpacePendingCount = 0;
+        return 0;
+      }
+      if (refreshFolders) {
+        try {
+          const latestResp = await sendSwMessage({
+            type: MSG.PACK_LATEST,
+            core_id: state.pack.coreId,
+            platform,
+          });
+          const rawLatest = latestResp?.data ?? latestResp;
+          const draftInner = rawLatest?.draft?.draft && typeof rawLatest.draft.draft === 'object'
+            ? rawLatest.draft.draft
+            : (rawLatest?.draft && typeof rawLatest.draft === 'object' ? rawLatest.draft : null);
+          if (draftInner) {
+            if (isImageSpace && Object.prototype.hasOwnProperty.call(draftInner, 'video_folder_name')) {
+              state.videoFolder = normalizeTbVideoFolder(draftInner.video_folder_name);
+            } else if (isVideoSpace && draftInner.folder_name) {
+              const latestImg = normalizeFolderPath(draftInner.folder_name);
+              if (latestImg) state.canonicalFolder = latestImg;
+            }
+          }
+        } catch {
+          // 忽略瞬时拉取失败，回退当前缓存目录
+        }
+      }
+      const otherScope = isImageSpace ? 'video' : 'image';
+      const otherItems = selectScopedPackMaterials(state.pack, otherScope, isVideoAssetItem);
+      if (otherItems.length === 0) {
+        state.otherSpacePendingCount = 0;
+        return 0;
+      }
+      const otherFolder =
+        otherScope === 'video'
+          ? (state.videoFolder || state.canonicalFolder || '')
+          : (state.canonicalFolder || '');
+      const otherMappings = await fetchFolderScopedMappings(
+        state.pack.coreId,
+        otherFolder,
+        otherScope,
+      );
+      state.otherSpacePendingCount = countUnmappedMaterials(otherItems, otherMappings);
+      return state.otherSpacePendingCount;
     }
 
     function refreshFolderGate() {
@@ -453,13 +523,17 @@
 
     async function saveUploadedMapping(item, upRes, targetFolder) {
       refreshShopContext();
-      const normalizedFolder = normalizeFolderPath(state.lockedFolder || targetFolder || upRes.folderName || '');
+      const normalizedFolder = isVideoSpace
+        ? normalizeTbVideoFolder(state.lockedFolder || targetFolder || upRes.folderName || '')
+        : normalizeFolderPath(state.lockedFolder || targetFolder || upRes.folderName || '');
+      const mappingScope = isVideoSpace ? 'video' : (isImageSpace ? 'image' : 'all');
       const saveResp = await sendSwMessage({
         type: MSG.MATERIAL_MAPPINGS_SAVE,
         platform,
         shop_id: ctx.shopId,
         core_id: state.pack.coreId,
         folder_name: normalizedFolder,
+        media_scope: mappingScope,
         local_sha256: item.sha256,
         role: item.role,
         remote_id: upRes.remoteId,
@@ -476,6 +550,7 @@
         sha256: shaLower,
         role: item.role,
         folderName: normalizedFolder,
+        mediaScope: mappingScope,
         remoteId: upRes.remoteId,
         remoteName: upRes.remoteName,
         remoteUrl: upRes.remoteUrl,
@@ -617,29 +692,42 @@
         return;
       }
 
+      const lockedValue = isVideoSpace ? normalizeTbVideoFolder(detected) : detected;
+      if (!lockedValue) {
+        pushLog('目录门禁', '当前目录为默认根目录或无效分组名，请先进入商品专属目录后再锁定', 'warn');
+        return;
+      }
+
       state.locking = true;
       renderBar();
       let lockSucceeded = false;
       try {
-        // 视频空间为单层扁平目录；若草稿或已编译资料包已有核心目录（如 品牌 > BCT0208），避免覆盖其层级路径
-        const shouldSyncDraftFolder = !isVideoSpace || !state.canonicalFolder;
-        if (shouldSyncDraftFolder) {
-          const patchResp = await sendSwMessage({
-            type: MSG.PACK_DRAFT_PATCH,
-            core_id: state.selectedCoreId,
-            platform,
-            folder_name: detected,
-          });
-          if (patchResp?.ok === false) {
-            pushLog('目录同步失败', `无法同步目录「${detected}」至资料库：${patchResp.error || 'draft_patch_failed'}`, 'warn');
-            return;
-          }
-          state.canonicalFolder = detected;
+        // 双仓严格隔离：视频空间仅写入 video_folder_name，图片空间仅写入 folder_name，互不覆盖
+        const draftPatch = isVideoSpace
+          ? { video_folder_name: lockedValue }
+          : { folder_name: lockedValue };
+        const patchResp = await sendSwMessage({
+          type: MSG.PACK_DRAFT_PATCH,
+          core_id: state.selectedCoreId,
+          platform,
+          ...draftPatch,
+        });
+        if (patchResp?.ok === false) {
+          pushLog('目录同步失败', `无法同步目录「${lockedValue}」至资料库：${patchResp.error || 'draft_patch_failed'}`, 'warn');
+          return;
         }
-        state.targetFolder = detected;
-        state.lockedFolder = detected;
+        if (isVideoSpace) {
+          state.videoFolder = lockedValue;
+        } else {
+          state.canonicalFolder = lockedValue;
+        }
+        state.targetFolder = lockedValue;
+        state.lockedFolder = lockedValue;
         state.scanResult = null;
-        state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, detected);
+        state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, lockedValue);
+        if (isImageSpace && !state.videoFolder) {
+          await refreshOtherSpacePendingCount();
+        }
         recomputeDiff({ resetSelection: true });
         lockSucceeded = true;
       } catch (err) {
@@ -651,41 +739,53 @@
       }
 
       if (lockSucceeded) {
-        await runFolderDiffScan(detected, { autoTriggered: true });
+        await runFolderDiffScan(lockedValue, { autoTriggered: true });
         const selectedCount = getSelectedEntries().length;
         const total = state.diffResult.summary.total;
+        const folderKindLabel = isVideoSpace ? '视频目录' : '核心目录';
         pushLog(
           '目录已锁定',
           selectedCount === 0
-            ? `已锁定核心目录「${detected}」（共 ${total} 项均已就绪；如需重传可点「选文件」手动勾选）`
-            : `已锁定核心目录「${detected}」（已默认勾选 ${selectedCount}/${total} 项差异素材，可直接点击「上传已选 (${selectedCount})」）`,
+            ? `已锁定${folderKindLabel}「${lockedValue}」（共 ${total} 项均已就绪；如需重传可点「选文件」手动勾选）`
+            : `已锁定${folderKindLabel}「${lockedValue}」（已默认勾选 ${selectedCount}/${total} 项差异素材，可直接点击「上传已选 (${selectedCount})」）`,
           'ok',
         );
       }
     }
 
     async function handleApplyTargetFolder(rawName) {
-      const nextFolder = normalizeFolderPath(rawName ?? state.targetFolder ?? '');
+      const nextFolder = isVideoSpace
+        ? normalizeTbVideoFolder(rawName ?? state.targetFolder ?? '')
+        : normalizeFolderPath(rawName ?? state.targetFolder ?? '');
       state.targetFolder = nextFolder;
       state.lockedFolder = '';
       state.scanResult = null;
       if (state.selectedCoreId && nextFolder) {
         try {
-          if (!isVideoSpace || !state.canonicalFolder) {
-            await sendSwMessage({
-              type: MSG.PACK_DRAFT_PATCH,
-              core_id: state.selectedCoreId,
-              platform,
-              folder_name: nextFolder,
-            });
+          const patchResp = await sendSwMessage({
+            type: MSG.PACK_DRAFT_PATCH,
+            core_id: state.selectedCoreId,
+            platform,
+            ...(isVideoSpace ? { video_folder_name: nextFolder } : { folder_name: nextFolder }),
+          });
+          if (patchResp?.ok === false) {
+            pushLog('目标目录', `保存目标文件夹失败：${patchResp.error || 'draft_patch_failed'}`, 'warn');
+            return;
+          }
+          if (isVideoSpace) {
+            state.videoFolder = nextFolder;
+          } else {
             state.canonicalFolder = nextFolder;
           }
           state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, nextFolder);
+          if (isImageSpace && !state.videoFolder) {
+            await refreshOtherSpacePendingCount();
+          }
           recomputeDiff({ resetSelection: true });
           pushLog(
             '目标目录',
-            isVideoSpace && state.canonicalFolder && state.canonicalFolder !== nextFolder
-              ? `已切换视频空间目标目录为：${nextFolder}（保留资料包核心目录：${state.canonicalFolder}）`
+            isVideoSpace
+              ? `已保存视频空间目录：${nextFolder}${state.canonicalFolder ? `（图片目录保持：${state.canonicalFolder}）` : ''}`
               : `已保存目标文件夹设置：${nextFolder}`,
             'ok',
           );
@@ -710,7 +810,9 @@
       if (!state.selectedCoreId) {
         state.pack = null;
         state.canonicalFolder = '';
+        state.videoFolder = '';
         state.targetFolder = '';
+        state.otherSpacePendingCount = 0;
         state.mappingsBySha = new Map();
         recomputeDiff({ resetSelection: true });
         refreshFolderGate();
@@ -729,6 +831,11 @@
           rawPackPayload?.draft?.folder_name ??
           '',
       );
+      const savedDraftVideoFolder = normalizeTbVideoFolder(
+        rawPackPayload?.draft?.draft?.video_folder_name ??
+          rawPackPayload?.draft?.video_folder_name ??
+          '',
+      );
       const hasCompiledPack = Boolean(
         packResp?.ok !== false &&
           rawPackPayload &&
@@ -740,12 +847,19 @@
       const isAutoPlaceholderFolder = (name) => /^[A-Za-z0-9-]+_tb_\d+$/i.test(String(name || '').trim());
       const cleanDraftFolder = isAutoPlaceholderFolder(savedDraftFolder) ? '' : savedDraftFolder;
       state.canonicalFolder = cleanDraftFolder;
+      state.videoFolder = savedDraftVideoFolder;
+      state.otherSpacePendingCount = 0;
 
       if (!hasCompiledPack) {
         state.pack = null;
         state.packMissing = true;
-        state.targetFolder = cleanDraftFolder;
-        state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, state.targetFolder);
+        state.targetFolder = isVideoSpace
+          ? (savedDraftVideoFolder || suggestTbVideoFolder(cleanDraftFolder))
+          : cleanDraftFolder;
+        const queryFolder = isVideoSpace
+          ? (savedDraftVideoFolder || cleanDraftFolder)
+          : cleanDraftFolder;
+        state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, queryFolder);
         recomputeDiff({ resetSelection: true });
         pushLog(
           '待整理',
@@ -757,18 +871,33 @@
         const cleanPackFolder = isAutoPlaceholderFolder(state.pack.folderName)
           ? ''
           : normalizeFolderPath(state.pack.folderName);
-        let initialFolder = cleanDraftFolder || cleanPackFolder;
-        state.canonicalFolder = initialFolder;
-        if (initialFolder) {
-          state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, initialFolder);
+        const initialImageFolder = cleanDraftFolder || cleanPackFolder;
+        const initialVideoFolder =
+          savedDraftVideoFolder || normalizeTbVideoFolder(state.pack.videoFolderName || '');
+        state.canonicalFolder = initialImageFolder;
+        state.videoFolder = initialVideoFolder;
+
+        if (isVideoSpace) {
+          // 未锁定视频目录时保持 videoFolder 为空，仅在输入框预填图片目录非通用末级（≤30 字）作建议
+          const lookupFolder = initialVideoFolder || initialImageFolder;
+          state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, lookupFolder);
+          state.targetFolder =
+            initialVideoFolder || suggestTbVideoFolder(initialImageFolder, state.pack.model || '');
         } else {
-          state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, '');
-          const mappedFolder = Array.from(state.mappingsBySha.values())
-            .map((m) => normalizeFolderPath(m?.folderName || ''))
-            .find((f) => f && !isAutoPlaceholderFolder(f));
-          initialFolder = mappedFolder || '';
+          let initialFolder = initialImageFolder;
+          if (initialFolder) {
+            state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, initialFolder);
+          } else {
+            state.mappingsBySha = await fetchFolderScopedMappings(state.selectedCoreId, '');
+            const mappedFolder = Array.from(state.mappingsBySha.values())
+              .map((m) => normalizeFolderPath(m?.folderName || ''))
+              .find((f) => f && !isAutoPlaceholderFolder(f));
+            initialFolder = mappedFolder || '';
+            if (initialFolder) state.canonicalFolder = initialFolder;
+          }
+          state.targetFolder = initialFolder;
         }
-        state.targetFolder = initialFolder;
+        await refreshOtherSpacePendingCount();
         recomputeDiff({ resetSelection: true });
         const scopedCount = selectScopedPackMaterials(state.pack, mediaScope, isVideoAssetItem).length;
         const countLabel = isVideoSpace
@@ -776,9 +905,14 @@
           : isImageSpace
             ? `共 ${scopedCount} 项图片素材`
             : `共 ${scopedCount} 项素材`;
+        const dirDesc = isVideoSpace
+          ? (state.videoFolder
+              ? `视频目录：${state.videoFolder}`
+              : `建议视频目录：${state.targetFolder || '待进入分组并锁定'}（未锁定）`)
+          : `核心目录：${state.targetFolder || '待进入子目录并锁定'}`;
         pushLog(
           '加载',
-          `已加载资料包 ${state.pack.coreId} v${state.pack.packVersion}（${countLabel}，核心目录：${state.targetFolder || '待进入子目录并锁定'}）`,
+          `已加载资料包 ${state.pack.coreId} v${state.pack.packVersion}（${countLabel}，${dirDesc}）`,
           'ok',
         );
       }
@@ -876,6 +1010,7 @@
           shop_id: ctx.shopId,
           core_id: state.pack.coreId,
           folder_name: targetFolderNow,
+          ...(isImageSpace || isVideoSpace ? { media_scope: mediaScope } : {}),
           sha256_list: shasToClear,
         });
         if (clearResp?.ok === false) {
@@ -1071,39 +1206,14 @@
       }
 
       const diffAfter = recomputeDiff({ resetSelection: false });
-      // 每次素材空间上传结束后向后端按次落盘上传记录；仅当无剩余待补传项且无失败时才标记 completed
+      // 每次素材空间上传结束后按空间作用域独立落盘上传记录：图片/视频分仓判定 completed，不再互相拖入 partial
       if ((uploadedItems.length > 0 || state.progress.failed > 0) && state.pack?.coreId) {
         refreshShopContext();
         const remainingPending =
           Number(diffAfter?.summary?.missingRemote || 0) +
           Number(diffAfter?.summary?.deletedRemote || 0) +
           Number(diffAfter?.summary?.changedLocal || 0);
-        // 单类型空间仅扫描本类素材：补查另一类素材映射，避免在图片/视频未传齐时误标 completed
-        let unmappedImageCount = 0;
-        let unmappedVideoCount = 0;
-        if (isVideoSpace) {
-          const nonVideoItems = (state.pack?.allMaterials || []).filter((m) => !isVideoAssetItem(m));
-          if (nonVideoItems.length > 0) {
-            const activeFolder = normalizeFolderPath(state.lockedFolder || targetFolderNow || '');
-            const imageCheckFolder = state.canonicalFolder || activeFolder;
-            const imageMappings =
-              imageCheckFolder && imageCheckFolder !== activeFolder
-                ? await fetchFolderScopedMappings(state.pack.coreId, imageCheckFolder)
-                : state.mappingsBySha;
-            unmappedImageCount = countUnmappedMaterials(nonVideoItems, imageMappings);
-          }
-        } else if (isImageSpace) {
-          const videoItems = (state.pack?.allMaterials || []).filter((m) => isVideoAssetItem(m));
-          if (videoItems.length > 0) {
-            const activeFolder = normalizeFolderPath(state.lockedFolder || targetFolderNow || '');
-            // 优先查本地缓存，若存在未映射视频则实时复查一次，感知另一标签页在视频空间刚完成的上传
-            unmappedVideoCount = countUnmappedMaterials(videoItems, state.mappingsBySha);
-            if (unmappedVideoCount > 0 && activeFolder) {
-              const latestMappings = await fetchFolderScopedMappings(state.pack.coreId, activeFolder);
-              unmappedVideoCount = countUnmappedMaterials(videoItems, latestMappings);
-            }
-          }
-        }
+        await refreshOtherSpacePendingCount({ refreshFolders: true });
         let uploadStatus = 'completed';
         if (uploadedItems.length === 0) {
           uploadStatus = 'failed';
@@ -1112,9 +1222,7 @@
           state.stopRequested ||
           state.riskBroken ||
           uploadedItems.length < itemsToUpload.length ||
-          remainingPending > 0 ||
-          unmappedImageCount > 0 ||
-          unmappedVideoCount > 0
+          remainingPending > 0
         ) {
           uploadStatus = 'partial';
         }
@@ -1124,21 +1232,22 @@
           const scopeUnit = isVideoSpace ? '视频' : (isImageSpace ? '图片' : '');
           extraParts.push(`尚余 ${remainingPending} 项${scopeUnit}待传`);
         }
-        if (unmappedImageCount > 0) extraParts.push(`尚余 ${unmappedImageCount} 项图片待传`);
-        if (unmappedVideoCount > 0) extraParts.push(`尚余 ${unmappedVideoCount} 项视频待传`);
         const summaryText =
           `${spaceLabel}上传 ${uploadedItems.length}/${itemsToUpload.length} 项` +
           (extraParts.length > 0 ? `（${extraParts.join('，')}）` : '');
+        const recordedFolder = isVideoSpace
+          ? normalizeTbVideoFolder(state.lockedFolder || targetFolderNow || '')
+          : normalizeFolderPath(state.lockedFolder || targetFolderNow || '');
         const recResp = await sendSwMessage({
           type: MSG.PACK_UPLOAD_RECORD,
           core_id: state.pack.coreId,
           platform,
           upload_type: 'material_upload',
+          media_scope: mediaScope,
           shop_id: ctx.shopId || '',
           shop_name: ctx.shopName || '',
-          folder_name: normalizeFolderPath(
-            (isVideoSpace && state.canonicalFolder) || state.lockedFolder || targetFolderNow || '',
-          ),
+          folder_name: recordedFolder,
+          ...(isVideoSpace && recordedFolder ? { video_folder_name: recordedFolder } : {}),
           pack_id: state.pack.packId || '',
           core_revision: state.pack.coreRevision || 0,
           pack_manifest_sha256: state.pack.manifestSha256 || '',
@@ -1177,6 +1286,16 @@
 
     function openPublishPage() {
       const base = platformInfo.publish;
+      if (!base) return;
+      const sep = base.includes('?') ? '&' : '?';
+      const targetUrl = state.selectedCoreId
+        ? `${base}${sep}coreId=${encodeURIComponent(state.selectedCoreId)}&platform=${encodeURIComponent(platform)}`
+        : base;
+      sendSwMessage({ type: MSG.OPEN_URL_TAB, url: targetUrl });
+    }
+
+    function openOtherSpacePage() {
+      const base = isImageSpace ? platformInfo.videoSpace : platformInfo.materialSpace;
       if (!base) return;
       const sep = base.includes('?') ? '&' : '?';
       const targetUrl = state.selectedCoreId
@@ -1647,8 +1766,10 @@
         const folderInput = el('input', {
           type: 'text',
           className: 'sp-mat-input',
-          placeholder: '核心目录，如 示例品牌 > BCT0208',
-          title: '可手动输入或直接进入目录后点「锁定当前目录」同步至资料库',
+          placeholder: isVideoSpace ? '视频分组名（单层，≤30字）' : '核心目录，如 示例品牌 > BCT0208',
+          title: isVideoSpace
+            ? '千牛视频空间单层分组名（≤30字），进入分组后点「锁定当前目录」同步至 video_folder_name'
+            : '可手动输入或直接进入目录后点「锁定当前目录」同步至资料库',
           value: state.targetFolder,
           disabled: state.uploading || state.scanning,
           onInput: (ev) => {
@@ -1791,6 +1912,34 @@
             `选文件 (${selectedCount}/${s.total})`,
           ),
         );
+      }
+
+      if (state.pack && state.otherSpacePendingCount > 0) {
+        if (isImageSpace && platformInfo.videoSpace) {
+          actionNodes.push(
+            el(
+              'button',
+              {
+                className: 'sp-mat-btn warn',
+                title: `该商品还有 ${state.otherSpacePendingCount} 项视频待上传至千牛视频空间`,
+                onClick: openOtherSpacePage,
+              },
+              `去视频空间传视频 (${state.otherSpacePendingCount})`,
+            ),
+          );
+        } else if (isVideoSpace && platformInfo.materialSpace) {
+          actionNodes.push(
+            el(
+              'button',
+              {
+                className: 'sp-mat-btn warn',
+                title: `该商品还有 ${state.otherSpacePendingCount} 项图片待上传至千牛图片空间`,
+                onClick: openOtherSpacePage,
+              },
+              `去图片空间传图片 (${state.otherSpacePendingCount})`,
+            ),
+          );
+        }
       }
 
       if (state.pack && (s.pendingDiffCount === 0 || state.progress.done > 0)) {

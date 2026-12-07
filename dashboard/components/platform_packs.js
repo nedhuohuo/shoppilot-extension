@@ -15,6 +15,11 @@
 import { PLATFORM_URLS } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
 import {
+  TB_VIDEO_FOLDER_MAX_LEN,
+  isVideoAssetItem,
+  normalizeTbVideoFolder,
+} from '../../content/publish/adapters/base_adapter.js';
+import {
   filterSectionChanges,
   findChangeShortLabel,
   findPlatformPendingState,
@@ -35,10 +40,118 @@ import {
   renderBrandBadge,
 } from './brand_select.js';
 
+const UPLOAD_ROLE_SET = new Set(['main', 'sku', 'detail', 'video', 'supplement']);
+
+/**
+ * 统计淘宝图片空间与视频空间的分仓就绪数（单一前端口径，supplement 按 MIME/扩展名自动分仓）。
+ */
+function summarizeTbSpaceReadiness(packInner, product, mappings) {
+  const media = packInner?.media && typeof packInner.media === 'object' ? packInner.media : null;
+  const items = media
+    ? [
+        ...(Array.isArray(media.main) ? media.main.map((a) => ({ ...a, role: a?.role || 'main' })) : []),
+        ...(Array.isArray(media.sku) ? media.sku.map((a) => ({ ...a, role: a?.role || 'sku' })) : []),
+        ...(Array.isArray(media.detail) ? media.detail.map((a) => ({ ...a, role: a?.role || 'detail' })) : []),
+        ...(Array.isArray(media.video) ? media.video.map((a) => ({ ...a, role: a?.role || 'video' })) : []),
+        ...(Array.isArray(media.supplement) ? media.supplement.map((a) => ({ ...a, role: a?.role || 'supplement' })) : []),
+      ]
+    : (Array.isArray(product?.assets) ? product.assets : []).filter(
+        (a) => a && (a.disposition || 'use') === 'use' && UPLOAD_ROLE_SET.has(String(a.role || '')),
+      );
+
+  // 结合资料包真实资产识别历史 media_scope='all' 的 20 字截断无后缀补充视频
+  const packVideoShas = new Set(
+    items
+      .filter((item) => isVideoAssetItem(item))
+      .map((item) => String(item?.sha256 || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const imageShas = new Set();
+  const videoShas = new Set();
+  for (const m of Array.isArray(mappings) ? mappings : []) {
+    const sha = String(m?.local_sha256 ?? m?.sha256 ?? '').trim().toLowerCase();
+    if (!sha) continue;
+    const scope = String(m?.media_scope ?? m?.mediaScope ?? '').trim().toLowerCase();
+    if (scope === 'video') {
+      videoShas.add(sha);
+    } else if (scope === 'image') {
+      imageShas.add(sha);
+    } else if (packVideoShas.has(sha) || isVideoAssetItem({ role: m?.role, filename: m?.remote_name ?? m?.remoteName })) {
+      videoShas.add(sha);
+    } else {
+      imageShas.add(sha);
+    }
+  }
+
+  const image = { uploaded: 0, total: 0 };
+  const video = { uploaded: 0, total: 0 };
+  for (const item of items) {
+    const sha = String(item?.sha256 || '').trim().toLowerCase();
+    const isVid = isVideoAssetItem(item);
+    const bucket = isVid ? video : image;
+    bucket.total += 1;
+    if (sha && (isVid ? videoShas.has(sha) : imageShas.has(sha))) {
+      bucket.uploaded += 1;
+    }
+  }
+  return { image, video };
+}
+
 const PLATFORM_ORDER = ['pdd', 'tb', 'jd'];
 const MERCHANT_CODE_RE = /^[A-Za-z0-9._-]{2,64}$/;
 const PDD_SKU_SPEC_MAX_LEN = 20;
-const PDD_SKU_FORBIDDEN_CHAR_RE = /[【】]/;
+const PDD_SKU_FORBIDDEN = '；;【】（），';
+const PDD_SKU_FORBIDDEN_CHAR_RE = /[;；【】（），]/;
+
+function pddSkuForbiddenHits(spec) {
+  const text = String(spec || '');
+  const hits = [];
+  for (const ch of PDD_SKU_FORBIDDEN) {
+    if (text.includes(ch)) hits.push(ch);
+  }
+  return hits;
+}
+
+function pddMoneyToCents(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(text)) return null;
+  const [whole, frac = ''] = text.split('.');
+  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+  if (!Number.isSafeInteger(cents) || cents <= 0) return null;
+  return cents;
+}
+
+function pddCentsToMoney(cents) {
+  const yuan = Math.trunc(cents / 100);
+  const rem = Math.abs(cents % 100);
+  return `${yuan}.${String(rem).padStart(2, '0')}`;
+}
+
+function pddMoneyPlusOne(raw) {
+  const cents = pddMoneyToCents(raw);
+  if (cents == null) return '';
+  return pddCentsToMoney(cents + 100);
+}
+
+function pddReferencePricePreview(rows) {
+  const centsList = [];
+  for (const row of rows || []) {
+    const explicit = String(row.single_price || '').trim();
+    const single = explicit || pddMoneyPlusOne(row.price);
+    const cents = pddMoneyToCents(single);
+    if (cents != null) centsList.push(cents);
+  }
+  if (centsList.length === 0) return '';
+  return pddCentsToMoney(Math.max(...centsList) + 100);
+}
+
+function stripPddSkuForbiddenChars(spec) {
+  return String(spec || '')
+    .replace(/[;；【】（），]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 const INVENTORY_STRATEGY_LABELS = {
   fixed_100: '固定预设 100 件',
@@ -112,7 +225,7 @@ function sortByPosition(list) {
 }
 
 /**
- * 在发生变更的平台内容区块标题旁展示醒目白话徽标（如「详情更新，待同步」）。
+ * 在发生变更的平台内容区块标题旁展示简洁「待更新」标签（悬停查看明细）。
  */
 function renderSectionUpdateTag(sectionChanges) {
   if (!Array.isArray(sectionChanges) || sectionChanges.length === 0) return null;
@@ -291,10 +404,26 @@ export function renderPlatformPacks({
     return attrs;
   }
 
+  let savedTbVideoFolder = '';
+  let tbVideoFolderDirty = false;
+
+  function buildDraftSavePayload(plat, draftObj) {
+    const out = { ...(draftObj || {}) };
+    if (plat !== 'tb') {
+      delete out.video_folder_name;
+    } else if (!tbVideoFolderDirty) {
+      // 未在本页手动改动视频目录时省略该键，避免全量保存覆盖视频空间标签页刚锁定的目录
+      delete out.video_folder_name;
+    } else {
+      out.video_folder_name = normalizeTbVideoFolder(out.video_folder_name || '');
+    }
+    return out;
+  }
+
   function ensureDraft(platform) {
     if (!draftState[platform]) {
       const existingPack = packCache[platform] || product?.packs?.[platform] || {};
-      draftState[platform] = {
+      const nextDraft = {
         shop_id: existingPack.shop_id || 'default',
         folder_name: existingPack.folder_name || '',
         category: existingPack.category || '',
@@ -318,22 +447,22 @@ export function renderPlatformPacks({
             ? { ...existingPack.sku_stocks }
             : {},
       };
+      if (platform === 'tb') {
+        const initVfolder = normalizeTbVideoFolder(
+          existingPack.video_folder_name || existingPack.pack?.video_folder_name || '',
+        );
+        nextDraft.video_folder_name = initVfolder;
+        savedTbVideoFolder = initVfolder;
+        tbVideoFolderDirty = false;
+      }
+      draftState[platform] = nextDraft;
     }
     return draftState[platform];
   }
 
   const root = el('div', { className: 'packs-root' });
 
-  function suggestNextVersionFolder(currentFolder) {
-    const clean = String(currentFolder || '').trim();
-    if (!clean) return 'v2';
-    const match = clean.match(/^(.*?)([ >/_-]*)v(\d+)$/i);
-    if (match) {
-      const nextNum = Number(match[3]) + 1;
-      return `${match[1]}${match[2]}v${nextNum}`;
-    }
-    return `${clean} > v2`;
-  }
+
 
   async function fetchPlatformData(platform) {
     loadingPack = true;
@@ -363,7 +492,7 @@ export function renderPlatformPacks({
           typeof rawCat === 'string'
             ? rawCat
             : (rawCat && typeof rawCat === 'object' ? (rawCat.path || rawCat.name || '') : '');
-        draftState[platform] = {
+        const nextDraftState = {
           shop_id:
             latest.draft?.shop_id ||
             resolvedPack?.shop_id ||
@@ -399,7 +528,22 @@ export function renderPlatformPacks({
             innerDraft.sku_stocks && typeof innerDraft.sku_stocks === 'object'
               ? { ...innerDraft.sku_stocks }
               : draftState[platform]?.sku_stocks || {},
+          ai_confirmed_patch:
+            innerDraft.ai_confirmed_patch && typeof innerDraft.ai_confirmed_patch === 'object'
+              ? innerDraft.ai_confirmed_patch
+              : null,
         };
+        if (platform === 'tb') {
+          const loadedVfolder = normalizeTbVideoFolder(
+            Object.prototype.hasOwnProperty.call(innerDraft, 'video_folder_name')
+              ? innerDraft.video_folder_name
+              : (packBody.video_folder_name ?? draftState[platform]?.video_folder_name ?? ''),
+          );
+          nextDraftState.video_folder_name = loadedVfolder;
+          savedTbVideoFolder = loadedVfolder;
+          tbVideoFolderDirty = false;
+        }
+        draftState[platform] = nextDraftState;
       }
       const currentDraft = ensureDraft(platform);
       const mappings = loadMappings
@@ -408,6 +552,9 @@ export function renderPlatformPacks({
             core_id: coreId,
             shop_id: currentDraft.shop_id,
             ...(currentDraft.folder_name ? { folder_name: currentDraft.folder_name } : {}),
+            ...(platform === 'tb' && currentDraft.video_folder_name
+              ? { video_folder_name: currentDraft.video_folder_name }
+              : {}),
           }).catch(() => [])
         : [];
       mappingCache[platform] = Array.isArray(mappings)
@@ -459,8 +606,13 @@ export function renderPlatformPacks({
         }
         savedDraftBySku = Boolean(skuCommit.savedDraft);
       }
-      if ((infoDirty || !savedDraftBySku) && onSaveDraft) {
-        await onSaveDraft(coreId, activePlatform, draft);
+      if ((infoDirty || tbVideoFolderDirty || !savedDraftBySku) && onSaveDraft) {
+        const draftPayload = buildDraftSavePayload(activePlatform, draft);
+        await onSaveDraft(coreId, activePlatform, draftPayload);
+        if (activePlatform === 'tb' && tbVideoFolderDirty) {
+          savedTbVideoFolder = draftPayload.video_folder_name || '';
+          tbVideoFolderDirty = false;
+        }
       }
       infoDirty = false;
       const compiled = await onCompilePack?.(coreId, activePlatform, draft);
@@ -565,7 +717,7 @@ export function renderPlatformPacks({
     draft.sku_prices = nextPrices;
     draft.sku_merchant_codes = nextCodes;
     draft.sku_stocks = nextStocks;
-    await onSaveDraft?.(coreId, plat, draft);
+    await onSaveDraft?.(coreId, plat, buildDraftSavePayload(plat, draft));
     packPendingByPlatform[plat] = true;
     activeFloatingSync?.();
   }
@@ -704,7 +856,7 @@ export function renderPlatformPacks({
       draft.sku_prices = nextPrices;
       draft.sku_merchant_codes = nextCodes;
       draft.sku_stocks = nextStocks;
-      await onSaveDraft?.(coreId, targetPlatform, draft);
+      await onSaveDraft?.(coreId, targetPlatform, buildDraftSavePayload(targetPlatform, draft));
     }
     return { filledSkus, filledFields };
   }
@@ -1443,8 +1595,9 @@ export function renderPlatformPacks({
       for (const r of skuRows) {
         if (isPdd) {
           const effSpec = String(r.display_name || r.spec || '').trim();
-          if (PDD_SKU_FORBIDDEN_CHAR_RE.test(effSpec)) {
-            skuMsg = `规格「${effSpec}」包含拼多多禁用字符【】（发布页会被拒绝清空），请移除【】后再保存`;
+          const forbiddenHits = pddSkuForbiddenHits(effSpec);
+          if (forbiddenHits.length > 0) {
+            skuMsg = `规格「${effSpec}」包含拼多多禁用字符${forbiddenHits.join('')}（发布页会被拒绝清空），请移除这些字符后再保存`;
             skuMsgTone = 'err';
             syncSkuFooter();
             return { ok: false, error: skuMsg };
@@ -1520,10 +1673,11 @@ export function renderPlatformPacks({
         origCodeEl.className = row.origMerchantCode ? 'ai-mono' : 'ai-sku-missing';
         const effSpec = String(row.display_name || row.spec || '').trim();
         specNameEl.textContent = effSpec;
-        const hasForbiddenBracket = isPdd && PDD_SKU_FORBIDDEN_CHAR_RE.test(effSpec);
+        const forbiddenHits = isPdd ? pddSkuForbiddenHits(effSpec) : [];
+        const hasForbiddenBracket = forbiddenHits.length > 0;
         const specTooLong = isPdd && effSpec.length > PDD_SKU_SPEC_MAX_LEN;
         const specErrParts = [];
-        if (hasForbiddenBracket) specErrParts.push('含禁用字符【】');
+        if (hasForbiddenBracket) specErrParts.push(`含禁用字符${forbiddenHits.join('')}`);
         if (specTooLong) specErrParts.push(`超20字上限 (${effSpec.length}/${PDD_SKU_SPEC_MAX_LEN})`);
         if (specErrParts.length > 0) {
           specLenWarnEl.style.display = '';
@@ -1533,7 +1687,7 @@ export function renderPlatformPacks({
           specLenWarnEl.textContent = '';
         }
         const missing = [];
-        if (hasForbiddenBracket) missing.push('含【】');
+        if (hasForbiddenBracket) missing.push(`含${forbiddenHits.join('')}`);
         if (specTooLong) missing.push(`规格超${PDD_SKU_SPEC_MAX_LEN}字`);
         const code = String(row.merchant_code || '').trim();
         if (!code || !MERCHANT_CODE_RE.test(code)) missing.push('编码');
@@ -1633,7 +1787,7 @@ export function renderPlatformPacks({
                       const dispInp = el('input', {
                         type: 'text',
                         className: 'dash-input dash-input-sm',
-                        placeholder: `不含【】且不超过 ${PDD_SKU_SPEC_MAX_LEN} 字`,
+                        placeholder: `去掉 ;；【】（）， 且不超过 ${PDD_SKU_SPEC_MAX_LEN} 字`,
                         value: row.display_name,
                         dataset: { packSkuField: 'display_name', skuSpec: row.spec },
                         onInput: (e) => {
@@ -1648,7 +1802,7 @@ export function renderPlatformPacks({
                       return el(
                         'label',
                         { className: 'ai-sku-field' },
-                        el('span', { className: 'ai-sku-field-label' }, `拼多多规格名 (不含【】· ≤${PDD_SKU_SPEC_MAX_LEN}字) *`),
+                        el('span', { className: 'ai-sku-field-label' }, `拼多多规格名 (不含 ;；【】（），· ≤${PDD_SKU_SPEC_MAX_LEN}字) *`),
                         dispInp,
                       );
                     })()
@@ -1701,7 +1855,7 @@ export function renderPlatformPacks({
                         type: 'text',
                         inputmode: 'decimal',
                         className: 'dash-input dash-input-sm dash-mono',
-                        placeholder: '选填',
+                        placeholder: '留空 = 拼单价 + 1',
                         value: row.single_price,
                         dataset: { packSkuField: 'single_price', skuSpec: row.spec },
                         onInput: (e) => {
@@ -1761,12 +1915,18 @@ export function renderPlatformPacks({
                     row.price ? `¥${row.price}` : '未填写',
                   ),
                 ),
-                isPdd && row.single_price
+                isPdd && (row.single_price || pddMoneyPlusOne(row.price))
                   ? el(
                       'div',
                       { className: 'packs-sku-ro-item' },
                       el('span', { className: 'packs-sku-ro-k' }, '单买价：'),
-                      el('span', { className: 'ai-mono' }, `¥${row.single_price}`),
+                      el(
+                        'span',
+                        { className: 'ai-mono' },
+                        row.single_price
+                          ? `¥${row.single_price}`
+                          : `¥${pddMoneyPlusOne(row.price)}（默认）`,
+                      ),
                     )
                   : null,
                 el(
@@ -1851,13 +2011,13 @@ export function renderPlatformPacks({
                   type: 'button',
                   className: 'dash-btn dash-btn-sm packs-strip-brackets-btn',
                   style: { marginLeft: 'auto' },
-                  title: '一键移除拼多多规格名中的禁用字符【】，改为空格分隔，确认后点击保存生效',
+                  title: '一键把拼多多规格名中的禁用字符 ;；【】（）， 改为空格，确认后点击保存生效',
                   onClick: () => {
                     let changed = 0;
                     for (const item of displayNameInputs) {
                       const raw = String(item.row.display_name || item.row.spec || '');
                       if (!PDD_SKU_FORBIDDEN_CHAR_RE.test(raw)) continue;
-                      const cleaned = raw.replace(/【/g, ' ').replace(/】/g, ' ').replace(/\s+/g, ' ').trim();
+                      const cleaned = stripPddSkuForbiddenChars(raw);
                       item.row.display_name = cleaned;
                       item.input.value = cleaned;
                       item.updateRow();
@@ -1870,7 +2030,7 @@ export function renderPlatformPacks({
                     }
                   },
                 },
-                '一键去除【】',
+                '一键去除禁用字符',
               )
             : null,
           editable && skuRows.length > 0
@@ -1896,6 +2056,15 @@ export function renderPlatformPacks({
               )
             : null,
         ),
+        isPdd
+          ? el(
+              'div',
+              { className: 'dash-muted', style: { fontSize: '12px', margin: '4px 0 8px' } },
+              `拼多多默认定价：单买价 = 拼单价 + 1；商品参考价 = 最高单买价 + 1${
+                pddReferencePricePreview(skuRows) ? `（当前 ¥${pddReferencePricePreview(skuRows)}）` : ''
+              }`,
+            )
+          : null,
         skuRows.length === 0
           ? el('div', { className: 'dash-empty', style: { padding: '14px' } }, '当前商品暂无启用中的 SKU。')
           : el(
@@ -2115,126 +2284,6 @@ export function renderPlatformPacks({
     );
   }
 
-  function renderPlatformAlertBanner(platInfo, syncStatus, pendingState, { isEditMode }) {
-    if (!pendingState?.needsSync) return null;
-    const { uploadNeedsSync, packNeedsSync, materialStale, publishStale, changes, badgeText } = pendingState;
-
-    // 已上传场景下，优先展示实际落后的阶段记录（避免仅发布页落后时误显示已同步的素材上传记录）
-    let lastUp = null;
-    if (uploadNeedsSync && syncStatus) {
-      lastUp = syncStatus.last_upload || null;
-      if (!materialStale && publishStale && syncStatus.last_publish_upload) {
-        lastUp = syncStatus.last_publish_upload;
-      } else if (materialStale && !publishStale && syncStatus.last_material_upload) {
-        lastUp = syncStatus.last_material_upload;
-      } else if (
-        materialStale &&
-        publishStale &&
-        syncStatus.last_material_upload &&
-        syncStatus.last_publish_upload
-      ) {
-        const matTs = String(syncStatus.last_material_upload.created_at || '');
-        const pubTs = String(syncStatus.last_publish_upload.created_at || '');
-        lastUp = matTs && pubTs && matTs <= pubTs ? syncStatus.last_material_upload : syncStatus.last_publish_upload;
-      }
-    }
-    const lastTime = formatUploadTime(lastUp?.created_at);
-    const lastTypeLabel = lastUp?.upload_type_label || UPLOAD_TYPE_LABELS[lastUp?.upload_type] || '上传';
-    const lastLocation = [lastUp?.shop_name || lastUp?.shop_id, lastUp?.folder_name]
-      .filter((v) => v && String(v).trim())
-      .join(' / ');
-
-    const headline = uploadNeedsSync
-      ? `⚠ ${badgeText} · ${platInfo.label}`
-      : `⚠ ${badgeText} · ${platInfo.label}资料包`;
-
-    let guidance = '';
-    if (packNeedsSync) {
-      if (uploadNeedsSync) {
-        guidance = isEditMode
-          ? `原始资料已改，请先点底部「确认保存并生成 ${platInfo.label} 资料包」（已填价格、类目、商家编码会保留），再去 ${platInfo.label} 同步更新。`
-          : `原始资料已改，请先更新 ${platInfo.label} 资料包，再去 ${platInfo.label} 同步最新内容。`;
-      } else {
-        guidance = isEditMode
-          ? `原始资料已改，请点底部「确认保存并生成 ${platInfo.label} 资料包」同步最新内容（已填价格、类目、商家编码会保留）。`
-          : `原始资料已改，当前 ${platInfo.label} 资料包还是旧内容，请点击右侧按钮重新保存同步。`;
-      }
-    } else if (materialStale && publishStale) {
-      guidance = `请前往 ${platInfo.label} 素材空间补传变动素材，并在发布页同步更新。`;
-    } else if (materialStale) {
-      guidance = `请前往 ${platInfo.label} 素材空间补传或替换变动素材。`;
-    } else {
-      guidance = `请前往 ${platInfo.label} 发布页同步更新最新商品资料。`;
-    }
-
-    return el(
-      'div',
-      {
-        className: 'packs-upload-alert',
-        role: 'status',
-        dataset: { alert: uploadNeedsSync ? 'upload_update' : 'pack_update' },
-      },
-      el(
-        'div',
-        { className: 'packs-upload-alert-head' },
-        el('div', { className: 'packs-upload-alert-title' }, headline),
-        el(
-          'div',
-          { className: 'packs-upload-alert-tags' },
-          packNeedsSync
-            ? el('span', { className: 'dash-tag tag-danger' }, '资料包待更新')
-            : null,
-          materialStale
-            ? el('span', { className: 'dash-tag tag-sync-alert' }, '素材空间待补传')
-            : null,
-          publishStale
-            ? el('span', { className: 'dash-tag tag-sync-alert' }, '发布页待同步')
-            : null,
-        ),
-      ),
-      lastUp
-        ? el(
-            'div',
-            { className: 'packs-upload-alert-meta' },
-            `上次同步：${lastTime} · ${lastTypeLabel}`,
-            lastLocation ? ` · ${lastLocation}` : '',
-          )
-        : null,
-      changes.length > 0
-        ? el(
-            'div',
-            { className: 'packs-change-chips' },
-            ...changes.map((c) =>
-              el(
-                'span',
-                {
-                  className: `packs-change-chip ${c.scope === 'pack' ? 'is-pack' : 'is-core'}`,
-                },
-                el('span', { className: 'packs-change-dot', 'aria-hidden': 'true' }),
-                String(c.label || '').trim() || findChangeShortLabel(c) || '原始资料已更新',
-              ),
-            ),
-          )
-        : null,
-      el(
-        'div',
-        { className: 'packs-upload-alert-foot' },
-        el('div', { className: 'packs-upload-alert-hint' }, guidance),
-        !isEditMode && packNeedsSync
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-sm packs-alert-cta-btn',
-                onClick: () => switchMode('edit', activePlatform),
-              },
-              '去更新资料包 →',
-            )
-          : null,
-      ),
-    );
-  }
-
   function renderUploadHistorySection(platInfo, uploads, pendingState, currentCoreRev) {
     const list = Array.isArray(uploads) ? uploads : [];
     const visibleList = uploadsShowAll ? list : list.slice(0, 5);
@@ -2251,9 +2300,9 @@ export function renderPlatformPacks({
           { className: 'packs-section-title-wrap' },
           el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `平台上传记录 (${list.length})`),
           pendingState.uploadNeedsSync
-            ? el('span', { className: 'dash-tag tag-sync-alert' }, '待同步更新')
+            ? el('span', { className: 'dash-tag tag-sync-alert', title: pendingState.summaryText }, '待更新')
             : pendingState.packNeedsSync
-              ? el('span', { className: 'dash-tag tag-danger' }, '资料包待更新')
+              ? el('span', { className: 'dash-tag tag-sync-alert', title: pendingState.summaryText }, '待更新')
               : pendingState.hasUploaded
                 ? el('span', { className: 'dash-tag tag-ok' }, '已同步最新资料')
                 : el('span', { className: 'dash-tag' }, '尚未上传'),
@@ -2413,7 +2462,7 @@ export function renderPlatformPacks({
             code: 'pdd_sku_spec_forbidden_chars',
             sku_id: sid,
             spec: effSpec,
-            message: `SKU 规格名「${effSpec}」包含拼多多禁用字符【】（发布页录入会被拒绝清空），请移除【】`,
+            message: `SKU 规格名「${effSpec}」包含拼多多禁用字符${pddSkuForbiddenHits(effSpec).join('')}（发布页录入会被拒绝清空），请移除这些字符`,
           });
         }
         if (
@@ -2437,12 +2486,35 @@ export function renderPlatformPacks({
     const infoSectionChanges = filterSectionChanges(activePending.changes, 'info');
     const mainSkuSectionChanges = filterSectionChanges(activePending.changes, 'main_and_sku');
     const detailSectionChanges = filterSectionChanges(activePending.changes, 'detail_images');
+    const isTbPlatform = activePlatform === 'tb';
     const folderName =
       draft.folder_name ||
       packInner?.folder_name ||
       pack?.folder_name ||
       pack?.material_folder ||
       `${product?.specific_model || product?.model_code || coreId}`;
+    const videoFolderName = isTbPlatform
+      ? normalizeTbVideoFolder(draft.video_folder_name || '')
+      : '';
+    const tbSpaceReadiness = isTbPlatform
+      ? summarizeTbSpaceReadiness(packInner, product, mappings)
+      : null;
+    const tbHasVideo = Boolean(tbSpaceReadiness && tbSpaceReadiness.video.total > 0);
+    const tbImageSync = isTbPlatform ? syncStatus?.spaces?.image || null : null;
+    const tbVideoSync = isTbPlatform ? syncStatus?.spaces?.video || null : null;
+    const tbImageReady = Boolean(
+      tbSpaceReadiness &&
+        tbSpaceReadiness.image.total > 0 &&
+        tbSpaceReadiness.image.uploaded === tbSpaceReadiness.image.total &&
+        !tbImageSync?.stale &&
+        !tbImageSync?.partial,
+    );
+    const tbVideoReady = Boolean(
+      tbHasVideo &&
+        tbSpaceReadiness.video.uploaded === tbSpaceReadiness.video.total &&
+        !tbVideoSync?.stale &&
+        !tbVideoSync?.partial,
+    );
 
     let pddPriceHelper = null;
     let categoryField = null;
@@ -2547,8 +2619,6 @@ export function renderPlatformPacks({
 
         noticeEl,
 
-        renderPlatformAlertBanner(platInfo, syncStatus, activePending, { isEditMode }),
-
         // 顶部工作区栏：浏览态展示「编辑」入口；编辑态展示返回浏览 + AI 规范预整理
         // 单行极简操作栏（合并状态、目录、两阶段入口与编辑/AI 动作，告别双卡堆叠与重复文案）
         el(
@@ -2608,13 +2678,55 @@ export function renderPlatformPacks({
                     `已上传 ${activePending.uploadCount} 次`,
                   )
                 : null,
+            ...(isTbPlatform && tbSpaceReadiness
+              ? [
+                  tbSpaceReadiness.image.total > 0
+                    ? el(
+                        'span',
+                        {
+                          className: `dash-tag ${tbImageReady ? 'tag-ok' : (tbImageSync?.stale || tbImageSync?.partial ? 'tag-sync-alert' : '')}`,
+                          title: `千牛图片空间目录：${folderName || '未设置'}`,
+                          dataset: { spaceBadge: 'image' },
+                        },
+                        tbImageReady
+                          ? `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} ✓`
+                          : `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} 待传`,
+                      )
+                    : null,
+                  tbHasVideo
+                    ? el(
+                        'span',
+                        {
+                          className: `dash-tag ${tbVideoReady ? 'tag-ok' : (tbVideoSync?.stale || tbVideoSync?.partial ? 'tag-sync-alert' : '')}`,
+                          title: `千牛视频空间目录：${videoFolderName || '未锁定（前往视频空间锁定）'}`,
+                          dataset: { spaceBadge: 'video' },
+                        },
+                        tbVideoReady
+                          ? `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} ✓`
+                          : `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} 待传`,
+                      )
+                    : el(
+                        'span',
+                        {
+                          className: 'dash-tag',
+                          title: '当前商品暂无视频素材',
+                          dataset: { spaceBadge: 'video' },
+                        },
+                        '无视频',
+                      ),
+                ]
+              : []),
             ...(isEditMode
               ? [
                   el('input', {
                     type: 'text',
                     className: 'dash-input dash-input-sm packs-folder-input',
-                    placeholder: '核心素材目录，如 示例品牌 > BCT0208 > v2',
-                    title: '该商品在平台图片/素材空间的核心目录（支持多级路径；素材空间页点击「锁定当前目录」也会自动同步到此）',
+                    placeholder: isTbPlatform
+                      ? '图片目录，如 示例品牌 > BCT0208'
+                      : '核心素材目录，如 示例品牌 > BCT0208',
+                    title: isTbPlatform
+                      ? '该商品在千牛图片空间的目录（支持多级路径；图片空间点「锁定当前目录」会自动同步到此）'
+                      : '该商品在平台图片/素材空间的核心目录（支持多级路径；素材空间页点击「锁定当前目录」也会自动同步到此）',
                     value: draft.folder_name || folderName || '',
                     onInput: (e) => {
                       draft.folder_name = e.target.value;
@@ -2625,36 +2737,84 @@ export function renderPlatformPacks({
                       await fetchPlatformData(activePlatform);
                     },
                   }),
-                  el(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dash-btn dash-btn-sm',
-                      title: '针对已发布商品：将核心素材目录切换为下一版本目录（如 > v2），实现与旧版映射完全隔离',
-                      onClick: async () => {
-                        const nextFolder = suggestNextVersionFolder(draft.folder_name || folderName);
-                        draft.folder_name = nextFolder;
-                        await onSaveDraft?.(coreId, activePlatform, { folder_name: nextFolder });
-                        notice = {
-                          tone: 'ok',
-                          text: `已将核心素材目录切换为「${nextFolder}」，在素材空间进入该目录并点「锁定当前目录」即可独立上传新版素材`,
-                        };
-                        await fetchPlatformData(activePlatform);
-                      },
-                    },
-                    '切换 v2 目录',
-                  ),
+                  isTbPlatform
+                    ? el('input', {
+                        type: 'text',
+                        className: 'dash-input dash-input-sm packs-video-folder-input',
+                        maxLength: TB_VIDEO_FOLDER_MAX_LEN,
+                        placeholder: '视频目录（单层，≤30字，留空待锁定）',
+                        title: `该商品在千牛视频空间的独立单层分组名（≤${TB_VIDEO_FOLDER_MAX_LEN}字；视频空间点「锁定当前目录」会自动同步到此，与图片目录互不覆盖）`,
+                        value: draft.video_folder_name || '',
+                        dataset: { field: 'video_folder_name' },
+                        onInput: (e) => {
+                          draft.video_folder_name = e.target.value;
+                          tbVideoFolderDirty = true;
+                          infoDirty = true;
+                        },
+                        onBlur: async () => {
+                          const normalized = normalizeTbVideoFolder(draft.video_folder_name || '');
+                          draft.video_folder_name = normalized;
+                          if (normalized === savedTbVideoFolder) {
+                            tbVideoFolderDirty = false;
+                            return;
+                          }
+                          await onSaveDraft?.(coreId, activePlatform, { video_folder_name: normalized });
+                          savedTbVideoFolder = normalized;
+                          tbVideoFolderDirty = false;
+                          // 仅刷新远端映射，避免整包重载覆盖当前正在编辑的标题/属性/SKU 草稿
+                          if (loadMappings) {
+                            const nextMaps = await loadMappings({
+                              platform: activePlatform,
+                              core_id: coreId,
+                              shop_id: draft.shop_id,
+                              ...(draft.folder_name ? { folder_name: draft.folder_name } : {}),
+                              ...(normalized ? { video_folder_name: normalized } : {}),
+                            }).catch(() => null);
+                            if (nextMaps !== null) {
+                              mappingCache[activePlatform] = Array.isArray(nextMaps)
+                                ? nextMaps
+                                : nextMaps?.items || nextMaps?.mappings || [];
+                              render();
+                            }
+                          }
+                        },
+                      })
+                    : null,
                 ]
-              : [
-                  el(
-                    'span',
-                    {
-                      className: 'packs-folder-readonly dash-mono',
-                      title: `核心素材目录：${folderName}`,
-                    },
-                    folderName,
-                  ),
-                ]),
+              : isTbPlatform
+                ? [
+                    el(
+                      'span',
+                      {
+                        className: 'packs-folder-readonly dash-mono',
+                        title: `千牛图片空间目录：${folderName}`,
+                      },
+                      `图: ${folderName}`,
+                    ),
+                    el(
+                      'span',
+                      {
+                        className: 'packs-folder-readonly dash-mono',
+                        title: videoFolderName
+                          ? `千牛视频空间目录：${videoFolderName}`
+                          : tbHasVideo
+                            ? '尚未锁定视频空间分组（打开视频空间后点击「锁定当前目录」写入）'
+                            : '当前商品暂无视频素材',
+                        dataset: { folderReadonly: 'video' },
+                      },
+                      `视: ${videoFolderName || (tbHasVideo ? '待锁定' : '无')}`,
+                    ),
+                  ]
+                : [
+                    el(
+                      'span',
+                      {
+                        className: 'packs-folder-readonly dash-mono',
+                        title: `核心素材目录：${folderName}`,
+                      },
+                      folderName,
+                    ),
+                  ]),
           ),
           el(
             'div',
@@ -2698,20 +2858,59 @@ export function renderPlatformPacks({
                     : null,
                 ]
               : [
-                  el(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dash-btn dash-btn-sm',
-                      title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
-                      onClick: () => {
-                        const base = platInfo.materialSpace;
-                        const sep = base.includes('?') ? '&' : '?';
-                        onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
-                      },
-                    },
-                    '素材空间上传',
-                  ),
+                  ...(isTbPlatform && platInfo.videoSpace
+                    ? [
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm',
+                            title: '打开千牛图片空间上传本商品图片素材',
+                            dataset: { action: 'upload_images' },
+                            onClick: () => {
+                              const base = platInfo.materialSpace;
+                              const sep = base.includes('?') ? '&' : '?';
+                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                            },
+                          },
+                          '上传图片',
+                        ),
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm',
+                            disabled: !tbHasVideo,
+                            title: tbHasVideo
+                              ? '打开千牛视频空间上传本商品视频素材'
+                              : '当前商品暂无视频素材',
+                            dataset: { action: 'upload_videos' },
+                            onClick: () => {
+                              if (!tbHasVideo) return;
+                              const base = platInfo.videoSpace;
+                              const sep = base.includes('?') ? '&' : '?';
+                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                            },
+                          },
+                          '上传视频',
+                        ),
+                      ]
+                    : [
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm',
+                            title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
+                            onClick: () => {
+                              const base = platInfo.materialSpace;
+                              const sep = base.includes('?') ? '&' : '?';
+                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                            },
+                          },
+                          '素材空间上传',
+                        ),
+                      ]),
                   el(
                     'button',
                     {
@@ -2844,7 +3043,13 @@ export function renderPlatformPacks({
                       el(
                         'tr',
                         null,
-                        el('td', null, m.role || '—'),
+                        el(
+                          'td',
+                          null,
+                          isTbPlatform && (m.media_scope === 'video' || m.media_scope === 'image')
+                            ? `${m.role || '—'} (${m.media_scope === 'video' ? '视频' : '图片'})`
+                            : (m.role || '—'),
+                        ),
                         el('td', { className: 'dash-mono' }, String(m.local_sha256 || m.sha256 || '').slice(0, 10)),
                         el('td', { className: 'dash-mono' }, m.folder_name || '—'),
                         el('td', { className: 'dash-mono' }, m.remote_id || m.remote_name || '已上传'),

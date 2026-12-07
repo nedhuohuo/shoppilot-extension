@@ -4,6 +4,8 @@
  * 纯 ES 模块：无 Chrome 运行时依赖、无全局副作用、严禁使用 innerHTML。
  */
 
+import { isVideoAssetItem } from './adapters/base_adapter.js';
+
 export const READINESS_STATUS = Object.freeze({
   UNSELECTED: 'unselected',
   LOADING: 'loading',
@@ -79,7 +81,7 @@ function emptyGroups() {
 }
 
 /**
- * 统计资料包中 allMaterials 在素材空间映射表中的就绪数量（含按发布动作分组与按角色的缺失明细）。
+ * 统计资料包中 allMaterials 在素材空间映射表中的就绪数量（含按发布动作分组、按空间分组与按角色的缺失明细）。
  */
 export function computeMaterialReadiness(pack, mappingsBySha) {
   const materials = Array.isArray(pack?.allMaterials) ? pack.allMaterials : [];
@@ -91,6 +93,10 @@ export function computeMaterialReadiness(pack, mappingsBySha) {
         : () => false;
 
   const groups = emptyGroups();
+  const spaces = {
+    image: { ready: 0, total: 0, missing: 0 },
+    video: { ready: 0, total: 0, missing: 0 },
+  };
   const missingByRole = {};
   let ready = 0;
   for (const item of materials) {
@@ -98,12 +104,16 @@ export function computeMaterialReadiness(pack, mappingsBySha) {
     const role = String(item?.role || 'main');
     const groupKey = ROLE_GROUP[role] || 'images';
     const group = groups[groupKey];
+    const space = (item?.isVideo === true || isVideoAssetItem(item)) ? spaces.video : spaces.image;
     group.total += 1;
+    space.total += 1;
     if (sha && hasSha(sha)) {
       ready += 1;
       group.ready += 1;
+      space.ready += 1;
     } else {
       group.missing += 1;
+      space.missing += 1;
       missingByRole[role] = (missingByRole[role] || 0) + 1;
     }
   }
@@ -113,6 +123,7 @@ export function computeMaterialReadiness(pack, mappingsBySha) {
     total,
     missing: Math.max(0, total - ready),
     groups,
+    spaces,
     missingByRole,
   };
 }
@@ -129,7 +140,19 @@ export function formatMissingRoles(missingByRole) {
   return keys.map((k) => `${MATERIAL_ROLE_LABELS[k] || k} ${src[k]}`).join('、');
 }
 
-const ROOT_FOLDER_NAMES = new Set(['', '默认', '默认文件夹', '默认目录', '全部文件', '全部图片', '全部素材', '根目录']);
+const ROOT_FOLDER_NAMES = new Set([
+  '',
+  '默认',
+  '默认文件夹',
+  '默认目录',
+  '全部文件',
+  '全部图片',
+  '全部素材',
+  '全部视频',
+  '未分组',
+  '根目录',
+  '回收站',
+]);
 
 /**
  * 商品专属素材目录是否可用于「按目录 + 文件名」兜底匹配（非空、非根目录、非自动占位名）。
@@ -272,12 +295,20 @@ export function resolvePublishReadiness({
   }
 
   if (counts.missing > 0) {
+    const imagesFolderMatchable = isMatchableFolder(pack?.folderName);
+    const videosFolderMatchable = isMatchableFolder(pack?.videoFolderName || pack?.folderName);
+    // 仅当存在缺失项的空间其目标目录均可匹配时，整体才提示「选图时按文件名匹配」
+    const missingSpacesMatchable =
+      (counts.spaces.image.missing === 0 || imagesFolderMatchable) &&
+      (counts.spaces.video.missing === 0 || videosFolderMatchable);
     return {
       status: READINESS_STATUS.MATERIALS_PARTIAL,
       hasPack: true,
       materialsReady: false,
       ...counts,
-      folderMatchable: isMatchableFolder(pack?.folderName),
+      folderMatchable: missingSpacesMatchable,
+      imagesFolderMatchable,
+      videosFolderMatchable,
       ...baseFlags,
       errorMessage: '',
     };
@@ -311,12 +342,14 @@ export function getPublishActionStates(readiness) {
   const usable =
     hasPack &&
     (r.status === READINESS_STATUS.READY || r.status === READINESS_STATUS.MATERIALS_PARTIAL);
-  const folderFallback = r.status === READINESS_STATUS.MATERIALS_PARTIAL && Boolean(r.folderMatchable);
+  const isPartial = r.status === READINESS_STATUS.MATERIALS_PARTIAL;
+  const imagesFolderFallback = isPartial && Boolean(r.imagesFolderMatchable);
+  const videosFolderFallback = isPartial && Boolean(r.videosFolderMatchable);
   const groups = r.groups || emptyGroups();
-  const groupReady = (g) =>
-    usable && Number(g?.total) > 0 && (Number(g?.missing) === 0 || folderFallback);
-  const imagesDisabled = blocked || !groupReady(groups.images);
-  const videosDisabled = blocked || !groupReady(groups.videos);
+  const groupReady = (g, allowFallback) =>
+    usable && Number(g?.total) > 0 && (Number(g?.missing) === 0 || allowFallback);
+  const imagesDisabled = blocked || !groupReady(groups.images, imagesFolderFallback);
+  const videosDisabled = blocked || !groupReady(groups.videos, videosFolderFallback);
 
   return {
     basic: blocked || !hasPack,
@@ -329,12 +362,23 @@ export function getPublishActionStates(readiness) {
   };
 }
 
+function findMissingTargetSpace(readiness) {
+  const spaces = readiness?.spaces;
+  const imgMissing = Number(spaces?.image?.missing || 0);
+  const vidMissing = Number(spaces?.video?.missing || 0);
+  return vidMissing > 0 && imgMissing === 0 ? 'video' : 'image';
+}
+
 /**
  * 构建中段状态胶囊（readiness pill）的纯数据规格。
  */
-export function buildReadinessBadgeSpec(readiness, { platformLabel = '' } = {}) {
+export function buildReadinessBadgeSpec(readiness, { platformLabel = '', hasVideoSpace = false } = {}) {
   const r = readiness || {};
   const label = String(platformLabel || '').trim();
+  const targetSpace = findMissingTargetSpace(r);
+  const spaceActionText = hasVideoSpace
+    ? (targetSpace === 'video' ? '去视频空间上传' : '去图片空间上传')
+    : '去上传';
 
   switch (r.status) {
     case READINESS_STATUS.UNSELECTED:
@@ -388,9 +432,13 @@ export function buildReadinessBadgeSpec(readiness, { platformLabel = '' } = {}) 
       return {
         kind: 'button',
         tone: 'warn',
-        text: `素材未上传 0/${r.total}（仅可填基础/SKU）· 去上传`,
+        text: `素材未上传 0/${r.total}（仅可填基础/SKU）· ${spaceActionText}`,
         action: 'open_material_space',
-        title: '点击新标签打开素材空间上传缺失素材（不影响先用 ①② 填充基础信息和 SKU）',
+        targetSpace,
+        title:
+          hasVideoSpace && targetSpace === 'video'
+            ? '点击新标签打开视频空间上传缺失视频（不影响先用 ①② 填充基础信息和 SKU）'
+            : '点击新标签打开素材空间上传缺失素材（不影响先用 ①② 填充基础信息和 SKU）',
       };
     case READINESS_STATUS.MATERIALS_PARTIAL: {
       const groups = r.groups || emptyGroups();
@@ -403,7 +451,8 @@ export function buildReadinessBadgeSpec(readiness, { platformLabel = '' } = {}) 
           tone: 'warn',
           text: `缺 ${r.missing}/${r.total} 项上传记录${missingText ? `（${missingText}）` : ''} · 选图时按文件名匹配`,
           action: 'open_material_space',
-          title: `本地未记录上传：${missingText || `${r.missing} 项`}。若已在素材空间商品目录中上传，③/④ 会在该目录内按文件名匹配并自动补记；若确实未上传，点击打开素材空间补传`,
+          targetSpace,
+          title: `本地未记录上传：${missingText || `${r.missing} 项`}。若已在${hasVideoSpace && targetSpace === 'video' ? '视频空间' : '素材空间'}商品目录中上传，③/④ 会在该目录内按文件名匹配并自动补记；若确实未上传，点击打开${hasVideoSpace && targetSpace === 'video' ? '视频空间' : (hasVideoSpace ? '图片空间' : '素材空间')}补传`,
         };
       }
       const usableSteps = ['①②', imagesOk ? '③ 空间选图' : '', videosOk ? '④ 空间视频' : '']
@@ -412,9 +461,10 @@ export function buildReadinessBadgeSpec(readiness, { platformLabel = '' } = {}) 
       return {
         kind: 'button',
         tone: 'warn',
-        text: `缺 ${r.missing}/${r.total} 项未传${missingText ? `（${missingText}）` : ''} · 去上传`,
+        text: `缺 ${r.missing}/${r.total} 项未传${missingText ? `（${missingText}）` : ''} · ${spaceActionText}`,
         action: 'open_material_space',
-        title: `未上传：${missingText || `${r.missing} 项`}。当前可用：${usableSteps}；点击新标签打开素材空间补传缺失素材`,
+        targetSpace,
+        title: `未上传：${missingText || `${r.missing} 项`}。当前可用：${usableSteps}；点击新标签打开${hasVideoSpace && targetSpace === 'video' ? '视频空间' : (hasVideoSpace ? '图片空间' : '素材空间')}补传缺失素材`,
       };
     }
     case READINESS_STATUS.READY:
@@ -503,15 +553,18 @@ export function getTopBadgeSpec(readiness, { listingStateLabel = '发布页', ri
 export function renderReadinessPill(
   el,
   readiness,
-  { platformLabel = '', onRetry, onOpenDashboard, onOpenMaterialSpace } = {},
+  { platformLabel = '', hasVideoSpace = false, onRetry, onOpenDashboard, onOpenMaterialSpace } = {},
 ) {
-  const spec = buildReadinessBadgeSpec(readiness, { platformLabel });
+  const spec = buildReadinessBadgeSpec(readiness, { platformLabel, hasVideoSpace });
   const toneClass = spec.tone && spec.tone !== 'neutral' ? ` ${spec.tone}` : '';
   const attrs = {
     className: `sp-pub-pill${toneClass}`,
     'data-role': 'readiness-pill',
     'data-readiness-state': String(readiness?.status || READINESS_STATUS.UNSELECTED),
   };
+  if (spec.targetSpace) {
+    attrs['data-target-space'] = spec.targetSpace;
+  }
   if (spec.title) {
     attrs.title = spec.title;
   }
@@ -522,7 +575,7 @@ export function renderReadinessPill(
     } else if (spec.action === 'open_dashboard' && typeof onOpenDashboard === 'function') {
       attrs.onClick = onOpenDashboard;
     } else if (spec.action === 'open_material_space' && typeof onOpenMaterialSpace === 'function') {
-      attrs.onClick = onOpenMaterialSpace;
+      attrs.onClick = () => onOpenMaterialSpace(spec.targetSpace || 'image');
     }
   }
   return el(spec.kind, attrs, spec.text);

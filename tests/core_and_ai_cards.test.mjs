@@ -2233,7 +2233,7 @@ test('ai_chat: supports image attachments, FIFO queue sending while busy, and pr
   }
 });
 
-test('platform_packs: shows core-staleness banner when product.revision > pack.core_revision and switches folder to v2', async () => {
+test('platform_packs: shows core-staleness banner when product.revision > pack.core_revision and edits folder manually (v2 button removed)', async () => {
   const shim = installDomShim();
   try {
     let savedDraft = null;
@@ -2277,16 +2277,21 @@ test('platform_packs: shows core-staleness banner when product.revision > pack.c
     });
 
     await new Promise((r) => setTimeout(r, 20));
-    assert.ok(root.textContent.includes('资料更新，待同步'), '应显示直白的待同步提示');
+    assert.ok(root.textContent.includes('待更新'), '应显示简洁的待更新标签');
+    assert.equal(root.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0, '不应渲染大面积提醒横幅');
     assert.equal(root.textContent.includes('r4 > r2'), false, '不应向用户暴露内部 rN 版本号');
     assert.equal(mappingQueries[0]?.folder_name, '示例品牌 > 示例品牌车前包BCT0208', '加载映射应携带当前核心目录');
 
     const v2Btn = root.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '切换 v2 目录')[0];
-    assert.ok(v2Btn, '应提供「切换 v2 目录」按钮');
-    v2Btn.click();
-    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(v2Btn, undefined, '已移除「切换 v2 目录」按钮');
 
-    assert.equal(savedDraft?.patch?.folder_name, '示例品牌 > 示例品牌车前包BCT0208 > v2');
+    const folderInput = root.findAll((n) => n.tagName === 'INPUT' && String(n.className || '').includes('packs-folder-input'))[0];
+    assert.ok(folderInput, '应保留手动编辑目录输入框');
+    folderInput.value = '示例品牌 > BCT0208-新款';
+    folderInput.dispatchEvent({ type: 'input', target: folderInput });
+    folderInput.dispatchEvent({ type: 'blur', target: folderInput });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(savedDraft?.patch?.folder_name, '示例品牌 > BCT0208-新款');
   } finally {
     shim.restore();
   }
@@ -4031,37 +4036,30 @@ test('platform_packs: renders per-platform update badges, detailed upload update
     });
     await new Promise((r) => setTimeout(r, 25));
 
-    // 1. 三平台子标签徽标：PDD 展示白话变更待同步标签，TB 展示「已上传(2)」，JD 展示「未生成」
+    // 1. 三平台子标签徽标：PDD 展示简洁「待更新」标签，TB 展示「已上传(2)」，JD 展示「未生成」
     const subtabs = root.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'));
     assert.equal(subtabs.length, 3);
     assert.match(subtabs[0].textContent, /拼多多/);
-    assert.match(subtabs[0].textContent, /标题更新等 3 项，待同步/);
+    assert.match(subtabs[0].textContent, /待更新/);
     assert.match(subtabs[1].textContent, /淘宝/);
     assert.match(subtabs[1].textContent, /已上传\(2\)/);
     assert.match(subtabs[2].textContent, /京东/);
     assert.match(subtabs[2].textContent, /未生成/);
 
-    // 2. 顶部提醒横幅列出白话标题、上次同步信息、两阶段标签与全部变动项（不出现内部 rN/基线黑话）
-    const alertBox = root.findAll((n) => String(n.className || '').includes('packs-upload-alert'))[0];
-    assert.ok(alertBox, '存在上传后更新时应渲染顶部提醒横幅');
-    assert.match(alertBox.textContent, /标题更新等 3 项，待同步/);
-    assert.match(alertBox.textContent, /素材空间待补传/);
-    assert.match(alertBox.textContent, /发布页待同步/);
-    assert.match(alertBox.textContent, /商品标题已修改/);
-    assert.match(alertBox.textContent, /详情图变更（新增 1）/);
-    assert.match(alertBox.textContent, /SKU 售价已调整（1 项）/);
-    assert.equal(/基线 r\d+/.test(alertBox.textContent), false, '不应暴露内部基线修订号');
+    // 2. 不渲染大面积黄色提醒横幅，变动通过紧凑「待更新」标签展示
+    assert.equal(root.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0);
 
-    // 2b. 详情图分区标题也应高亮并展示「详情更新，待同步」
+    // 2b. 详情图分区标题也应高亮并展示「待更新」（悬停 title 保留明细）
     const detailSection = root.findAll((n) => n.dataset?.section === 'detail_images')[0];
     assert.ok(detailSection, '应渲染详情图分区');
     assert.ok(String(detailSection.className || '').includes('has-update-alert'));
-    assert.match(detailSection.textContent, /详情更新，待同步/);
+    assert.match(detailSection.textContent, /待更新/);
 
     // 3. 平台上传记录表默认展示最近 5 条，点击「展开全部 (6)」显示全部 6 条
     const historyCard = root.findAll((n) => n.dataset?.card === 'upload_history')[0];
     assert.ok(historyCard, '应渲染平台上传记录卡片');
     assert.match(historyCard.textContent, /平台上传记录 \(6\)/);
+    assert.match(historyCard.textContent, /待更新/);
     const initialRows = historyCard.findAll((n) => n.tagName === 'TBODY')[0].findAll((n) => n.tagName === 'TR');
     assert.equal(initialRows.length, 5);
 
@@ -4074,7 +4072,7 @@ test('platform_packs: renders per-platform update badges, detailed upload update
       .findAll((n) => n.tagName === 'TR');
     assert.equal(expandedRows.length, 6);
 
-    // 4. 切换至已同步的 TB 子页后不应出现更新提醒横幅，且 onSyncStatusLoaded 回调正常通知上层刷新顶栏徽标
+    // 4. 切换至已同步的 TB 子页后，onSyncStatusLoaded 回调正常通知上层刷新顶栏徽标
     const tbTab = root.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'))[1];
     tbTab.click();
     await new Promise((r) => setTimeout(r, 25));
@@ -4082,7 +4080,7 @@ test('platform_packs: renders per-platform update badges, detailed upload update
     assert.ok(syncLoadedCalls.some((c) => c.plat === 'pdd' && c.needs_update === true));
     assert.ok(syncLoadedCalls.some((c) => c.plat === 'tb' && c.needs_update === false));
 
-    // 5. 仅发布页落后时（素材空间已同步 r3，发布页仍停留在 r1），横幅锚点必须展示 r1 的发布页记录而非已同步的 r3 素材上传记录
+    // 5. 仅发布页落后时，无大面积横幅，但操作栏与子标签展示「待更新」且不暴露 rN
     const publishOnlyStaleRoot = renderPlatformPacks({
       product: {
         ...prod,
@@ -4109,15 +4107,11 @@ test('platform_packs: renders per-platform update badges, detailed upload update
       loadMappings: async () => [],
     });
     await new Promise((r) => setTimeout(r, 20));
-    const staleAlertText = publishOnlyStaleRoot
-      .findAll((n) => String(n.className || '').includes('packs-upload-alert'))[0]
-      ?.textContent || '';
-    assert.match(staleAlertText, /标题更新，待同步/);
-    assert.match(staleAlertText, /发布页填充/);
-    assert.equal(/基线 r\d+/.test(staleAlertText), false, '不应暴露内部基线修订号');
+    assert.equal(publishOnlyStaleRoot.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0);
+    assert.match(publishOnlyStaleRoot.textContent, /待更新/);
+    assert.equal(/基线 r\d+/.test(publishOnlyStaleRoot.textContent), false, '不应暴露内部基线修订号');
 
-    // 6. 尚未上传过但原始详情图已更新（pack_stale）-> 子标签、横幅与详情区块均醒目提醒，并提供「去更新资料包」快捷按钮
-    let navigatedToEdit = false;
+    // 6. pack_stale 场景：子标签与详情区块展示简洁「待更新」，无大面积横幅
     const packStaleRoot = renderPlatformPacks({
       product: {
         ...prod,
@@ -4133,7 +4127,7 @@ test('platform_packs: renders per-platform update badges, detailed upload update
             pack_stale: true,
             material_stale: false,
             publish_stale: false,
-            badge_text: '详情更新，待同步',
+            badge_text: '待更新',
             summary_text: '原始资料有更新：详情图更新（新增 2）',
             changes: [],
             pack_changes: [
@@ -4146,24 +4140,229 @@ test('platform_packs: renders per-platform update badges, detailed upload update
       },
       initialPlatform: 'pdd',
       initialMode: 'view',
-      onNavigateMode: (plat, nextMode) => {
-        if (plat === 'pdd' && nextMode === 'edit') navigatedToEdit = true;
-      },
       loadLatestPack: async () => null,
       loadMappings: async () => [],
     });
     await new Promise((r) => setTimeout(r, 20));
     const pddSubtab = packStaleRoot.findAll((n) => n.tagName === 'BUTTON' && String(n.className || '').includes('packs-subtab'))[0];
-    assert.match(pddSubtab.textContent, /详情更新，待同步/);
-    const packAlert = packStaleRoot.findAll((n) => n.dataset?.alert === 'pack_update')[0];
-    assert.ok(packAlert, '未上传但资料包落后时也应渲染醒目横幅');
-    assert.match(packAlert.textContent, /详情更新，待同步/);
-    assert.match(packAlert.textContent, /详情图更新（新增 2）/);
-    assert.match(packAlert.textContent, /资料包待更新/);
-    const ctaBtn = packAlert.findAll((n) => n.tagName === 'BUTTON' && n.textContent.includes('去更新资料包'))[0];
-    assert.ok(ctaBtn, '浏览态资料包落后时应提供快捷更新按钮');
-    ctaBtn.click();
-    assert.equal(navigatedToEdit, true);
+    assert.match(pddSubtab.textContent, /待更新/);
+    assert.equal(packStaleRoot.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0);
+  } finally {
+    shim.restore();
+  }
+});
+
+test('platform_packs: Taobao dual-space buttons, badges, video_folder_name input, and 0-video disabled state', async () => {
+  const shim = installDomShim();
+  try {
+    const imgSha = '1'.repeat(64);
+    const vidSha = '2'.repeat(64);
+    const openedUrls = [];
+    const mappingQueries = [];
+    let savedDraft = null;
+
+    const rootWithVideo = renderPlatformPacks({
+      product: {
+        core_id: 'tb_dual_1',
+        title: '骑行车前包',
+        model_code: 'BCT0208',
+        revision: 2,
+        skus: [{ sku_id: 's1', spec: '黑色', merchant_code: 'BCT0208-BK', stock: 50, enabled: true }],
+        assets: [
+          { asset_id: 'a1', role: 'main', sha256: imgSha, filename: 'm1.png', disposition: 'use', mime_type: 'image/png' },
+          { asset_id: 'a2', role: 'video', sha256: vidSha, filename: 'v1.mp4', disposition: 'use', mime_type: 'video/mp4' },
+        ],
+      },
+      initialPlatform: 'tb',
+      initialMode: 'view',
+      loadLatestPack: async () => ({
+        pack: {
+          pack_id: 'pk_tb_1',
+          version: 1,
+          shop_id: 'tb-shop-1',
+          pack: {
+            core_revision: 2,
+            title: '骑行车前包',
+            folder_name: '犀牛漫步 > BCT0208',
+            video_folder_name: '骑行包视频',
+            skus: [{ sku_id: 's1', spec: '黑色', merchant_code: 'BCT0208-BK', price: '129.00', stock: 50 }],
+            media: {
+              main: [{ sha256: imgSha, role: 'main', filename: 'm1.png', mime_type: 'image/png' }],
+              sku: [],
+              detail: [],
+              video: [{ sha256: vidSha, role: 'video', filename: 'v1.mp4', mime_type: 'video/mp4' }],
+              supplement: [],
+            },
+          },
+        },
+        draft: { shop_id: 'tb-shop-1', draft: { folder_name: '犀牛漫步 > BCT0208', video_folder_name: '骑行包视频' } },
+        uploads: [],
+        sync_status: {
+          has_uploaded: true,
+          upload_count: 2,
+          needs_update: true,
+          pack_stale: false,
+          material_stale: true,
+          publish_stale: false,
+          badge_text: '视频更新，待同步',
+          summary_text: '上传后有更新：商品视频更新（新增 1）',
+          changes: [{ code: 'media_video', scope: 'core', category: 'media', short_label: '视频更新', label: '商品视频更新（新增 1）' }],
+          spaces: {
+            image: { status: 'synced', stale: false, partial: false },
+            video: { status: 'stale', stale: true, partial: false },
+          },
+        },
+      }),
+      loadMappings: async (q) => {
+        mappingQueries.push(q);
+        return [{ local_sha256: imgSha, role: 'main', folder_name: '犀牛漫步 > BCT0208', media_scope: 'image', remote_id: 'p1' }];
+      },
+      onOpenExternalUrl: (u) => openedUrls.push(u),
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(mappingQueries[0]?.folder_name, '犀牛漫步 > BCT0208');
+    assert.equal(mappingQueries[0]?.video_folder_name, '骑行包视频');
+
+    const imgBadge = rootWithVideo.findAll((n) => n.dataset?.spaceBadge === 'image')[0];
+    const vidBadge = rootWithVideo.findAll((n) => n.dataset?.spaceBadge === 'video')[0];
+    assert.equal(imgBadge?.textContent, '图片 1/1 ✓');
+    assert.equal(vidBadge?.textContent, '视频 0/1 待传');
+    assert.ok(rootWithVideo.textContent.includes('图: 犀牛漫步 > BCT0208'));
+    assert.ok(rootWithVideo.textContent.includes('视: 骑行包视频'));
+    assert.equal(rootWithVideo.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length, 0, '不应渲染顶部大面积提醒横幅');
+    assert.ok(rootWithVideo.textContent.includes('待更新'), '操作栏与子标签应展示简洁待更新标签');
+
+    const imgBtn = rootWithVideo.findAll((n) => n.dataset?.action === 'upload_images')[0];
+    const vidBtn = rootWithVideo.findAll((n) => n.dataset?.action === 'upload_videos')[0];
+    assert.ok(imgBtn && !imgBtn.disabled);
+    assert.ok(vidBtn && !vidBtn.disabled);
+    imgBtn.click();
+    vidBtn.click();
+    assert.equal(openedUrls[0], 'https://sucai.wangpu.taobao.com/?coreId=tb_dual_1');
+    assert.equal(openedUrls[1], 'https://qn.taobao.com/home.htm/sucai-video/home?coreId=tb_dual_1');
+
+    // 编辑态：提供独立 video_folder_name 输入框且无「切换 v2 目录」按钮
+    const editRoot = renderPlatformPacks({
+      product: {
+        core_id: 'tb_dual_edit',
+        title: '骑行车前包',
+        model_code: 'BCT0208',
+        revision: 1,
+        skus: [],
+        assets: [{ asset_id: 'a1', role: 'main', sha256: imgSha, filename: 'm1.png', disposition: 'use', mime_type: 'image/png' }],
+      },
+      initialPlatform: 'tb',
+      initialMode: 'edit',
+      loadLatestPack: async () => ({
+        pack: null,
+        draft: { shop_id: 'tb-shop-1', draft: { folder_name: '犀牛漫步 > BCT0208', video_folder_name: '' } },
+      }),
+      loadMappings: async () => [],
+      onSaveDraft: async (cid, plat, patch) => {
+        savedDraft = { cid, plat, patch };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(editRoot.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '切换 v2 目录').length, 0);
+    const vInput = editRoot.findAll((n) => n.dataset?.field === 'video_folder_name')[0];
+    assert.ok(vInput);
+    vInput.value = '品牌 > 新视频夹';
+    vInput.dispatchEvent({ type: 'input', target: vInput });
+    vInput.dispatchEvent({ type: 'blur', target: vInput });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(savedDraft?.patch?.video_folder_name, '新视频夹');
+
+    // 无视频商品：浏览态显示「无视频」且「上传视频」按钮置灰禁用
+    const noVideoRoot = renderPlatformPacks({
+      product: {
+        core_id: 'tb_no_vid',
+        title: '纯图车包',
+        model_code: 'BCT0209',
+        revision: 1,
+        skus: [],
+        assets: [{ asset_id: 'a1', role: 'main', sha256: imgSha, filename: 'm1.png', disposition: 'use', mime_type: 'image/png' }],
+      },
+      initialPlatform: 'tb',
+      initialMode: 'view',
+      loadLatestPack: async () => ({ pack: null, draft: { shop_id: 'tb-shop-1', draft: {} } }),
+      loadMappings: async () => [],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const disabledVidBtn = noVideoRoot.findAll((n) => n.dataset?.action === 'upload_videos')[0];
+    assert.equal(Boolean(disabledVidBtn?.disabled), true);
+    assert.equal(noVideoRoot.findAll((n) => n.dataset?.spaceBadge === 'video')[0]?.textContent, '无视频');
+
+    // 仅视频/图片部分未传完时：不展示冗余大横幅，保留下方操作栏紧凑视频进度提醒
+    const partialVideoRoot = renderPlatformPacks({
+      product: {
+        core_id: 'tb_partial_vid',
+        title: '骑行车前包',
+        model_code: 'BYM0101',
+        revision: 2,
+        skus: [],
+        assets: [
+          { asset_id: 'a1', role: 'video', sha256: vidSha, filename: 'v1.mp4', disposition: 'use', mime_type: 'video/mp4' },
+          { asset_id: 'a2', role: 'video', sha256: '3'.repeat(64), filename: 'v2.mp4', disposition: 'use', mime_type: 'video/mp4' },
+        ],
+      },
+      initialPlatform: 'tb',
+      initialMode: 'view',
+      loadLatestPack: async () => ({
+        pack: {
+          pack_id: 'pk_tb_partial',
+          version: 1,
+          shop_id: 'tb-shop-1',
+          pack: {
+            core_revision: 2,
+            title: '骑行车前包',
+            folder_name: 'BYM0101_tb_partial_vid',
+            video_folder_name: 'BYM0101',
+            skus: [],
+            media: {
+              main: [],
+              sku: [],
+              detail: [],
+              video: [
+                { sha256: vidSha, role: 'video', filename: 'v1.mp4', mime_type: 'video/mp4' },
+                { sha256: '3'.repeat(64), role: 'video', filename: 'v2.mp4', mime_type: 'video/mp4' },
+              ],
+              supplement: [],
+            },
+          },
+        },
+        draft: { shop_id: 'tb-shop-1', draft: { folder_name: 'BYM0101_tb_partial_vid', video_folder_name: 'BYM0101' } },
+        uploads: [],
+        sync_status: {
+          has_uploaded: true,
+          upload_count: 1,
+          needs_update: true,
+          pack_stale: false,
+          material_stale: true,
+          publish_stale: false,
+          badge_text: '视频未传完，待同步',
+          summary_text: '上次视频未全部传完，请补传剩余',
+          changes: [{ code: 'material_video_partial', scope: 'pack', category: 'media', short_label: '视频未传完', label: '上次视频未全部传完，请补传剩余' }],
+          spaces: {
+            image: { status: 'not_uploaded', stale: false, partial: false },
+            video: { status: 'partial', stale: true, partial: true },
+          },
+        },
+      }),
+      loadMappings: async () => [
+        { local_sha256: vidSha, role: 'video', folder_name: 'BYM0101', media_scope: 'video', remote_id: 'v1' },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      partialVideoRoot.findAll((n) => String(n.className || '').includes('packs-upload-alert')).length,
+      0,
+      '淘宝仅部分视频未传完时不应展示顶部大横幅',
+    );
+    assert.equal(
+      partialVideoRoot.findAll((n) => n.dataset?.spaceBadge === 'video')[0]?.textContent,
+      '视频 1/2 待传',
+    );
   } finally {
     shim.restore();
   }

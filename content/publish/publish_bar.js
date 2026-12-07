@@ -41,6 +41,34 @@
     return '';
   }
 
+  // 直接读取淘宝草稿与资料包中的独立视频目录字段（草稿显式清空 '' 时不回退旧 pack）
+  function extractEffectiveVideoFolder(packResp, normalizeTbVideoFolder, isMatchableFolder) {
+    const raw = packResp?.data && typeof packResp.data === 'object' ? packResp.data : (packResp ?? {});
+    const draftInner = raw?.draft?.draft && typeof raw.draft.draft === 'object' ? raw.draft.draft : null;
+    const draftOuter = raw?.draft && typeof raw.draft === 'object' ? raw.draft : null;
+    if (draftInner && Object.prototype.hasOwnProperty.call(draftInner, 'video_folder_name')) {
+      const norm = normalizeTbVideoFolder(draftInner.video_folder_name);
+      return norm && isMatchableFolder(norm) ? norm : '';
+    }
+    if (draftOuter && Object.prototype.hasOwnProperty.call(draftOuter, 'video_folder_name')) {
+      const norm = normalizeTbVideoFolder(draftOuter.video_folder_name);
+      return norm && isMatchableFolder(norm) ? norm : '';
+    }
+    const packObj = raw?.pack && typeof raw.pack === 'object' ? raw.pack : raw;
+    const payloadObj =
+      packObj?.pack && typeof packObj.pack === 'object'
+        ? packObj.pack
+        : (packObj?.payload && typeof packObj.payload === 'object' ? packObj.payload : packObj);
+    const packRaw =
+      packObj?.videoFolderName ??
+      packObj?.video_folder_name ??
+      payloadObj?.videoFolderName ??
+      payloadObj?.video_folder_name ??
+      '';
+    const normalized = normalizeTbVideoFolder(packRaw);
+    return normalized && isMatchableFolder(normalized) ? normalized : '';
+  }
+
   function detectPlatformFromUrl(href) {
     const s = String(href || '');
     if (/mms\.pinduoduo\.com/i.test(s)) return 'pdd';
@@ -89,7 +117,15 @@
       { MSG, PLATFORM_URLS },
       { RiskGate, RiskBreakerError },
       { startRiskSentinel },
-      { LISTING_STATE, normalizePack, normalizeFolderPath, indexMappingsBySha, parseUrlParams },
+      {
+        LISTING_STATE,
+        isVideoAssetItem,
+        normalizePack,
+        normalizeFolderPath,
+        normalizeTbVideoFolder,
+        indexMappingsBySha,
+        parseUrlParams,
+      },
       {
         hasCompiledPackResponse,
         isMatchableFolder,
@@ -363,8 +399,11 @@
       });
     }
 
-    function openMaterialSpaceTab() {
-      const base = platformInfo.materialSpace;
+    function openMaterialSpaceTab(targetSpace = 'image') {
+      const base =
+        targetSpace === 'video' && platformInfo.videoSpace
+          ? platformInfo.videoSpace
+          : platformInfo.materialSpace;
       if (!base) return;
       const sep = base.includes('?') ? '&' : '?';
       const targetUrl = state.selectedCoreId
@@ -441,9 +480,13 @@
 
       const normalizedPack = normalizePack(packResp);
 
-      // 严格优先草稿已锁定的核心目录（如新建并锁定的 v2），其次资料包目录，最后才回退历史映射目录
+      // 严格优先草稿已锁定的目录；淘宝同时原子拉取图片目录与视频目录映射
       refreshShopContext();
       let resolvedFolder = extractEffectivePackFolder(packResp, normalizeFolderPath, isMatchableFolder);
+      const resolvedVideoFolder =
+        platform === 'tb'
+          ? extractEffectiveVideoFolder(packResp, normalizeTbVideoFolder, isMatchableFolder)
+          : '';
       let mapResp;
       try {
         mapResp = await sendSwMessage({
@@ -452,6 +495,7 @@
           shop_id: ctx.shopId,
           core_id: nextCoreId,
           ...(resolvedFolder ? { folder_name: resolvedFolder } : {}),
+          ...(resolvedVideoFolder ? { video_folder_name: resolvedVideoFolder } : {}),
         });
       } catch (err) {
         mapResp = { ok: false, error: String(err?.message || err) };
@@ -465,6 +509,7 @@
         state.mappingsBySha = new Map();
         state.mappingsError = String(mapResp.error || '加载素材空间映射失败');
         state.pack.folderName = resolvedFolder || normalizedPack.model || '';
+        state.pack.videoFolderName = resolvedVideoFolder;
         pushLog({
           tier: '只读',
           step: '加载资料包',
@@ -485,16 +530,22 @@
 
       if (!resolvedFolder) {
         const mappedFolder = state.mappings
+          .filter((m) => platform !== 'tb' || String(m?.media_scope ?? m?.mediaScope ?? '').toLowerCase() !== 'video')
           .map((m) => normalizeFolderPath(m?.folder_name ?? m?.folderName ?? ''))
           .find((f) => f && isMatchableFolder(f));
         resolvedFolder = mappedFolder || state.pack.model || '';
       }
       state.pack.folderName = resolvedFolder;
+      state.pack.videoFolderName = resolvedVideoFolder;
 
+      const folderLogText =
+        platform === 'tb' && resolvedVideoFolder
+          ? `图片目录 ${state.pack.folderName || '未设置'} · 视频目录 ${resolvedVideoFolder}`
+          : `核心目录 ${state.pack.folderName || '未设置'}`;
       pushLog({
         tier: '只读',
         step: '加载资料包',
-        message: `已加载 ${state.pack.coreId} v${state.pack.packVersion}（SKU ${state.pack.skus.length} 条 · 素材 ${state.pack.allMaterials.length} 项 · 核心目录 ${state.pack.folderName || '未设置'} · 已映射 ${state.mappings.length} 项）`,
+        message: `已加载 ${state.pack.coreId} v${state.pack.packVersion}（SKU ${state.pack.skus.length} 条 · 素材 ${state.pack.allMaterials.length} 项 · ${folderLogText} · 已映射 ${state.mappings.length} 项）`,
         tone: 'ok',
       });
       renderBar();
@@ -552,16 +603,26 @@
           for (const m of res.matchedMappings) {
             const sha = String(m?.sha256 || '').toLowerCase();
             if (!sha || state.mappingsBySha.has(sha)) continue;
-            // 严格优先资料包已锁定的完整层级目录路径，防止只写末级名导致查询漏匹配
-            const canonicalFolder = normalizeFolderPath(state.pack.folderName || m.folderName || '');
+            const isVidMapping =
+              moduleKey === 'videos' ||
+              isVideoAssetItem({ role: m.role || '', filename: m.remoteName || m.filename || '' });
+            const mappingScope = platform === 'tb' ? (isVidMapping ? 'video' : 'image') : 'all';
+            // 淘宝已锁定 videoFolderName 时写入扁平视频目录；未锁定时沿用完整 folderName 以免 v2 等末级被孤立
+            const canonicalFolder =
+              platform === 'tb' && isVidMapping
+                ? (state.pack.videoFolderName
+                    ? normalizeTbVideoFolder(state.pack.videoFolderName)
+                    : normalizeFolderPath(state.pack.folderName || m.folderName || ''))
+                : normalizeFolderPath(state.pack.folderName || m.folderName || '');
             const saveResp = await sendSwMessage({
               type: MSG.MATERIAL_MAPPINGS_SAVE,
               platform,
               shop_id: ctx.shopId,
               core_id: state.pack.coreId,
               folder_name: canonicalFolder,
+              media_scope: mappingScope,
               local_sha256: sha,
-              role: m.role || 'main',
+              role: m.role || (isVidMapping ? 'video' : 'main'),
               remote_id: m.remoteId || m.remoteName || sha.slice(0, 16),
               remote_name: m.remoteName || '',
               remote_url: m.remoteUrl || '',
@@ -577,8 +638,9 @@
             }
             const entry = {
               local_sha256: sha,
-              role: m.role || 'main',
+              role: m.role || (isVidMapping ? 'video' : 'main'),
               folder_name: canonicalFolder,
+              media_scope: mappingScope,
               remote_id: m.remoteId || m.remoteName || sha.slice(0, 16),
               remote_name: m.remoteName || '',
               remote_url: m.remoteUrl || '',
@@ -588,6 +650,7 @@
               sha256: sha,
               role: entry.role,
               folderName: entry.folder_name,
+              mediaScope: mappingScope,
               remoteId: entry.remote_id,
               remoteName: entry.remote_name,
               remoteUrl: entry.remote_url,
@@ -747,6 +810,9 @@
         shop_id: ctx.shopId || '',
         shop_name: ctx.shopName || '',
         folder_name: normalizeFolderPath(state.pack.folderName || ''),
+        ...(platform === 'tb' && state.pack.videoFolderName
+          ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
+          : {}),
         pack_id: state.pack.packId || '',
         core_revision: state.pack.coreRevision || 0,
         pack_manifest_sha256: state.pack.manifestSha256 || '',
@@ -936,6 +1002,9 @@
         shop_id: receipt.shopId || ctx.shopId || '',
         shop_name: ctx.shopName || '',
         folder_name: normalizeFolderPath(state.pack.folderName || ''),
+        ...(platform === 'tb' && state.pack.videoFolderName
+          ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
+          : {}),
         target_mode: targetMode,
         remote_goods_id: String(receipt.goodsId || receipt.draftId || ''),
         page_url: receipt.pageUrl || location.href,
@@ -1263,6 +1332,7 @@
 
       const readinessBadge = renderReadinessPill(el, readiness, {
         platformLabel: platformInfo.label,
+        hasVideoSpace: Boolean(platformInfo.videoSpace),
         onRetry: () => loadSelectedPack(state.selectedCoreId),
         onOpenDashboard: openDashboardPackTab,
         onOpenMaterialSpace: openMaterialSpaceTab,
@@ -1363,9 +1433,12 @@
       const coreId = state.selectedCoreId;
       refreshPageContext({ rerender: false });
       const prevFolder = normalizeFolderPath(state.pack.folderName || '');
+      const prevVideoFolder =
+        platform === 'tb' ? normalizeTbVideoFolder(state.pack.videoFolderName || '') : '';
       let nextFolder = prevFolder;
+      let nextVideoFolder = prevVideoFolder;
       try {
-        // 同步在其他标签页（素材空间）刚重新锁定的核心目录，并与映射原子更新，避免新目录混用旧映射
+        // 同步在其他标签页（图片/视频空间）刚重新锁定的目录，并与映射原子更新，避免新目录混用旧映射
         const latestPackResp = await sendSwMessage({
           type: MSG.PACK_LATEST,
           core_id: coreId,
@@ -1377,6 +1450,13 @@
           if (latestFolder) {
             nextFolder = latestFolder;
           }
+          if (platform === 'tb') {
+            nextVideoFolder = extractEffectiveVideoFolder(
+              latestPackResp,
+              normalizeTbVideoFolder,
+              isMatchableFolder,
+            );
+          }
         }
         const mapResp = await sendSwMessage({
           type: MSG.MATERIAL_MAPPINGS_GET,
@@ -1384,12 +1464,14 @@
           shop_id: ctx.shopId,
           core_id: coreId,
           ...(nextFolder ? { folder_name: nextFolder } : {}),
+          ...(nextVideoFolder ? { video_folder_name: nextVideoFolder } : {}),
         });
         if (state.running || seq !== state.loadSeq || state.selectedCoreId !== coreId || !state.pack) return;
-        const folderChanged = nextFolder !== prevFolder;
+        const folderChanged = nextFolder !== prevFolder || nextVideoFolder !== prevVideoFolder;
         if (mapResp?.ok === false) {
           if (folderChanged) {
             state.pack.folderName = nextFolder;
+            state.pack.videoFolderName = nextVideoFolder;
             state.mappings = [];
             state.mappingsBySha = new Map();
             state.mappingsError = String(mapResp.error || '加载新锁定目录素材映射失败');
@@ -1404,21 +1486,32 @@
             ? rawMappings.mappings
             : (Array.isArray(rawMappings?.items) ? rawMappings.items : []));
         state.pack.folderName = nextFolder;
+        state.pack.videoFolderName = nextVideoFolder;
         state.mappings = nextMappings;
         state.mappingsBySha = indexMappingsBySha(nextMappings);
         state.mappingsError = '';
         if (folderChanged) {
+          const dirSummary =
+            platform === 'tb' && (nextVideoFolder || prevVideoFolder)
+              ? `图片目录 ${nextFolder || '未设置'} / 视频目录 ${nextVideoFolder || '未锁定'}`
+              : nextFolder;
           pushLog({
             tier: '只读',
             step: '同步核心目录',
-            message: `检测到素材空间已更新锁定目录：${nextFolder}（已映射 ${nextMappings.length} 项）`,
+            message: `检测到素材空间已更新锁定目录：${dirSummary}（已映射 ${nextMappings.length} 项）`,
             tone: 'ok',
           });
         }
         renderBar();
       } catch (err) {
-        if (nextFolder !== prevFolder && !state.running && seq === state.loadSeq && state.pack) {
+        if (
+          (nextFolder !== prevFolder || nextVideoFolder !== prevVideoFolder) &&
+          !state.running &&
+          seq === state.loadSeq &&
+          state.pack
+        ) {
           state.pack.folderName = nextFolder;
+          state.pack.videoFolderName = nextVideoFolder;
           state.mappings = [];
           state.mappingsBySha = new Map();
           state.mappingsError = String(err?.message || err || '加载新锁定目录素材映射失败');

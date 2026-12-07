@@ -24,10 +24,10 @@ import {
 const DEFAULT_FIXED_SKILLS = [
   {
     skill_id: 'pack_organize',
-    name: '三平台资料包规范整理',
-    description: '依据平台 Rulebook 校验主图规格（默认沿用原始主图顺序）、标记需排除素材与理由、规范化 SKU 展示名与类目属性建议。',
-    allowed_ops: ['ADD (属性/衍生规则建议)', 'REPLACE (标题/SKU展示名)', 'EXCLUDE (违规/低质素材+原因)'],
-    forbidden_paths: ['原始素材文件', '真实价格', '真实库存', '真实商家编码', '平台 SKU ID'],
+    name: '三平台基础资料规范整理',
+    description: '聚焦基础资料调整与平台对应：依据标题、型号、品牌、SKU 规格与描述文本补齐商品属性、建议目标类目路径、规范化 SKU 展示名；不整理正常图片。',
+    allowed_ops: ['ADD (属性补齐/目标类目建议)', 'REPLACE (属性纠偏/SKU展示名规范化)', 'NEEDS_HUMAN (价格/库存/编码人工核对)'],
+    forbidden_paths: ['商品标题', '原始素材文件', '真实价格', '真实库存', '真实商家编码', '平台 SKU ID'],
   },
   {
     skill_id: 'media_audit',

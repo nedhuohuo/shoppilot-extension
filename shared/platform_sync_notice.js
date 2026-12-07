@@ -28,10 +28,13 @@ const CHANGE_SHORT_LABEL_BY_CODE = {
   pack_category: '类目更新',
   pack_attributes: '属性更新',
   pack_folder: '目录切换',
+  pack_video_folder: '视频目录切换',
   pack_created: '新资料包',
   pack_superseded: '资料包更新',
   core_revision_updated: '资料更新',
   material_upload_partial: '素材未传完',
+  material_image_partial: '图片未传完',
+  material_video_partial: '视频未传完',
   publish_fill_partial: '发布页未填完',
   media_main: '主图更新',
   media_main_order: '主图更新',
@@ -51,6 +54,8 @@ const CHANGE_SHORT_LABEL_BY_CODE = {
   media_supplement: '补充素材更新',
   media_supplement_order: '补充素材更新',
   pack_media_supplement: '补充素材更新',
+  media_supplement_video: '补充视频更新',
+  pack_media_supplement_video: '补充视频更新',
 };
 
 const SECTION_CHANGE_CODES = {
@@ -99,25 +104,13 @@ export function findChangeShortLabel(change) {
   return CHANGE_SHORT_LABEL_BY_CODE[code] || '';
 }
 
+export const SYNC_PENDING_BADGE = '待更新';
+
 /**
- * 将一组变动项压缩为直白短标签，例如「详情更新，待同步」「主图、详情更新，待同步」。
+ * 统一返回简洁状态标签「待更新」（变动明细保存在 summaryText / changes 中供悬停提示查看）。
  */
-export function formatSyncBadge(changes, { defaultLabel = '资料更新', suffix = '，待同步' } = {}) {
-  const labels = [];
-  const seen = new Set();
-  for (const item of Array.isArray(changes) ? changes : []) {
-    const short = findChangeShortLabel(item);
-    if (short && !seen.has(short)) {
-      seen.add(short);
-      labels.push(short);
-    }
-  }
-  if (labels.length === 0) return `${defaultLabel}${suffix}`;
-  if (labels.length === 1) return `${labels[0]}${suffix}`;
-  if (labels.length === 2 && labels[0].endsWith('更新') && labels[1].endsWith('更新')) {
-    return `${labels[0].slice(0, -2).trim()}、${labels[1].slice(0, -2).trim()}更新${suffix}`;
-  }
-  return `${labels[0]}等 ${labels.length} 项${suffix}`;
+export function formatSyncBadge() {
+  return SYNC_PENDING_BADGE;
 }
 
 /**
@@ -152,17 +145,21 @@ export function findPlatformPendingState(product, platform, { pack = null, syncS
   const changes = uploadNeedsSync ? uploadChanges : (packNeedsSync ? packChanges : []);
 
   const serverReportsStale = Boolean(sync?.needs_update || sync?.pack_stale);
-  const serverBadge = serverReportsStale ? String(sync?.badge_text || '').trim() : '';
-  const badgeText = needsSync ? (serverBadge || formatSyncBadge(changes)) : '';
+  const badgeText = needsSync ? SYNC_PENDING_BADGE : '';
 
   const serverSummary = String(sync?.summary_text || '').trim();
+  const detailLabels = changes
+    .map((c) => String(c?.label || '').trim() || findChangeShortLabel(c))
+    .filter(Boolean);
   let summaryText = '';
   if (needsSync) {
-    // 仅当服务端本身也判定待同步时才复用 summary_text，避免将「已同步（共 N 次上传）」显示在告警 tooltip 上
+    // 仅当服务端本身也判定待更新时才复用 summary_text，避免将「已同步（共 N 次上传）」显示在告警 tooltip 上
     summaryText = (serverReportsStale && serverSummary) || (
-      uploadNeedsSync
-        ? '上次上传后商品资料有更新，请同步至该平台'
-        : '原始资料已更新，请重新保存资料包'
+      detailLabels.length > 0
+        ? `待更新：${detailLabels.join('、')}`
+        : uploadNeedsSync
+          ? '上次上传后商品资料有更新，请重新同步至该平台'
+          : '原始资料已更新，请检查平台资料包'
     );
   } else if (hasUploaded) {
     summaryText = serverSummary || `已同步（共 ${uploadCount} 次上传）`;
@@ -210,18 +207,10 @@ export function findAnyPlatformPendingState(product, { platforms = DEFAULT_PLATF
     return { needsSync: false, pendingCount: 0, badgeText: '', summaryText: '' };
   }
 
-  let badgeText = '';
-  if (mergedChanges.length > 0) {
-    badgeText = formatSyncBadge(mergedChanges);
-  } else {
-    const uniqueBadges = [...new Set(fallbackBadges)];
-    badgeText = uniqueBadges.length === 1 ? uniqueBadges[0] : '资料更新，待同步';
-  }
-
   return {
     needsSync: true,
     pendingCount,
-    badgeText,
+    badgeText: SYNC_PENDING_BADGE,
     summaryText: tooltipLines.join('\n'),
   };
 }

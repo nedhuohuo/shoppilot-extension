@@ -2519,7 +2519,7 @@ export class TbAdapter extends BasePlatformAdapter {
       return { ok: true };
     });
     if (!openRes.ok) {
-      return { ok: false, selectedCount: 0, selected: [], discoveredMappings: [], needsHuman: true, reason: openRes.reason };
+      return { ok: false, selectedCount: 0, selected: [], matchedMappings: [], needsHuman: true, reason: openRes.reason };
     }
 
     return gate.runApiTrigger(shopKey, async () => {
@@ -2533,7 +2533,7 @@ export class TbAdapter extends BasePlatformAdapter {
           ok: false,
           selectedCount: 0,
           selected: [],
-          discoveredMappings: [],
+          matchedMappings: [],
           needsHuman: true,
           reason: `点击「${roleLabel}」入口后未检测到千牛素材弹窗 iframe`,
         };
@@ -2556,7 +2556,7 @@ export class TbAdapter extends BasePlatformAdapter {
       }
 
       const selected = Array.isArray(bridgeRes?.selected) ? bridgeRes.selected : [];
-      const discoveredMappings = selected
+      const matchedMappings = selected
         .filter((s) => s.sha256)
         .map((s) => ({
           sha256: s.sha256,
@@ -2572,7 +2572,7 @@ export class TbAdapter extends BasePlatformAdapter {
           ok: false,
           selectedCount: Number(bridgeRes?.selectedCount || selected.length || 0),
           selected,
-          discoveredMappings,
+          matchedMappings,
           needsHuman: true,
           reason: bridgeRes?.reason || bridgeRes?.error || `千牛「${roleLabel}」跨域选图未完成`,
         };
@@ -2582,7 +2582,7 @@ export class TbAdapter extends BasePlatformAdapter {
         ok: true,
         selectedCount: Number(bridgeRes.selectedCount || selected.length),
         selected,
-        discoveredMappings,
+        matchedMappings,
         needsHuman: false,
         reason: '',
       };
@@ -2688,7 +2688,7 @@ export class TbAdapter extends BasePlatformAdapter {
     const pack = normalizePack(rawPack);
     const bySha = indexMappingsBySha(mappings);
     const steps = [];
-    const discoveredMappings = [];
+    const matchedMappings = [];
 
     const hasRealMainGroup = Boolean(doc.querySelector?.('#sell-field-mainImagesGroup'));
     const hasRealDetailEditor = Boolean(doc.querySelector?.('#sell-field-descRepublicOfSell'));
@@ -2731,7 +2731,7 @@ export class TbAdapter extends BasePlatformAdapter {
               gate,
               shopKey,
             });
-            discoveredMappings.push(...oneRes.discoveredMappings);
+            matchedMappings.push(...oneRes.matchedMappings);
             if (oneRes.ok) {
               selectedTotal += oneRes.selectedCount;
             } else {
@@ -2804,7 +2804,7 @@ export class TbAdapter extends BasePlatformAdapter {
             gate,
             shopKey,
           });
-          discoveredMappings.push(...oneRes.discoveredMappings);
+          matchedMappings.push(...oneRes.matchedMappings);
           if (oneRes.ok) selectedTotal += oneRes.selectedCount;
           else lastError = oneRes.reason || lastError;
         }
@@ -2847,7 +2847,7 @@ export class TbAdapter extends BasePlatformAdapter {
             gate,
             shopKey,
           });
-          discoveredMappings.push(...batchPick.discoveredMappings);
+          matchedMappings.push(...batchPick.matchedMappings);
           detailRes = {
             ok: batchPick.ok && missingMappings.length === 0,
             selectedCount: batchPick.selectedCount,
@@ -2868,7 +2868,7 @@ export class TbAdapter extends BasePlatformAdapter {
       platform: this.platform,
       injected: { main: mainRes.selectedCount, sku: skuRes.selectedCount, detail: detailRes.selectedCount },
       missingMappings: [...mainRes.missingMappings, ...skuRes.missingMappings, ...detailRes.missingMappings],
-      discoveredMappings,
+      matchedMappings,
       steps,
     };
   }
@@ -2901,7 +2901,8 @@ export class TbAdapter extends BasePlatformAdapter {
           reason: `主图视频已存在 (${existingVideos.length})，自动跳过`,
         };
       }
-      const { targets, missingMappings } = this._buildPickerTargets(pack.videos, bySha, pack.folderName);
+      const videoFolder = pack.videoFolderName || pack.folderName;
+      const { targets, missingMappings } = this._buildPickerTargets(pack.videos, bySha, videoFolder);
       const openBtn = doc.querySelector?.('#sell-field-auctionVideos .emptyVideo');
       const res = await this._runCrossOriginPickerCall(doc, {
         openBtn,
@@ -2912,7 +2913,7 @@ export class TbAdapter extends BasePlatformAdapter {
         ],
         pickerType: 'video',
         targets,
-        folderName: pack.folderName,
+        folderName: videoFolder,
         realTimeSelect: false,
         confirmRequired: true,
         maxSelect: targets.length,
@@ -2926,13 +2927,14 @@ export class TbAdapter extends BasePlatformAdapter {
         platform: this.platform,
         injected: res.selectedCount,
         missingMappings,
-        discoveredMappings: res.discoveredMappings,
+        matchedMappings: res.matchedMappings,
         needsHuman: res.needsHuman,
         reason: res.reason,
       };
     }
 
-    const res = await this._selectFromSpacePicker(doc, TB_SELECTORS.publish.openVideoPickerBtn, pack.videos, bySha, pack.folderName, gate, shopKey, '主图视频');
+    const videoFolder = pack.videoFolderName || pack.folderName;
+    const res = await this._selectFromSpacePicker(doc, TB_SELECTORS.publish.openVideoPickerBtn, pack.videos, bySha, videoFolder, gate, shopKey, '主图视频');
     return {
       ok: res.ok,
       tier: 'API_TRIGGER',

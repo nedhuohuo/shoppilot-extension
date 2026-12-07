@@ -521,6 +521,65 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
     videos: [{ sha256: 'd'.repeat(64), filename: 'video_01.mp4', role: 'video' }],
   };
 
+  it('拼多多默认定价：单买价留空按拼单价+1，参考价按最高单买价+1，手填值保留', async () => {
+    const adapter = createPddAdapter();
+    const { gate } = createFakeGate();
+    const doc = new FakeDocument('https://mms.pinduoduo.com/goods/goods_add/index', [
+      h('div', {}, [
+        h('span', { text: '商品参考价' }),
+        h('input', { placeholder: '应高于商品最大单买价' }),
+      ]),
+      h('tr', { 'data-testid': 'sku-row' }, [
+        h('input', { 'data-field': 'group_price' }),
+        h('input', { 'data-field': 'single_price' }),
+        h('input', { 'data-field': 'stock' }),
+        h('input', { 'data-field': 'merchant_code' }),
+      ]),
+      h('tr', { 'data-testid': 'sku-row' }, [
+        h('input', { 'data-field': 'group_price' }),
+        h('input', { 'data-field': 'single_price' }),
+        h('input', { 'data-field': 'stock' }),
+        h('input', { 'data-field': 'merchant_code' }),
+      ]),
+    ]);
+    const pack = {
+      platform: 'pdd',
+      skus: [
+        { sku_name: '落叶黄', group_price: '140.42', stock: '20', merchant_code: 'BCT0201KH' },
+        { sku_name: '慵懒黑', group_price: '150.00', single_price: '160.00', stock: '12', merchant_code: 'BCT0201BK' },
+      ],
+    };
+    const res = await adapter.fillSkus(doc, pack, gate, 'pdd:s1');
+    assert.equal(res.ok, true);
+    const rows = doc.querySelectorAll('[data-testid="sku-row"]');
+    assert.equal(rows[0].querySelector('[data-field="single_price"]').value, '141.42');
+    assert.equal(rows[1].querySelector('[data-field="single_price"]').value, '160.00');
+    assert.equal(doc.querySelector('input[placeholder="应高于商品最大单买价"]').value, '161.00');
+    assert.equal(res.referencePrice.value, '161.00');
+
+    const kept = new FakeDocument('https://mms.pinduoduo.com/goods/goods_add/index', [
+      h('div', {}, [
+        h('span', { text: '商品参考价' }),
+        h('input', { placeholder: '应高于商品最大单买价' }),
+      ]),
+      h('tr', { 'data-testid': 'sku-row' }, [
+        h('input', { 'data-field': 'group_price' }),
+        h('input', { 'data-field': 'single_price' }),
+        h('input', { 'data-field': 'stock' }),
+        h('input', { 'data-field': 'merchant_code' }),
+      ]),
+    ]);
+    const keptRes = await adapter.fillSkus(
+      kept,
+      { platform: 'pdd', reference_price: '199', skus: [{ sku_name: '默认', group_price: '159.00', stock: '1', merchant_code: 'RUN-2026-W' }] },
+      gate,
+      'pdd:s1',
+    );
+    assert.equal(keptRes.ok, true);
+    assert.equal(kept.querySelector('[data-field="single_price"]').value, '160.00');
+    assert.equal(kept.querySelector('input[placeholder="应高于商品最大单买价"]').value, '199');
+  });
+
   it('识别在售与审核中商品并强制锁定只读，拒绝全部写入操作', async () => {
     const adapter = createPddAdapter();
     const { gate } = createFakeGate();
@@ -2044,6 +2103,63 @@ describe('PddAdapter (Priority 1) — 只读锁、文件夹门禁、L1/L2填充�
     assert.equal(untouchedGroup.value, '', '规格未铺开时绝不能误写默认单行拼单价');
     assert.equal(untouchedSpecCode.value, '', '规格未铺开时绝不能误写默认单行规格编码');
     assert.equal(untouchedGoodsCode.value, '', '规格未铺开时绝不能误写默认单行商品编码');
+  });
+
+  it('实测回归：全角括号与中文逗号在录入前本地拒绝，不送给规格框，也不写默认单行', async () => {
+    const adapter = createPddAdapter();
+    const { gate } = createFakeGate();
+    const specInput = h('input', { type: 'text', placeholder: '请输入规格名称' });
+    const stock = h('input', { type: 'text', placeholder: '请输入' });
+    const group = h('input', { type: 'text', placeholder: '请输入' });
+    const specCode = h('input', { type: 'text', placeholder: '请输入' });
+    const doc = new FakeDocument('https://mms.pinduoduo.com/goods/goods_add/index', [
+      h('div', { className: 'spec-section' }, [
+        h('div', { text: '商品规格' }),
+        h('input', { type: 'text', placeholder: '规格类型1', value: '颜色' }),
+        specInput,
+      ]),
+      h('table', {}, [
+        h('thead', {}, [
+          h('tr', {}, [
+            h('th', { text: '*库存' }),
+            h('th', { text: '*拼单价(元)' }),
+            h('th', { text: '规格编码' }),
+          ]),
+        ]),
+        h('tbody', {}, [
+          h('tr', {}, [
+            h('td', {}, [stock]),
+            h('td', {}, [group]),
+            h('td', {}, [specCode]),
+            h('td', { text: '已启用' }),
+          ]),
+        ]),
+      ]),
+    ]);
+    const pack = {
+      core_id: 'tb_leaf',
+      title: '示例防雨罩',
+      model_code: 'LEAF4L',
+      skus: [
+        {
+          sku_name: '落叶黄4L（赠防雨罩，不含猪鼻架）',
+          group_price: '89',
+          single_price: '99',
+          stock: '8',
+          merchant_code: 'LEAF-YL',
+        },
+      ],
+      media: { main: [], sku: [], detail: [], video: [] },
+    };
+    const res = await adapter.fillSkus(doc, pack, gate, 'pdd:s1');
+    assert.equal(res.ok, false);
+    assert.equal(res.filledRows, 0);
+    assert.equal(res.needsHuman, true);
+    assert.match(res.reason, /包含拼多多禁用字符（），/);
+    assert.equal(specInput.value, '', '禁用字符不得写入规格输入框');
+    assert.equal(stock.value, '');
+    assert.equal(group.value, '');
+    assert.equal(specCode.value, '');
   });
 
   it('实测 DOM 回归：深层嵌套的 *商品轮播图 按钮可精准命中且绝不把 MaterialModalButton 误判为弹窗', async () => {
@@ -5076,18 +5192,18 @@ describe('TbAdapter (Priority 2 — 千牛) — 只读锁、目录门禁、#sell
       videos: [{ sha256: 'e'.repeat(64), filename: 'BCT0208_主图视频.mp4', role: 'video' }],
     };
 
-    // 即使本地映射为空，只要有 folder_name，仍可按目录+文件名匹配并产出 discoveredMappings
+    // 即使本地映射为空，只要有 folder_name，仍可按目录+文件名匹配并产出 matchedMappings（与 PDD 适配器契约统一）
     const imgRes = await adapter.injectImagesFromSpace(publishDoc, pack, [], gate, 'tb:s3');
     assert.equal(imgRes.ok, true);
     assert.deepEqual(imgRes.injected, { main: 1, sku: 1, detail: 2 });
     assert.equal(picDetail.isConfirmed(), true);
-    assert.equal(imgRes.discoveredMappings.length, 4);
+    assert.equal(imgRes.matchedMappings.length, 4);
 
     const vidRes = await adapter.injectVideosFromSpace(publishDoc, pack, [], gate, 'tb:s3');
     assert.equal(vidRes.ok, true);
     assert.equal(vidRes.injected, 1);
     assert.equal(vidPicker.isConfirmed(), true);
-    assert.equal(vidRes.discoveredMappings.length, 1);
+    assert.equal(vidRes.matchedMappings.length, 1);
   });
 });
 

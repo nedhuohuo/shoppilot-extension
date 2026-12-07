@@ -136,6 +136,11 @@ export const PDD_SELECTORS = Object.freeze({
       'input[name*="single_price"]',
       'input[placeholder*="单买价"]',
     ],
+    referencePrice: [
+      'input[data-field="reference_price"]',
+      'input[name*="market_price"]',
+      'input[placeholder*="参考价"]',
+    ],
     skuStock: [
       'input[data-field="stock"]',
       'input[name*="quantity"]',
@@ -1057,6 +1062,43 @@ function buildUploadedItemResult(doc, fileSpec, currentFolder) {
   };
 }
 
+function pddMoneyToCents(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(text)) return null;
+  const [whole, frac = ''] = text.split('.');
+  const cents = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+  if (!Number.isSafeInteger(cents) || cents <= 0) return null;
+  return cents;
+}
+
+function pddCentsToMoney(cents) {
+  const yuan = Math.trunc(cents / 100);
+  const rem = Math.abs(cents % 100);
+  return `${yuan}.${String(rem).padStart(2, '0')}`;
+}
+
+function pddMoneyPlusOne(raw) {
+  const cents = pddMoneyToCents(raw);
+  if (cents == null) return '';
+  return pddCentsToMoney(cents + 100);
+}
+
+function applyPddPriceDefaults(pack) {
+  const centsList = [];
+  for (const sku of pack?.skus || []) {
+    const explicit = String(sku.singlePrice || '').trim();
+    const group = String(sku.groupPrice || sku.price || '').trim();
+    const single = explicit || pddMoneyPlusOne(group);
+    if (!explicit && single) sku.singlePrice = single;
+    const cents = pddMoneyToCents(single);
+    if (cents != null) centsList.push(cents);
+  }
+  if (!String(pack?.referencePrice || '').trim() && centsList.length > 0) {
+    pack.referencePrice = pddCentsToMoney(Math.max(...centsList) + 100);
+  }
+  return pack;
+}
+
 function isEditableTextInput(el) {
   if (!el || isInsideExtensionBar(el) || el.disabled) return false;
   const tag = String(el.tagName || '').toUpperCase();
@@ -1150,6 +1192,22 @@ function mapSkuColumnByHeaderText(headerText) {
   if (/预览图|规格图|SKU图/.test(t)) return 'skuImage';
   if (/^(颜色|尺码|规格|款式|型号|属性|规格值)/.test(t)) return 'skuName';
   return '';
+}
+
+/**
+ * 发布页「规格值」已实测会被清空的字符。分号在录入前规整为空格，其余字符本地直接拒绝，不再送给 setSpecValue。
+ * 半角括号、顿号、冒号、斜杠、加号、连字符等尚未逐字实测，不在此列。
+ */
+const PDD_SPEC_MAX_LEN = 20;
+const PDD_SPEC_FORBIDDEN = '；;【】（），';
+
+function pddSpecForbiddenHits(specValue) {
+  const text = String(specValue || '');
+  const hits = [];
+  for (const ch of PDD_SPEC_FORBIDDEN) {
+    if (text.includes(ch)) hits.push(ch);
+  }
+  return hits;
 }
 
 /**
@@ -1411,14 +1469,13 @@ async function ensurePddSpecTypesAndValues(doc, pack) {
   }
 
   // 步骤 4：逐个向「请输入规格名称」填入规格值（适配拼多多填一个自动冒出下一个空框 + 异步 setSpecValue 校验）
-  const PDD_SPEC_MAX_LEN = 20;
-  const PDD_SPEC_FORBIDDEN_RE = /[【】]/;
   const addedSpecs = [];
   const rejectedSpecs = [];
   for (const specValue of uniqueSpecs) {
     const specIssues = [];
-    if (PDD_SPEC_FORBIDDEN_RE.test(specValue)) {
-      specIssues.push('包含拼多多禁用字符【】');
+    const forbiddenHits = pddSpecForbiddenHits(specValue);
+    if (forbiddenHits.length > 0) {
+      specIssues.push(`包含拼多多禁用字符${forbiddenHits.join('')}`);
     }
     if (specValue.length > PDD_SPEC_MAX_LEN) {
       specIssues.push(`超拼多多 ${PDD_SPEC_MAX_LEN} 字硬上限（当前 ${specValue.length}/${PDD_SPEC_MAX_LEN} 字）`);
@@ -3644,7 +3701,7 @@ export class PddAdapter extends BasePlatformAdapter {
     const guard = this._guardWritable(doc);
     if (guard.locked) return guard.result;
 
-    const pack = normalizePack(rawPack);
+    const pack = applyPddPriceDefaults(normalizePack(rawPack));
     if (isPddNewGoodsFirstStep(doc)) {
       return {
         ok: true,
@@ -3827,6 +3884,14 @@ export class PddAdapter extends BasePlatformAdapter {
 
       const finalRowCount = tableCtx.rows.length;
       const warnings = [];
+      const refInput = findPddLabeledInput(doc, PDD_SELECTORS.publish.referencePrice, [/商品参考价/]);
+      let referencePriceResult = null;
+      if (pack.referencePrice && refInput) {
+        referencePriceResult = await setNativeInputValue(refInput, pack.referencePrice, { settleMs: 20 });
+        if (referencePriceResult?.ok === false) {
+          warnings.push(`商品参考价未能写入，请手工填写 ¥${pack.referencePrice}（最高单买价 + 1）`);
+        }
+      }
       if (rejectedSpecs.length > 0) {
         const detail = rejectedSpecs.map((r) => `「${r.spec}」${r.reason}`).join('；');
         warnings.push(`部分规格被拼多多规则拦截：${detail}`);
@@ -3854,6 +3919,13 @@ export class PddAdapter extends BasePlatformAdapter {
         totalExpectedRows: pack.skus.length,
         rowResults,
         warnings,
+        referencePrice: pack.referencePrice
+          ? {
+              value: pack.referencePrice,
+              ok: Boolean(referencePriceResult?.ok),
+              skipped: !refInput,
+            }
+          : null,
       };
     }, shopKey);
   }
@@ -5586,7 +5658,7 @@ export class PddAdapter extends BasePlatformAdapter {
   }
 
   readbackDiff(doc, rawPack) {
-    const pack = normalizePack(rawPack);
+    const pack = applyPddPriceDefaults(normalizePack(rawPack));
     const titleEl = queryFirst(doc, PDD_SELECTORS.publish.titleInput);
     const title = String(titleEl?.value ?? '');
 

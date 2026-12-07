@@ -1314,94 +1314,6 @@ html, body {
   border: 1px solid var(--sp-success-border);
 }
 
-.packs-upload-alert {
-  background: #fff7ed;
-  border: 1.5px solid #fb923c;
-  border-left: 4px solid #ea580c;
-  border-radius: var(--sp-radius-md);
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  color: #7c2d12;
-  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.12);
-}
-.packs-upload-alert-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.packs-upload-alert-title {
-  font-size: 14px;
-  font-weight: 700;
-  color: #7c2d12;
-}
-.packs-upload-alert-tags {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.packs-upload-alert-meta {
-  font-size: 12px;
-  color: #9a3412;
-}
-.packs-change-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.packs-change-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #ffffff;
-  border: 1px solid #fdba74;
-  color: #7c2d12;
-}
-.packs-change-chip.is-pack {
-  border-color: #93c5fd;
-  color: #1e40af;
-}
-.packs-change-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #ea580c;
-  flex-shrink: 0;
-}
-.packs-change-chip.is-pack .packs-change-dot {
-  background: #2563eb;
-}
-.packs-upload-alert-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.packs-upload-alert-hint {
-  font-size: 12px;
-  font-weight: 500;
-  color: #9a3412;
-}
-.packs-alert-cta-btn {
-  background: #c2410c;
-  border-color: #9a3412;
-  color: #ffffff;
-  font-weight: 700;
-}
-.packs-alert-cta-btn:hover {
-  background: #9a3412;
-  border-color: #7c2d12;
-  color: #ffffff;
-}
 .packs-section.has-update-alert {
   border-color: #fdba74;
   box-shadow: inset 3px 0 0 #ea580c, var(--sp-shadow-card);
@@ -1435,7 +1347,12 @@ html, body {
 }
 
 .packs-folder-input {
-  width: 240px;
+  width: 220px;
+  max-width: 100%;
+}
+
+.packs-video-folder-input {
+  width: 190px;
   max-width: 100%;
 }
 
@@ -2784,6 +2701,13 @@ html, body {
 .dam-section-backup {
   background: #fffdf7;
   border: 1.5px dashed #f59e0b;
+}
+
+.dam-section.is-file-drop-over {
+  border-color: #2563eb;
+  border-style: dashed;
+  background: #eff6ff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
 }
 
 .dam-section-header {

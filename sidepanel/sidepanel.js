@@ -1564,7 +1564,14 @@ function renderActiveTabCard() {
 
   // 素材空间或发布页上下文
   const platInfo = PLATFORM_URLS[ctx.platform] || { label: ctx.platform || '电商平台' };
-  const pageKindLabel = ctx.kind === 'material_space' ? '图片/素材空间（阶段 A）' : '商品发布编辑页（阶段 B）';
+  const pageKindLabel =
+    ctx.kind === 'material_space'
+      ? ctx.mediaScope === 'video'
+        ? '视频空间（阶段 A）'
+        : ctx.mediaScope === 'image'
+          ? '图片空间（阶段 A）'
+          : '图片/素材空间（阶段 A）'
+      : '商品发布编辑页（阶段 B）';
   return el(
     'section',
     { className: 'sp-card' },

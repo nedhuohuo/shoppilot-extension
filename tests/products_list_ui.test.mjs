@@ -238,7 +238,7 @@ test('平台表头纯中文与精简状态文案：去除「已保存 · 」等�
     assert.equal(ready.textContent, '已就绪');
     assert.equal(ready.textContent.includes('已保存'), false);
 
-    // 原始资料变更（未上传但资料包落后）时不再显示绿色「已就绪」，改为高对比度白话提醒
+    // 原始资料变更（未上传但资料包落后）时不再显示绿色「已就绪」，改为简洁「待更新」标签（悬停看明细）
     const detailStale = renderPlatformPackCell(
       {
         revision: 3,
@@ -248,14 +248,15 @@ test('平台表头纯中文与精简状态文案：去除「已保存 · 」等�
             has_uploaded: false,
             needs_update: false,
             pack_stale: true,
-            badge_text: '详情更新，待同步',
+            badge_text: '待更新',
             summary_text: '原始资料有更新：详情图更新（新增 1）',
           },
         },
       },
       'tb',
     );
-    assert.equal(detailStale.textContent, '详情更新，待同步');
+    assert.equal(detailStale.textContent, '待更新');
+    assert.equal(detailStale.getAttribute('title'), '原始资料有更新：详情图更新（新增 1）');
     assert.equal(detailStale.className.includes('tag-sync-alert'), true);
 
     // 既有更新又缺必填项时同时展示两者
@@ -266,7 +267,7 @@ test('平台表头纯中文与精简状态文案：去除「已保存 · 」等�
       },
       'pdd',
     );
-    assert.equal(staleAndMissing.textContent.includes('资料更新，待同步'), true);
+    assert.equal(staleAndMissing.textContent.includes('待更新'), true);
     assert.equal(staleAndMissing.textContent.includes('缺 2 项'), true);
 
     // 服务端明确返回 pack_stale: false 时，不被旧 pack.core_revision 误判为待同步
@@ -295,14 +296,14 @@ test('平台表头纯中文与精简状态文案：去除「已保存 · 」等�
           jd: {
             has_uploaded: true,
             needs_update: true,
-            badge_text: 'SKU、详情更新，待同步',
+            badge_text: '待更新',
             summary_text: '上传后有更新：SKU 更新（新增 1）、详情图更新（新增 1）',
           },
         },
       },
       'jd',
     );
-    assert.equal(uploadedWithoutPack.textContent, 'SKU、详情更新，待同步');
+    assert.equal(uploadedWithoutPack.textContent, '待更新');
     assert.equal(uploadedWithoutPack.className.includes('tag-sync-alert'), true);
 
     const statsEl = renderAssetStatsCell({ main: 5, sku: 2, detail: 23, video: 1 });

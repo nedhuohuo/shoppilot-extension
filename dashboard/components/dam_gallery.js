@@ -17,7 +17,161 @@ import {
   openMediaLightbox,
 } from './media_lightbox.js';
 
-const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv|flv|ts)$/i;
+const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|heic|avif|tif|tiff)$/i;
+const ZIP_EXT_RE = /\.zip$/i;
+const ZIP_MIME_SET = new Set([
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-zip',
+  'multipart/x-zip',
+]);
+const IGNORED_IMPORT_DIRS = new Set(['__macosx', '.git', '.svn']);
+const IGNORED_IMPORT_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+const IMAGE_ONLY_ROLES = new Set(['main', 'main_3x4', 'sku', 'detail']);
+const MEDIA_FILE_ACCEPT = 'image/*,video/*,.zip,application/zip,application/x-zip-compressed';
+
+/** 剥离所有文件夹路径段，确保上传文件名始终为平级文件名，绝不携带目录结构。 */
+export function stripFolderPath(filename) {
+  const parts = String(filename || '').trim().split(/[/\\]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+export function isZipFile(file) {
+  if (!file) return false;
+  const leaf = stripFolderPath(file.name);
+  if (ZIP_EXT_RE.test(leaf)) return true;
+  const mime = String(file.type || '').split(';', 1)[0].trim().toLowerCase();
+  const hasExt = /\.[a-z0-9]{1,8}$/i.test(leaf);
+  return ZIP_MIME_SET.has(mime) && !hasExt;
+}
+
+/** 过滤 macOS/Windows 系统元数据与隐藏目录，避免随文件夹或压缩包混入脏文件。 */
+export function isIgnoredImportPath(pathOrName) {
+  const parts = String(pathOrName || '').trim().split(/[/\\]+/).filter(Boolean);
+  if (!parts.length) return true;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const seg = parts[i];
+    if (seg === '.') continue;
+    if (IGNORED_IMPORT_DIRS.has(seg.toLowerCase()) || seg.startsWith('.')) return true;
+  }
+  const leaf = parts[parts.length - 1];
+  const lower = leaf.toLowerCase();
+  return leaf === '.' || leaf === '..' || leaf.startsWith('.') || IGNORED_IMPORT_FILES.has(lower);
+}
+
+/**
+ * 归类待导入的本地文件：'zip' | 'media' | 'ignore' | 'unsupported'。
+ * 0 字节条目（含部分浏览器拖拽文件夹产生的空占位对象）与系统垃圾文件直接归为 ignore。
+ */
+export function classifyLocalImportFile(file, targetRole, { allowZip = true } = {}) {
+  if (!file || Number(file.size) <= 0) return 'ignore';
+  const relOrName = String(file.webkitRelativePath || file._importRelPath || file.name || '');
+  if (isIgnoredImportPath(relOrName)) return 'ignore';
+  if (isZipFile(file)) return allowZip ? 'zip' : 'unsupported';
+
+  const leaf = stripFolderPath(file.name);
+  const mime = String(file.type || '').split(';', 1)[0].trim().toLowerCase();
+  const isVideo = mime.startsWith('video/') || VIDEO_EXT_RE.test(leaf);
+  const isImage =
+    (!isVideo && mime.startsWith('image/') && mime !== 'image/svg+xml') || IMAGE_EXT_RE.test(leaf);
+
+  if (targetRole === 'video') return isVideo ? 'media' : 'unsupported';
+  if (IMAGE_ONLY_ROLES.has(targetRole)) return isImage ? 'media' : 'unsupported';
+  return isImage || isVideo ? 'media' : 'unsupported';
+}
+
+function compareImportOrder(a, b) {
+  const pa = String(a?.webkitRelativePath || a?._importRelPath || a?.name || '');
+  const pb = String(b?.webkitRelativePath || b?._importRelPath || b?.name || '');
+  return pa.localeCompare(pb, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+function readAllDirectoryEntries(dirEntry) {
+  return new Promise((resolve) => {
+    const reader = dirEntry.createReader();
+    const collected = [];
+    const readBatch = () => {
+      reader.readEntries(
+        (batch) => {
+          if (!batch || batch.length === 0) {
+            resolve(collected);
+            return;
+          }
+          collected.push(...batch);
+          readBatch();
+        },
+        () => resolve(collected),
+      );
+    };
+    readBatch();
+  });
+}
+
+async function flattenFileSystemEntry(entry, out) {
+  if (!entry) return;
+  const fullPath = String(entry.fullPath || entry.name || '');
+  if (entry.isDirectory) {
+    // 跳过隐藏/系统目录，递归展开合法目录，绝不将目录本身加入上传列表
+    const dirName = stripFolderPath(fullPath);
+    if (dirName && (IGNORED_IMPORT_DIRS.has(dirName.toLowerCase()) || dirName.startsWith('.'))) {
+      return;
+    }
+    const children = await readAllDirectoryEntries(entry);
+    for (const child of children) {
+      await flattenFileSystemEntry(child, out);
+    }
+    return;
+  }
+  if (entry.isFile && typeof entry.file === 'function') {
+    if (isIgnoredImportPath(fullPath)) return;
+    const file = await new Promise((resolve) => {
+      entry.file(
+        (f) => resolve(f),
+        () => resolve(null),
+      );
+    });
+    if (file && Number(file.size) > 0) {
+      if (!file.webkitRelativePath && fullPath) {
+        try {
+          Object.defineProperty(file, '_importRelPath', { value: fullPath, configurable: true });
+        } catch {
+          // 忽略不可扩展对象
+        }
+      }
+      out.push(file);
+    }
+  }
+}
+
+/** 将拖入的文件、ZIP 包与任意嵌套文件夹统一扁平化为平级 File 列表（严禁包含文件夹）。 */
+export async function collectDroppedFiles(dataTransfer) {
+  if (!dataTransfer) return [];
+  const items = Array.from(dataTransfer.items || []);
+  // 必须在首个 await 之前同步抓取全部 webkitGetAsEntry 引用，避免 DataTransferItemList 被浏览器清空
+  const entries = items
+    .map((item) => (typeof item?.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+
+  if (entries.length > 0) {
+    const flatFiles = [];
+    for (const entry of entries) {
+      await flattenFileSystemEntry(entry, flatFiles);
+    }
+    flatFiles.sort(compareImportOrder);
+    return flatFiles;
+  }
+
+  return Array.from(dataTransfer.files || [])
+    .filter((f) => f && Number(f.size) > 0)
+    .sort(compareImportOrder);
+}
+
+function hasExternalFiles(dataTransfer) {
+  if (!dataTransfer) return false;
+  const types = Array.from(dataTransfer.types || []);
+  return types.includes('Files') || (dataTransfer.files && dataTransfer.files.length > 0);
+}
 
 const ROLE_TABS = [
   { key: 'all', label: '全部素材' },
@@ -104,11 +258,13 @@ function readFileAsBase64(file) {
 
 export function renderDamGallery({
   product,
+  initialNotice = null,
   onSaveAssets,
   onDeleteAsset = null,
   onBackupAsset = null,
   onSaveSkus = null,
   onUploadSupplement,
+  onRefreshProduct = null,
   resolveAssetUrl = null,
   loadLocalMediaUrl = null,
 } = {}) {
@@ -210,6 +366,7 @@ export function renderDamGallery({
   let uploadRole = 'backup';
   let saving = false;
   let uploading = false;
+  let uploadProgressText = '';
   let hasUnsavedChanges = legacyMigrated.length > 0;
   let statusNotice =
     legacyMigrated.length > 0
@@ -217,7 +374,7 @@ export function renderDamGallery({
           tone: 'ok',
           text: `检测到 ${legacyMigrated.length} 个历史「已排除」素材，已按新规则移入空间补充区 / 本地留档区（原件保留），点击「保存变更并同步文件名」后生效`,
         }
-      : null;
+      : initialNotice;
   let draggingId = null;
   let backingUpAssetId = null;
   let editingAssetId = null;
@@ -959,13 +1116,62 @@ export function renderDamGallery({
     }
   }
 
-  async function handleFileUpload(fileList, targetRole = uploadRole, targetSkuSpec = '', replaceAssetId = '') {
-    const files = Array.from(fileList || []);
-    if (files.length === 0) return;
+  async function handleFileUpload(
+    fileList,
+    targetRole = uploadRole,
+    targetSkuSpec = '',
+    replaceAssetId = '',
+    { notifyWhenEmpty = false } = {},
+  ) {
+    if (uploading) return;
+    const rawFiles = Array.from(fileList || []).sort(compareImportOrder);
+    if (rawFiles.length === 0) {
+      if (notifyWhenEmpty) {
+        statusNotice = {
+          tone: 'warn',
+          text: '所选文件夹或内容中未包含可导入的图片、视频或 ZIP 素材',
+        };
+        render({ anchorRole: targetRole });
+      }
+      return;
+    }
+
+    const allowZip = !targetSkuSpec && !replaceAssetId;
+    const validFiles = [];
+    let skippedCount = 0;
+    for (const file of rawFiles) {
+      const kind = classifyLocalImportFile(file, targetRole, { allowZip });
+      if (kind === 'ignore') continue;
+      if (kind === 'unsupported') {
+        skippedCount += 1;
+        continue;
+      }
+      validFiles.push({ file, isZip: kind === 'zip' });
+    }
+
+    const roleLabel = ROLE_NAMES[targetRole] || targetRole;
+    if (validFiles.length === 0) {
+      statusNotice = {
+        tone: 'warn',
+        text: skippedCount > 0
+          ? `未找到可导入「${roleLabel}」的合法素材（已跳过 ${skippedCount} 个不兼容文件）`
+          : '所选文件夹或内容中未包含可导入的图片、视频或 ZIP 素材',
+      };
+      render({ anchorRole: targetRole });
+      return;
+    }
+
     uploading = true;
+    uploadProgressText = `导入中 (0/${validFiles.length})...`;
     skuImageModal = null;
     statusNotice = null;
     render({ anchorRole: targetRole });
+
+    let importedCount = 0;
+    let extractedZipCount = 0;
+    const failedItems = [];
+    const deferRefresh = typeof onRefreshProduct === 'function';
+
     try {
       // 替换已有 SKU 图时，先将旧图安全移至空间补充区并落盘，避免新图上传后出现同 SKU 双图
       if (replaceAssetId && targetRole === 'sku') {
@@ -995,29 +1201,84 @@ export function renderDamGallery({
           }
         }
       }
-      for (const file of files) {
-        const fileBase64 = await readFileAsBase64(file);
-        await onUploadSupplement?.({
-          fileBase64,
-          filename: file.name,
-          contentType: file.type || 'application/octet-stream',
-          role: targetRole,
-          ...(targetSkuSpec ? { sku_spec: targetSkuSpec } : {}),
-        });
+
+      for (let i = 0; i < validFiles.length; i += 1) {
+        const { file, isZip } = validFiles[i];
+        const leafName = stripFolderPath(file.name) || 'asset.bin';
+        uploadProgressText = isZip
+          ? `解压导入 (${i + 1}/${validFiles.length})...`
+          : `导入中 (${i + 1}/${validFiles.length})...`;
+        statusNotice = {
+          tone: 'info',
+          text: isZip
+            ? `正在解压并扁平导入 (${i + 1}/${validFiles.length})：${leafName}`
+            : `正在导入 (${i + 1}/${validFiles.length})：${leafName}`,
+        };
+        render({ anchorRole: targetRole });
+
+        try {
+          const fileBase64 = await readFileAsBase64(file);
+          const uploadedRes = await onUploadSupplement?.({
+            fileBase64,
+            filename: leafName,
+            contentType: file.type || (isZip ? 'application/zip' : 'application/octet-stream'),
+            role: targetRole,
+            ...(targetSkuSpec ? { sku_spec: targetSkuSpec } : {}),
+            ...(deferRefresh ? { deferRefresh: true } : {}),
+          });
+          if (uploadedRes?.extracted_from_zip) {
+            importedCount += Number(uploadedRes.uploaded_count || 0);
+            skippedCount += Number(uploadedRes.skipped_count || 0);
+            extractedZipCount += 1;
+          } else {
+            importedCount += 1;
+          }
+        } catch (err) {
+          failedItems.push(`${leafName}（${err?.message || err}）`);
+        }
       }
-      statusNotice = {
-        tone: 'ok',
-        text: targetSkuSpec
-          ? replaceAssetId
-            ? `已为 SKU「${targetSkuSpec}」上传替换新图（旧图已保留在空间补充区）`
-            : `已为 SKU「${targetSkuSpec}」上传 ${files.length} 张 SKU 图`
-          : `已上传 ${files.length} 个原件至「${ROLE_NAMES[targetRole] || targetRole}」`,
-      };
+
+      const extras = [];
+      if (extractedZipCount > 0) extras.push(`已解压 ${extractedZipCount} 个 ZIP`);
+      if (skippedCount > 0) extras.push(`跳过 ${skippedCount} 个不兼容文件`);
+      if (failedItems.length > 0) {
+        extras.push(`失败 ${failedItems.length} 项：${failedItems.slice(0, 2).join('；')}`);
+      }
+      const extraSuffix = extras.length > 0 ? `（${extras.join('，')}）` : '';
+
+      if (importedCount > 0) {
+        statusNotice = {
+          tone: failedItems.length > 0 ? 'warn' : 'ok',
+          text: targetSkuSpec
+            ? replaceAssetId
+              ? `已为 SKU「${targetSkuSpec}」上传替换新图（旧图已保留在空间补充区）`
+              : `已为 SKU「${targetSkuSpec}」上传 ${importedCount} 张 SKU 图${extraSuffix}`
+            : `已导入 ${importedCount} 个素材至「${roleLabel}」${extraSuffix}`,
+        };
+      } else {
+        statusNotice = {
+          tone: 'err',
+          text: `导入失败：${failedItems.slice(0, 3).join('；') || '未能导入任何素材'}`,
+        };
+      }
     } catch (error) {
-      statusNotice = { tone: 'err', text: `上传失败：${error?.message || error}` };
+      statusNotice = { tone: 'err', text: `导入失败：${error?.message || error}` };
     } finally {
       uploading = false;
-      render({ anchorRole: targetRole });
+      uploadProgressText = '';
+      if (importedCount > 0 && deferRefresh) {
+        try {
+          await onRefreshProduct(statusNotice);
+        } catch (refreshErr) {
+          statusNotice = {
+            tone: 'warn',
+            text: `${statusNotice?.text || '导入完成'}（刷新列表失败：${refreshErr?.message || refreshErr}）`,
+          };
+          render({ anchorRole: targetRole });
+        }
+      } else {
+        render({ anchorRole: targetRole });
+      }
     }
   }
 
@@ -1661,7 +1922,7 @@ export function renderDamGallery({
     );
   }
 
-  function renderSectionedView(triggerQuickUpload, onlyRole = null) {
+  function renderSectionedView(triggerQuickUpload, triggerFolderUpload, onlyRole = null) {
     const grouped = new Map(SECTION_SPECS.map((s) => [s.key, []]));
     for (const a of assets) {
       if (!grouped.has(a.role)) grouped.set(a.role, []);
@@ -1690,6 +1951,7 @@ export function renderDamGallery({
         const isSupplementSection = spec.key === 'supplement';
         const isBackupSection = spec.key === 'backup';
         const isOtherZoneSection = isSupplementSection || isBackupSection;
+        const allowExternalDrop = !isSkuSection;
         const sectionClass = isBackupSection
           ? 'dam-section dam-section-backup'
           : isSupplementSection
@@ -1704,7 +1966,14 @@ export function renderDamGallery({
             className: sectionClass,
             'data-dam-section': spec.key,
             onDragover: (e) => {
-              if (!draggingId) return;
+              if (!draggingId) {
+                if (allowExternalDrop && !uploading && hasExternalFiles(e.dataTransfer)) {
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+                  e.currentTarget?.classList?.add?.('is-file-drop-over');
+                }
+                return;
+              }
               const dragged = assets.find((a) => a.asset_id === draggingId);
               if (!dragged || dragged.role === spec.key) return;
               const fromOtherZone = dragged.role === 'supplement' || dragged.role === 'backup';
@@ -1712,8 +1981,22 @@ export function renderDamGallery({
                 e.preventDefault();
               }
             },
+            onDragleave: (e) => {
+              if (!draggingId && (!e.relatedTarget || !e.currentTarget?.contains?.(e.relatedTarget))) {
+                e.currentTarget?.classList?.remove?.('is-file-drop-over');
+              }
+            },
             onDrop: (e) => {
-              if (!draggingId) return;
+              e.currentTarget?.classList?.remove?.('is-file-drop-over');
+              if (!draggingId) {
+                if (allowExternalDrop && !uploading && hasExternalFiles(e.dataTransfer)) {
+                  e.preventDefault();
+                  void collectDroppedFiles(e.dataTransfer).then((dropped) =>
+                    handleFileUpload(dropped, spec.key, '', '', { notifyWhenEmpty: true }),
+                  );
+                }
+                return;
+              }
               const dragged = assets.find((a) => a.asset_id === draggingId);
               if (!dragged || dragged.role === spec.key) return;
               const fromOtherZone = dragged.role === 'supplement' || dragged.role === 'backup';
@@ -1772,9 +2055,21 @@ export function renderDamGallery({
                         type: 'button',
                         className: 'dash-btn dash-btn-sm',
                         disabled: uploading,
+                        title: `选择图片、视频或 ZIP 压缩包导入到${spec.label}（ZIP 自动解压，不保留文件夹）`,
                         onClick: () => triggerQuickUpload(spec.key),
                       },
-                      isBackupSection ? '+ 上传图片/视频到留档区' : '+ 上传图片/视频到补充区',
+                      isBackupSection ? '+ 上传文件/ZIP到留档区' : '+ 上传文件/ZIP到补充区',
+                    ),
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-sm',
+                        disabled: uploading,
+                        title: `选择本地文件夹导入到${spec.label}（自动展开子目录与 ZIP 包，不保留文件夹）`,
+                        onClick: () => triggerFolderUpload(spec.key),
+                      },
+                      '📁 传文件夹',
                     ),
                   )
                 : null,
@@ -1820,9 +2115,9 @@ export function renderDamGallery({
                 'div',
                 { className: 'dam-section-empty' },
                 isBackupSection
-                  ? '暂无本地留档素材（支持图片与视频）。仅留本地不上传，可点卡片「留档」、拖入此区或点右侧按钮上传。'
+                  ? '暂无本地留档素材（支持图片、视频、文件夹与 ZIP 自动解压，不保留文件夹）。仅留本地不上传，可拖入此区或点右侧按钮导入。'
                   : isSupplementSection
-                    ? '暂无空间补充素材（支持图片与视频）。从上方弃用的素材会默认落入此区并随资料包上传，支持自由命名与点击改名。'
+                    ? '暂无空间补充素材（支持图片、视频、文件夹与 ZIP 自动解压，不保留文件夹）。从上方弃用的素材会默认落入此区并随资料包上传，也可直接拖入此区导入。'
                     : isSkuSection
                       ? '当前暂无 SKU。可点击右上角「+ 新增 SKU」创建规格并同步至三平台。'
                       : `当前「${spec.label}」暂无素材。`,
@@ -2123,7 +2418,7 @@ export function renderDamGallery({
     const fileInput = el('input', {
       type: 'file',
       multiple: true,
-      accept: 'image/*,video/*',
+      accept: MEDIA_FILE_ACCEPT,
       style: { display: 'none' },
       onChange: (e) => {
         void handleFileUpload(
@@ -2135,12 +2430,32 @@ export function renderDamGallery({
         e.target.value = '';
       },
     });
+    const folderInput = el('input', {
+      type: 'file',
+      multiple: true,
+      webkitdirectory: '',
+      directory: '',
+      style: { display: 'none' },
+      onChange: (e) => {
+        void handleFileUpload(e.target.files, pendingUploadRole, '', '');
+        e.target.value = '';
+      },
+    });
 
     const triggerQuickUpload = (targetRole, targetSkuSpec = '', replaceAssetId = '') => {
       pendingUploadRole = targetRole;
       pendingUploadSkuSpec = targetSkuSpec || '';
       pendingReplaceAssetId = replaceAssetId || '';
+      const isSingleSkuPick = Boolean(targetSkuSpec || replaceAssetId);
+      fileInput.accept = isSingleSkuPick ? 'image/*' : MEDIA_FILE_ACCEPT;
+      fileInput.multiple = !replaceAssetId;
       fileInput.click();
+    };
+    const triggerFolderUpload = (targetRole) => {
+      pendingUploadRole = targetRole;
+      pendingUploadSkuSpec = '';
+      pendingReplaceAssetId = '';
+      folderInput.click();
     };
 
     const roleSelect = el(
@@ -2196,15 +2511,28 @@ export function renderDamGallery({
           { className: 'dam-toolbar-right' },
           roleSelect,
           fileInput,
+          folderInput,
           el(
             'button',
             {
               type: 'button',
               className: 'dash-btn',
               disabled: uploading,
+              title: '选择本地图片、视频或 ZIP 压缩包（ZIP 自动解压并扁平导入，不保留文件夹）',
               onClick: () => triggerQuickUpload(uploadRole),
             },
-            uploading ? '上传中...' : '+ 本地上传图片/视频',
+            uploading ? (uploadProgressText || '导入中...') : '+ 本地上传文件/ZIP',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn',
+              disabled: uploading,
+              title: '选择本地文件夹，自动展开子目录与 ZIP 包，仅平级导入内部素材（不保留文件夹）',
+              onClick: () => triggerFolderUpload(uploadRole),
+            },
+            '📁 上传文件夹',
           ),
         ),
       ),
@@ -2227,9 +2555,9 @@ export function renderDamGallery({
           )
         : null,
       activeRole === 'all'
-        ? renderSectionedView(triggerQuickUpload)
+        ? renderSectionedView(triggerQuickUpload, triggerFolderUpload)
         : activeRole === 'sku' || activeRole === 'supplement' || activeRole === 'backup'
-          ? renderSectionedView(triggerQuickUpload, activeRole)
+          ? renderSectionedView(triggerQuickUpload, triggerFolderUpload, activeRole)
           : visibleAssets.length === 0
             ? el('div', { className: 'dash-empty' }, '当前角色分类下暂无素材。')
             : el('div', { className: 'dam-grid' }, ...visibleAssets.map(renderAssetCard)),
