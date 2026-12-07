@@ -11,6 +11,7 @@
  */
 
 import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { bytesToBase64, extractMediaFromZipBytes } from '../../shared/zip_extract.js';
 import {
   attachLocalMediaFallback,
   getCachedLocalMediaUrl,
@@ -228,6 +229,16 @@ const ROLE_NAMES = {
   backup: '本地留档区（不上传）',
 };
 
+const CARD_ROLE_SHORT_LABELS = {
+  main: '主图',
+  main_3x4: '3:4',
+  sku: 'SKU',
+  detail: '详情',
+  video: '视频',
+  supplement: '补充',
+  backup: '留档',
+};
+
 function isVideoAsset(asset) {
   if (!asset) return false;
   if (asset.role === 'video') return true;
@@ -254,6 +265,21 @@ function readFileAsBase64(file) {
     reader.onerror = () => reject(new Error(`读取文件失败：${file.name}`));
     reader.readAsDataURL(file);
   });
+}
+
+async function readFileAsBytes(file) {
+  if (file instanceof Uint8Array) return file;
+  if (file?._bytes instanceof Uint8Array) return file._bytes;
+  if (typeof file?.arrayBuffer === 'function') {
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  const b64 = await readFileAsBase64(file);
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
 }
 
 export function renderDamGallery({
@@ -381,8 +407,47 @@ export function renderDamGallery({
   let editingAssetStem = '';
   let renamingAsset = false;
   let closeOpenCardMoreMenu = null;
-  let deleteModal = null; // { mode: 'single' | 'zone', role: 'supplement' | 'backup', targets: [...], deleteFile: true, deleting: false, error: '' }
+  let deleteModal = null; // { mode: 'single' | 'zone' | 'batch', role: 'supplement' | 'backup' | 'mixed', targets: [...], deleteFile: true, deleting: false, error: '' }
   let skuImageModal = null; // { skuId: string, skuSpec: string, currentAssetId: string | null }
+  const selectedIds = new Set();
+  let lastSelectedId = null;
+  const videoNodeCache = new Map();
+  const liveNoticeSlot = el('div', { className: 'dam-notice-slot' });
+  let liveToolbarUploadBtn = null;
+  let liveUploadBusyButtons = [];
+
+  function syncNoticeSlotInPlace() {
+    clearNode(liveNoticeSlot);
+    if (!statusNotice) return;
+    liveNoticeSlot.append(
+      el(
+        'div',
+        { className: `dash-notice ${statusNotice.tone} dam-notice-row` },
+        el('span', null, statusNotice.text),
+        typeof statusNotice.onUndo === 'function'
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-sm',
+                onClick: () => statusNotice.onUndo(),
+              },
+              statusNotice.undoLabel || '撤销',
+            )
+          : null,
+      ),
+    );
+  }
+
+  function syncUploadProgressInPlace() {
+    syncNoticeSlotInPlace();
+    if (liveToolbarUploadBtn) {
+      liveToolbarUploadBtn.textContent = uploading ? (uploadProgressText || '导入中...') : '+ 本地上传';
+    }
+    for (const btn of liveUploadBusyButtons) {
+      if (btn) btn.disabled = Boolean(uploading);
+    }
+  }
 
   function dismissOpenCardMoreMenu() {
     if (typeof closeOpenCardMoreMenu === 'function') {
@@ -390,6 +455,159 @@ export function renderDamGallery({
       closeOpenCardMoreMenu = null;
       fn();
     }
+  }
+
+  /**
+   * 拆分上传按钮（Split Button）：
+   * - 左侧主按钮直接触发文件/ZIP 选择；
+   * - 右侧 ▾ 按钮展开轻量菜单，支持「上传文件夹」或「选择文件 / ZIP」。
+   */
+  function buildUploadSplitButton({
+    targetKey = 'toolbar',
+    label,
+    fileTitle,
+    folderTitle,
+    small = false,
+    disabled = false,
+    onSelectFiles,
+    onSelectFolder,
+  }) {
+    let menuOpen = false;
+    let outsideClickHandler = null;
+    let keydownHandler = null;
+    let wrapEl = null;
+
+    const btnSizeClass = small ? ' dash-btn-sm' : '';
+    const menuEl = el('div', {
+      className: 'dam-split-menu',
+      role: 'menu',
+      hidden: true,
+    });
+    const mainBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `dash-btn${btnSizeClass} dam-split-main`,
+        'data-upload-action': 'files',
+        disabled,
+        title: fileTitle,
+        onClick: () => {
+          dismissOpenCardMoreMenu();
+          onSelectFiles();
+        },
+      },
+      label,
+    );
+    const toggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `dash-btn${btnSizeClass} dam-split-toggle`,
+        'data-upload-action': 'menu',
+        'aria-haspopup': 'menu',
+        'aria-expanded': 'false',
+        'aria-label': '展开更多上传方式（上传文件夹）',
+        title: '展开更多上传方式（上传文件夹）',
+        disabled,
+      },
+      '▾',
+    );
+
+    const closeMenu = () => {
+      menuOpen = false;
+      menuEl.hidden = true;
+      toggleBtn.setAttribute('aria-expanded', 'false');
+      if (outsideClickHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('click', outsideClickHandler);
+      }
+      if (keydownHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', keydownHandler);
+      }
+      outsideClickHandler = null;
+      keydownHandler = null;
+      if (closeOpenCardMoreMenu === closeMenu) closeOpenCardMoreMenu = null;
+    };
+
+    const openMenu = () => {
+      dismissOpenCardMoreMenu();
+      menuOpen = true;
+      menuEl.hidden = false;
+      toggleBtn.setAttribute('aria-expanded', 'true');
+      closeOpenCardMoreMenu = closeMenu;
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        outsideClickHandler = (ev) => {
+          if (wrapEl && typeof wrapEl.contains === 'function' && wrapEl.contains(ev.target)) return;
+          closeMenu();
+        };
+        keydownHandler = (ev) => {
+          if (ev?.key === 'Escape') closeMenu();
+        };
+        setTimeout(() => {
+          if (menuOpen && outsideClickHandler) document.addEventListener('click', outsideClickHandler);
+          if (menuOpen && keydownHandler) document.addEventListener('keydown', keydownHandler);
+        }, 0);
+      }
+    };
+
+    toggleBtn.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      if (disabled) return;
+      if (menuOpen) closeMenu();
+      else openMenu();
+    });
+
+    menuEl.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          className: 'dash-more-item',
+          'data-upload-mode': 'folder',
+          disabled,
+          title: folderTitle,
+          onClick: (e) => {
+            e?.stopPropagation?.();
+            closeMenu();
+            onSelectFolder();
+          },
+        },
+        '📁 上传文件夹',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          className: 'dash-more-item',
+          'data-upload-mode': 'files',
+          disabled,
+          title: fileTitle,
+          onClick: (e) => {
+            e?.stopPropagation?.();
+            closeMenu();
+            onSelectFiles();
+          },
+        },
+        '选择文件 / ZIP',
+      ),
+    );
+
+    wrapEl = el(
+      'div',
+      {
+        className: 'dam-split-upload',
+        'data-dam-upload-split': targetKey,
+      },
+      mainBtn,
+      toggleBtn,
+      menuEl,
+    );
+    liveUploadBusyButtons.push(mainBtn, toggleBtn);
+    if (targetKey === 'toolbar') {
+      liveToolbarUploadBtn = mainBtn;
+    }
+    return wrapEl;
   }
 
   function splitFilenameExt(filename) {
@@ -606,14 +824,22 @@ export function renderDamGallery({
   }
 
   function openDeleteModal({ mode = 'single', role = '', targets = [] } = {}) {
-    if (role !== 'supplement' && role !== 'backup') return;
+    const normalizedMode = mode === 'zone' ? 'zone' : mode === 'batch' ? 'batch' : 'single';
+    if (normalizedMode !== 'batch' && role !== 'supplement' && role !== 'backup') return;
     const list = (Array.isArray(targets) ? targets : []).filter(
       (a) => a && (a.role === 'supplement' || a.role === 'backup'),
     );
     if (list.length === 0) return;
+    const uniqueRoles = new Set(list.map((a) => a.role));
+    const resolvedRole =
+      normalizedMode === 'batch'
+        ? uniqueRoles.size === 1
+          ? Array.from(uniqueRoles)[0]
+          : 'mixed'
+        : role;
     deleteModal = {
-      mode: mode === 'zone' ? 'zone' : 'single',
-      role,
+      mode: normalizedMode,
+      role: resolvedRole,
       targets: list,
       deleteFile: true,
       deleting: false,
@@ -665,12 +891,18 @@ export function renderDamGallery({
       const targetIds = modal.targets.map((a) => a.asset_id);
       const deleteFile = Boolean(modal.deleteFile);
       const res =
-        modal.mode === 'zone'
+        modal.mode === 'zone' || modal.mode === 'batch'
           ? await onDeleteAsset({ asset_ids: targetIds, delete_file: deleteFile })
           : await onDeleteAsset({ asset_id: targetIds[0], delete_file: deleteFile });
 
       const removedIdSet = new Set(targetIds);
       assets = assets.filter((a) => !removedIdSet.has(a.asset_id));
+      for (const removedId of removedIdSet) {
+        selectedIds.delete(removedId);
+      }
+      if (lastSelectedId && removedIdSet.has(lastSelectedId)) {
+        lastSelectedId = null;
+      }
       for (const entry of pendingDeletedSkus) {
         if (entry.assetId && removedIdSet.has(entry.assetId)) {
           entry.assetId = null;
@@ -694,30 +926,32 @@ export function renderDamGallery({
       const roleLabel = ROLE_NAMES[modal.role] || modal.role;
       const singleTarget = modal.targets[0];
       deleteModal = null;
+      const cleanupSuffix =
+        removedFileCount > 0
+          ? `，并清理 ${removedFileCount} 个本地磁盘文件`
+          : deleteFile
+            ? '（已移除索引）'
+            : '（已保留本地磁盘文件）';
       statusNotice = {
         tone: 'ok',
         text:
           modal.mode === 'zone'
-            ? `已清空「${roleLabel}」共 ${targetIds.length} 项素材${
-                removedFileCount > 0
-                  ? `，并清理 ${removedFileCount} 个本地磁盘文件`
-                  : deleteFile
-                    ? '（已移除索引）'
-                    : '（已保留本地磁盘文件）'
-              }`
-            : `已删除「${singleTarget?.filename || targetIds[0]}」${
-                removedFileCount > 0
-                  ? '并清理本地磁盘文件'
-                  : deleteFile
-                    ? '（原文件仍被其他素材引用或不存在，已移除索引）'
-                    : '（已保留本地磁盘文件）'
-              }`,
+            ? `已清空「${roleLabel}」共 ${targetIds.length} 项素材${cleanupSuffix}`
+            : modal.mode === 'batch'
+              ? `已批量删除 ${targetIds.length} 项素材${cleanupSuffix}`
+              : `已删除「${singleTarget?.filename || targetIds[0]}」${
+                  removedFileCount > 0
+                    ? '并清理本地磁盘文件'
+                    : deleteFile
+                      ? '（原文件仍被其他素材引用或不存在，已移除索引）'
+                      : '（已保留本地磁盘文件）'
+                }`,
       };
     } catch (error) {
       modal.deleting = false;
       modal.error = `删除失败：${error?.message || error}`;
     } finally {
-      render({ anchorRole: modal.role });
+      render({ anchorRole: modal.role === 'mixed' ? '' : modal.role });
     }
   }
 
@@ -889,6 +1123,149 @@ export function renderDamGallery({
       counters[item.role] = (counters[item.role] || 0) + 1;
       item.ordinal = counters[item.role];
     }
+  }
+
+  function toggleSelectAsset(assetId, { shiftKey = false, scopeItems = null, anchorRole = '' } = {}) {
+    if (!assetId) return;
+    if (shiftKey && lastSelectedId && Array.isArray(scopeItems)) {
+      const idxA = scopeItems.findIndex((a) => a.asset_id === lastSelectedId);
+      const idxB = scopeItems.findIndex((a) => a.asset_id === assetId);
+      if (idxA >= 0 && idxB >= 0) {
+        const start = Math.min(idxA, idxB);
+        const end = Math.max(idxA, idxB);
+        for (let i = start; i <= end; i += 1) {
+          selectedIds.add(scopeItems[i].asset_id);
+        }
+        lastSelectedId = assetId;
+        render({ anchorRole });
+        return;
+      }
+    }
+    if (selectedIds.has(assetId)) {
+      selectedIds.delete(assetId);
+      if (lastSelectedId === assetId) lastSelectedId = null;
+    } else {
+      selectedIds.add(assetId);
+      lastSelectedId = assetId;
+    }
+    render({ anchorRole });
+  }
+
+  function toggleSelectZone(zoneRole) {
+    const zoneItems = assets.filter((a) => a.role === zoneRole);
+    if (zoneItems.length === 0) return;
+    const allSelected = zoneItems.every((a) => selectedIds.has(a.asset_id));
+    if (allSelected) {
+      for (const a of zoneItems) selectedIds.delete(a.asset_id);
+      if (lastSelectedId && !selectedIds.has(lastSelectedId)) lastSelectedId = null;
+    } else {
+      for (const a of zoneItems) selectedIds.add(a.asset_id);
+      lastSelectedId = zoneItems[zoneItems.length - 1].asset_id;
+    }
+    render({ anchorRole: zoneRole });
+  }
+
+  function clearSelection() {
+    if (selectedIds.size === 0) return;
+    selectedIds.clear();
+    lastSelectedId = null;
+    render();
+  }
+
+  function moveSelectedAssetsToRole(nextRole) {
+    if (!nextRole || selectedIds.size === 0) return;
+    const targets = assets.filter((a) => selectedIds.has(a.asset_id));
+    if (targets.length === 0) return;
+
+    const isCoreImageRole = ['main', 'main_3x4', 'sku', 'detail'].includes(nextRole);
+    let movedCount = 0;
+    let sameRoleCount = 0;
+    let skippedMediaCount = 0;
+    let skippedSkuDetailCount = 0;
+    const movedIds = [];
+    const disabledSpecs = [];
+
+    for (const target of targets) {
+      if (target.role === nextRole) {
+        sameRoleCount += 1;
+        continue;
+      }
+      const isVideo = isVideoAsset(target);
+      if (isVideo && isCoreImageRole) {
+        skippedMediaCount += 1;
+        continue;
+      }
+      if (!isVideo && nextRole === 'video') {
+        skippedMediaCount += 1;
+        continue;
+      }
+      if ((target.role === 'sku' || target.origin_role === 'sku') && nextRole === 'detail') {
+        skippedSkuDetailCount += 1;
+        continue;
+      }
+
+      const prevRole = target.role;
+      if (prevRole === 'sku' && (nextRole === 'supplement' || nextRole === 'backup')) {
+        const boundSku = findBoundSkuForAsset(target);
+        if (boundSku) {
+          const boundLower = boundSku.spec.toLowerCase();
+          const hasOtherSkuAsset = assets.some(
+            (x) =>
+              x.asset_id !== target.asset_id &&
+              x.role === 'sku' &&
+              !selectedIds.has(x.asset_id) &&
+              String(findBoundSkuForAsset(x)?.spec || x.spec || '').trim().toLowerCase() === boundLower,
+          );
+          if (!hasOtherSkuAsset) {
+            boundSku.enabled = false;
+            target.origin_sku_id = boundSku.sku_id;
+            target.origin_sku_spec = boundSku.spec;
+            skusDirty = true;
+            disabledSpecs.push(boundSku.spec);
+          }
+        }
+      }
+
+      target.role = nextRole;
+      target.disposition = 'use';
+      target.exclude_reason = '';
+      if (nextRole !== 'sku') target.spec = '';
+      target.ordinal = 999999 + movedCount;
+      movedCount += 1;
+      movedIds.push(target.asset_id);
+    }
+
+    if (movedCount === 0) {
+      const reasons = [];
+      if (sameRoleCount > 0) reasons.push(`${sameRoleCount} 项已在目标分区`);
+      if (skippedMediaCount > 0) reasons.push(`${skippedMediaCount} 项媒体类型不匹配`);
+      if (skippedSkuDetailCount > 0) reasons.push(`${skippedSkuDetailCount} 项 SKU 图禁止移入详情图`);
+      statusNotice = {
+        tone: 'warn',
+        text: `未执行迁移：${reasons.join('，') || '无符合条件的可迁移素材'}`,
+      };
+      render();
+      return;
+    }
+
+    assets.sort((x, y) => roleRank(x.role) - roleRank(y.role) || x.ordinal - y.ordinal);
+    recomputeOrdinals(assets);
+    hasUnsavedChanges = true;
+    for (const id of movedIds) selectedIds.delete(id);
+    if (lastSelectedId && !selectedIds.has(lastSelectedId)) lastSelectedId = null;
+
+    const extras = [];
+    if (disabledSpecs.length > 0) extras.push(`已停用关联 SKU：${disabledSpecs.join('、')}`);
+    if (skippedMediaCount > 0) extras.push(`跳过 ${skippedMediaCount} 项媒体类型不符`);
+    if (skippedSkuDetailCount > 0) extras.push(`跳过 ${skippedSkuDetailCount} 项 SKU 隔离锁定`);
+    if (sameRoleCount > 0) extras.push(`${sameRoleCount} 项已在目标分区`);
+    const extraText = extras.length > 0 ? `（${extras.join('；')}）` : '';
+
+    statusNotice = {
+      tone: 'ok',
+      text: `已批量将 ${movedCount} 项素材移入「${ROLE_NAMES[nextRole] || nextRole}」${extraText}，点击下方「保存变更并同步文件名」生效`,
+    };
+    render({ anchorRole: nextRole });
   }
 
   function moveAssetToRole(assetId, nextRole, { skuSpec = '' } = {}) {
@@ -1161,11 +1538,16 @@ export function renderDamGallery({
       return;
     }
 
+    const hadSkuModal = Boolean(skuImageModal);
     uploading = true;
     uploadProgressText = `导入中 (0/${validFiles.length})...`;
     skuImageModal = null;
     statusNotice = null;
-    render({ anchorRole: targetRole });
+    if (hadSkuModal) {
+      render({ anchorRole: targetRole });
+    } else {
+      syncUploadProgressInPlace();
+    }
 
     let importedCount = 0;
     let extractedZipCount = 0;
@@ -1202,39 +1584,75 @@ export function renderDamGallery({
         }
       }
 
+      // 第一阶段：在浏览器端直接解压所有 ZIP，确保上传队列仅包含具体图片与视频（绝不将 .zip 或文件夹上传入库）
+      const concreteItems = [];
       for (let i = 0; i < validFiles.length; i += 1) {
         const { file, isZip } = validFiles[i];
         const leafName = stripFolderPath(file.name) || 'asset.bin';
-        uploadProgressText = isZip
-          ? `解压导入 (${i + 1}/${validFiles.length})...`
-          : `导入中 (${i + 1}/${validFiles.length})...`;
+        if (!isZip) {
+          concreteItems.push({
+            filename: leafName,
+            contentType: file.type || 'application/octet-stream',
+            readBase64: () => readFileAsBase64(file),
+          });
+          continue;
+        }
+
+        uploadProgressText = `解压 ZIP (${i + 1}/${validFiles.length})...`;
         statusNotice = {
           tone: 'info',
-          text: isZip
-            ? `正在解压并扁平导入 (${i + 1}/${validFiles.length})：${leafName}`
-            : `正在导入 (${i + 1}/${validFiles.length})：${leafName}`,
+          text: `正在解压 ZIP 并提取图片/视频：${leafName}`,
         };
-        render({ anchorRole: targetRole });
+        syncUploadProgressInPlace();
 
         try {
-          const fileBase64 = await readFileAsBase64(file);
-          const uploadedRes = await onUploadSupplement?.({
+          const zipBytes = await readFileAsBytes(file);
+          const extracted = await extractMediaFromZipBytes(zipBytes, { role: targetRole });
+          skippedCount += extracted.skippedFiles.length;
+          if (!extracted.items.length) {
+            const skipHint =
+              extracted.skippedFiles.length > 0
+                ? `已跳过 ${extracted.skippedFiles.length} 个不兼容文件`
+                : '压缩包内无可用媒体';
+            failedItems.push(`${leafName}（未找到可导入「${roleLabel}」的图片或视频，${skipHint}）`);
+            continue;
+          }
+          extractedZipCount += 1;
+          for (const item of extracted.items) {
+            concreteItems.push({
+              filename: item.filename,
+              contentType: item.contentType,
+              readBase64: async () => bytesToBase64(item.data),
+            });
+          }
+        } catch (err) {
+          failedItems.push(`${leafName}（${err?.message || err}）`);
+        }
+      }
+
+      // 第二阶段：逐个上传具体图片与视频素材
+      for (let i = 0; i < concreteItems.length; i += 1) {
+        const item = concreteItems[i];
+        uploadProgressText = `导入中 (${i + 1}/${concreteItems.length})...`;
+        statusNotice = {
+          tone: 'info',
+          text: `正在导入 (${i + 1}/${concreteItems.length})：${item.filename}`,
+        };
+        syncUploadProgressInPlace();
+
+        try {
+          const fileBase64 = await item.readBase64();
+          await onUploadSupplement?.({
             fileBase64,
-            filename: leafName,
-            contentType: file.type || (isZip ? 'application/zip' : 'application/octet-stream'),
+            filename: item.filename,
+            contentType: item.contentType,
             role: targetRole,
             ...(targetSkuSpec ? { sku_spec: targetSkuSpec } : {}),
             ...(deferRefresh ? { deferRefresh: true } : {}),
           });
-          if (uploadedRes?.extracted_from_zip) {
-            importedCount += Number(uploadedRes.uploaded_count || 0);
-            skippedCount += Number(uploadedRes.skipped_count || 0);
-            extractedZipCount += 1;
-          } else {
-            importedCount += 1;
-          }
+          importedCount += 1;
         } catch (err) {
-          failedItems.push(`${leafName}（${err?.message || err}）`);
+          failedItems.push(`${item.filename}（${err?.message || err}）`);
         }
       }
 
@@ -1274,45 +1692,78 @@ export function renderDamGallery({
             tone: 'warn',
             text: `${statusNotice?.text || '导入完成'}（刷新列表失败：${refreshErr?.message || refreshErr}）`,
           };
-          render({ anchorRole: targetRole });
+          syncUploadProgressInPlace();
         }
-      } else {
+      } else if (replaceAssetId) {
         render({ anchorRole: targetRole });
+      } else {
+        syncUploadProgressInPlace();
       }
     }
   }
 
-  function renderAssetCard(asset) {
+  function renderAssetCard(asset, scopeItems = null) {
     const specLabel = getSpecLabel(asset);
     const isSupplement = asset.role === 'supplement';
     const isBackup = asset.role === 'backup';
     const isVideo = isVideoAsset(asset);
+    const isSelected = selectedIds.has(asset.asset_id);
     const hasCoreOrigin =
       asset.origin_role && asset.origin_role !== 'backup' && asset.origin_role !== 'supplement';
+    const shortRoleLabel = CARD_ROLE_SHORT_LABELS[asset.role] || ROLE_NAMES[asset.role] || asset.role;
+
+    const selectCheckBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `dam-select-check ${isSelected ? 'is-checked' : ''}`,
+        'data-select-asset': asset.asset_id,
+        'aria-label': isSelected ? `取消选中 ${asset.filename}` : `选中 ${asset.filename}`,
+        'aria-pressed': isSelected ? 'true' : 'false',
+        title: isSelected ? '取消选中（支持 Shift 连续选择）' : '选中该素材（支持 Shift 连续选择）',
+        onClick: (e) => {
+          e?.stopPropagation?.();
+          toggleSelectAsset(asset.asset_id, {
+            shiftKey: Boolean(e?.shiftKey),
+            scopeItems,
+            anchorRole: asset.role,
+          });
+        },
+      },
+      isSelected ? '✓' : '',
+    );
 
     let previewNode;
     if (isVideo) {
-      const resolvedUrl = asset.preview_url || getCachedLocalMediaUrl(asset.sha256);
-      const videoEl =
-        resolvedUrl || asset.sha256
-          ? el('video', {
-              ...(resolvedUrl ? { src: resolvedUrl } : {}),
-              controls: true,
-              playsinline: true,
-              preload: 'metadata',
-              className: 'dam-video',
-            })
-          : el('span', { className: 'dash-muted' }, '视频原件');
-      if (videoEl.tagName === 'VIDEO') {
-        attachLocalMediaFallback(videoEl, {
-          url: resolvedUrl,
-          sha256: asset.sha256,
-          loadLocalMediaUrl,
-        });
+      const resolvedUrl = getCachedLocalMediaUrl(asset.sha256) || asset.preview_url || '';
+      const cacheKey = `${resolvedUrl}|${asset.sha256 || ''}`;
+      const cachedVideo = videoNodeCache.get(asset.asset_id);
+      let videoEl;
+      if (cachedVideo && cachedVideo.key === cacheKey && cachedVideo.node) {
+        videoEl = cachedVideo.node;
+      } else {
+        videoEl =
+          resolvedUrl || asset.sha256
+            ? el('video', {
+                ...(resolvedUrl ? { src: resolvedUrl } : {}),
+                controls: true,
+                playsinline: true,
+                preload: 'metadata',
+                className: 'dam-video',
+              })
+            : el('span', { className: 'dash-muted' }, '视频原件');
+        if (videoEl.tagName === 'VIDEO') {
+          attachLocalMediaFallback(videoEl, {
+            url: resolvedUrl,
+            sha256: asset.sha256,
+            loadLocalMediaUrl,
+          });
+          videoNodeCache.set(asset.asset_id, { key: cacheKey, node: videoEl });
+        }
       }
-      previewNode = el('div', { className: 'dam-thumb dam-video-box' }, videoEl);
+      previewNode = el('div', { className: 'dam-thumb dam-video-box' }, selectCheckBtn, videoEl);
     } else {
-      const resolvedUrl = asset.preview_url || getCachedLocalMediaUrl(asset.sha256);
+      const resolvedUrl = getCachedLocalMediaUrl(asset.sha256) || asset.preview_url || '';
       const imgEl =
         resolvedUrl || asset.sha256
           ? el('img', {
@@ -1333,8 +1784,16 @@ export function renderDamGallery({
         'div',
         {
           className: 'dam-thumb is-zoomable',
-          title: '点击放大查看',
-          onClick: () => {
+          title: '点击放大查看（按住 Shift / Cmd 点击可多选）',
+          onClick: (e) => {
+            if (e?.shiftKey || e?.metaKey || e?.ctrlKey) {
+              toggleSelectAsset(asset.asset_id, {
+                shiftKey: Boolean(e?.shiftKey),
+                scopeItems,
+                anchorRole: asset.role,
+              });
+              return;
+            }
             const group = assets.filter((a) => a.role === asset.role && !isVideoAsset(a));
             const startIdx = Math.max(
               0,
@@ -1353,6 +1812,7 @@ export function renderDamGallery({
             });
           },
         },
+        selectCheckBtn,
         imgEl,
       );
     }
@@ -1559,12 +2019,12 @@ export function renderDamGallery({
           buildZoneMoveSelect(),
           el(
             'div',
-            { className: 'dam-zone-bottom-row' },
+            { className: 'dam-zone-row-actions' },
             el(
               'button',
               {
                 type: 'button',
-                className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
+                className: 'dam-card-del-btn',
                 title: isBackup ? '从本地留档区删除该素材（需确认）' : '从空间补充区删除该素材（需确认）',
                 disabled: saving || uploading || Boolean(deleteModal?.deleting),
                 onClick: () => openDeleteModal({ mode: 'single', role: asset.role, targets: [asset] }),
@@ -1672,7 +2132,7 @@ export function renderDamGallery({
     const cardEl = el(
       'div',
       {
-        className: `dam-card ${isBackup ? 'is-backup' : ''} ${isSupplement ? 'is-supplement' : ''}`,
+        className: `dam-card ${isBackup ? 'is-backup' : ''} ${isSupplement ? 'is-supplement' : ''} ${isSelected ? 'is-selected' : ''}`,
         draggable: !isEditingName,
         'data-asset-id': asset.asset_id,
       },
@@ -1695,7 +2155,14 @@ export function renderDamGallery({
               },
               '⋮⋮',
             ),
-            el('span', { className: 'dash-tag' }, `${ROLE_NAMES[asset.role] || asset.role} #${asset.ordinal}`),
+            el(
+              'span',
+              {
+                className: `dash-tag dam-role-pill is-${asset.role}`,
+                title: `${ROLE_NAMES[asset.role] || asset.role} #${asset.ordinal}`,
+              },
+              `${shortRoleLabel} #${asset.ordinal}`,
+            ),
           ),
           el('span', { className: 'dam-spec dash-mono' }, specLabel),
         ),
@@ -2013,66 +2480,98 @@ export function renderDamGallery({
             el(
               'div',
               { className: 'dam-section-title-group' },
+              isSupplementSection || isBackupSection
+                ? el('span', {
+                    className: `dam-section-dot ${isBackupSection ? 'is-backup' : 'is-supplement'}`,
+                    'aria-hidden': 'true',
+                  })
+                : null,
               el('h3', { className: 'dam-section-title' }, spec.label),
               el('span', { className: 'dash-tag dash-mono' }, skuCountLabel),
-              el('span', { className: 'dash-muted' }, spec.hint),
+              el('span', { className: 'dash-muted dam-section-hint' }, spec.hint),
             ),
-            isSkuSection
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-sm dash-btn-primary',
-                    disabled: addingSku || uploading,
-                    onClick: () => {
-                      showAddSkuForm = !showAddSkuForm;
-                      render();
+            (() => {
+              const allZoneSelected =
+                items.length > 0 && items.every((a) => selectedIds.has(a.asset_id));
+              const selectedZoneCount = items.reduce(
+                (acc, a) => acc + (selectedIds.has(a.asset_id) ? 1 : 0),
+                0,
+              );
+              const selectZoneBtn =
+                items.length > 0
+                  ? el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `dash-btn dash-btn-sm dam-select-zone-btn ${allZoneSelected ? 'is-active' : ''}`,
+                        'data-dam-select-zone': spec.key,
+                        disabled: uploading,
+                        title: allZoneSelected
+                          ? `取消选中「${spec.label}」全部 ${items.length} 项`
+                          : `全选「${spec.label}」全部 ${items.length} 项以批量迁移或删除`,
+                        onClick: () => toggleSelectZone(spec.key),
+                      },
+                      allZoneSelected
+                        ? `取消全选 (${items.length})`
+                        : selectedZoneCount > 0
+                          ? `全选本区 (${selectedZoneCount}/${items.length})`
+                          : '全选',
+                    )
+                  : null;
+
+              if (isSkuSection) {
+                return el(
+                  'div',
+                  { className: 'dam-section-actions' },
+                  selectZoneBtn,
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm dash-btn-primary',
+                      disabled: addingSku || uploading,
+                      onClick: () => {
+                        showAddSkuForm = !showAddSkuForm;
+                        render();
+                      },
                     },
-                  },
-                  showAddSkuForm ? '收起新增 SKU' : '+ 新增 SKU',
-                )
-              : spec.allowQuickUpload
-                ? el(
-                    'div',
-                    { className: 'dam-section-actions' },
-                    items.length > 0
-                      ? el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
-                            disabled: saving || uploading || Boolean(deleteModal?.deleting),
-                            title: `清空「${spec.label}」全部 ${items.length} 项素材（需确认）`,
-                            onClick: () =>
-                              openDeleteModal({ mode: 'zone', role: spec.key, targets: items }),
-                          },
-                          isBackupSection ? '清空留档区' : '清空补充区',
-                        )
-                      : null,
-                    el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-sm',
-                        disabled: uploading,
-                        title: `选择图片、视频或 ZIP 压缩包导入到${spec.label}（ZIP 自动解压，不保留文件夹）`,
-                        onClick: () => triggerQuickUpload(spec.key),
-                      },
-                      isBackupSection ? '+ 上传文件/ZIP到留档区' : '+ 上传文件/ZIP到补充区',
-                    ),
-                    el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-sm',
-                        disabled: uploading,
-                        title: `选择本地文件夹导入到${spec.label}（自动展开子目录与 ZIP 包，不保留文件夹）`,
-                        onClick: () => triggerFolderUpload(spec.key),
-                      },
-                      '📁 传文件夹',
-                    ),
-                  )
-                : null,
+                    showAddSkuForm ? '收起新增 SKU' : '+ 新增 SKU',
+                  ),
+                );
+              }
+              if (spec.allowQuickUpload) {
+                return el(
+                  'div',
+                  { className: 'dam-section-actions' },
+                  selectZoneBtn,
+                  items.length > 0
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
+                          disabled: saving || uploading || Boolean(deleteModal?.deleting),
+                          title: `清空「${spec.label}」全部 ${items.length} 项素材（需确认）`,
+                          onClick: () =>
+                            openDeleteModal({ mode: 'zone', role: spec.key, targets: items }),
+                        },
+                        isBackupSection ? '清空留档区' : '清空补充区',
+                      )
+                    : null,
+                  buildUploadSplitButton({
+                    targetKey: spec.key,
+                    label: isBackupSection ? '+ 上传到留档区' : '+ 上传到补充区',
+                    fileTitle: `点击选择图片、视频或 ZIP 压缩包导入到${spec.label}（ZIP 自动解压，不保留文件夹）；点击右侧箭头可上传文件夹`,
+                    folderTitle: `选择本地文件夹导入到${spec.label}（自动展开子目录与 ZIP 包，不保留文件夹）`,
+                    small: true,
+                    disabled: uploading,
+                    onSelectFiles: () => triggerQuickUpload(spec.key),
+                    onSelectFolder: () => triggerFolderUpload(spec.key),
+                  }),
+                );
+              }
+              return selectZoneBtn ? el('div', { className: 'dam-section-actions' }, selectZoneBtn) : null;
+            })(),
           ),
           isSkuSection ? renderAddSkuPanel() : null,
           isSkuSection && pendingDeletedSkus.length > 0
@@ -2124,7 +2623,7 @@ export function renderDamGallery({
               )
             : null,
           items.length > 0
-            ? el('div', { className: 'dam-grid' }, ...items.map(renderAssetCard))
+            ? el('div', { className: 'dam-grid' }, ...items.map((item) => renderAssetCard(item, items)))
             : null,
           isSkuSection ? renderImagelessSkusBar(imagelessSkus, triggerQuickUpload) : null,
         );
@@ -2135,13 +2634,22 @@ export function renderDamGallery({
   function renderDeleteAssetModal() {
     const modal = deleteModal;
     if (!modal) return null;
-    const roleLabel = ROLE_NAMES[modal.role] || modal.role;
+    const roleLabel = modal.role === 'mixed' ? '空间补充区 / 本地留档区' : ROLE_NAMES[modal.role] || modal.role;
     const isZone = modal.mode === 'zone';
+    const isBatch = modal.mode === 'batch';
+    const isMulti = isZone || isBatch;
     const single = modal.targets[0];
     const previewNames = modal.targets.slice(0, 3).map((a) => a.filename).join('、');
     const unsavedCoreCount = modal.targets.filter(
       (a) => a.persisted_role !== 'supplement' && a.persisted_role !== 'backup',
     ).length;
+    const hasSupplementTarget = modal.targets.some((a) => a.role === 'supplement');
+
+    const modalTitle = isZone
+      ? `确认清空「${roleLabel}」？`
+      : isBatch
+        ? `确认批量删除已选 ${modal.targets.length} 项素材？`
+        : '确认删除该素材？';
 
     return el(
       'div',
@@ -2149,7 +2657,7 @@ export function renderDamGallery({
         className: 'dash-modal-backdrop',
         role: 'dialog',
         'aria-modal': 'true',
-        'aria-label': isZone ? `确认清空${roleLabel}` : '确认删除素材',
+        'aria-label': modalTitle,
         onClick: (e) => {
           if (e.target === e.currentTarget) closeDeleteModal();
         },
@@ -2157,21 +2665,17 @@ export function renderDamGallery({
       el(
         'div',
         { className: 'dash-modal-card' },
-        el(
-          'h2',
-          { className: 'dash-modal-title' },
-          isZone ? `确认清空「${roleLabel}」？` : '确认删除该素材？',
-        ),
+        el('h2', { className: 'dash-modal-title' }, modalTitle),
         el(
           'div',
           { className: 'dash-modal-summary' },
-          isZone
+          isMulti
             ? el('div', { style: { fontWeight: '600' } }, `共 ${modal.targets.length} 项素材（${roleLabel}）`)
             : el('div', { className: 'dash-mono', style: { fontWeight: '600', wordBreak: 'break-all' } }, single?.filename || ''),
           el(
             'div',
             { className: 'dash-muted', style: { marginTop: '4px' } },
-            isZone
+            isMulti
               ? `${previewNames}${modal.targets.length > 3 ? ` 等 ${modal.targets.length} 项` : ''}`
               : `${roleLabel} · ${getSpecLabel(single)}`,
           ),
@@ -2179,8 +2683,8 @@ export function renderDamGallery({
         el(
           'p',
           { className: 'dash-muted', style: { margin: '0', lineHeight: '1.5' } },
-          modal.role === 'supplement'
-            ? '「空间补充区（上传）」的素材会随资料包上传；删除后其余补充素材名称保持不变，并提示三平台重新生成资料包。'
+          hasSupplementTarget
+            ? '「空间补充区（上传）」的素材会随资料包上传；删除后其余素材名称保持不变，并提示三平台重新生成资料包。'
             : '「本地留档区（不上传）」仅留存本地，删除后不影响三平台已生成的资料包。',
         ),
         unsavedCoreCount > 0
@@ -2392,12 +2896,140 @@ export function renderDamGallery({
     window.scrollTo(snap.prevScrollX, targetY);
   }
 
+  function renderBatchActionBar(visibleAssets) {
+    const selectedAssets = assets.filter((a) => selectedIds.has(a.asset_id));
+    if (selectedAssets.length === 0) return null;
+
+    const hasImage = selectedAssets.some((a) => !isVideoAsset(a));
+    const hasVideo = selectedAssets.some((a) => isVideoAsset(a));
+    const hasSkuOrigin = selectedAssets.some((a) => a.role === 'sku' || a.origin_role === 'sku');
+    const allInRole = (roleKey) => selectedAssets.every((a) => a.role === roleKey);
+
+    const moveOptions = [el('option', { value: '', selected: true }, '批量移至...')];
+    if (!allInRole('supplement')) {
+      moveOptions.push(el('option', { value: 'supplement' }, '→ 空间补充区（上传）'));
+    }
+    if (!allInRole('backup')) {
+      moveOptions.push(el('option', { value: 'backup' }, '→ 本地留档区（不上传）'));
+    }
+    if (hasImage && !hasVideo) {
+      if (!allInRole('main')) moveOptions.push(el('option', { value: 'main' }, '→ 1:1 主图'));
+      if (!allInRole('main_3x4')) moveOptions.push(el('option', { value: 'main_3x4' }, '→ 3:4 主图'));
+      if (!hasSkuOrigin && !allInRole('detail')) {
+        moveOptions.push(el('option', { value: 'detail' }, '→ 详情图'));
+      }
+    } else if (hasVideo && !hasImage) {
+      if (!allInRole('video')) moveOptions.push(el('option', { value: 'video' }, '→ 主图视频'));
+    }
+
+    const deletableTargets = selectedAssets.filter(
+      (a) => a.role === 'supplement' || a.role === 'backup',
+    );
+    const protectedCount = selectedAssets.length - deletableTargets.length;
+    const allVisibleSelected =
+      visibleAssets.length > 0 && visibleAssets.every((a) => selectedIds.has(a.asset_id));
+
+    return el(
+      'div',
+      { className: 'dam-batch-bar', role: 'region', 'aria-label': '批量操作栏' },
+      el(
+        'div',
+        { className: 'dam-batch-left' },
+        el('span', { className: 'dam-batch-count' }, `已选 ${selectedAssets.length} 项`),
+        visibleAssets.length > 0
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dam-batch-ghost-btn',
+                onClick: () => {
+                  if (allVisibleSelected) {
+                    clearSelection();
+                  } else {
+                    for (const a of visibleAssets) selectedIds.add(a.asset_id);
+                    lastSelectedId = visibleAssets[visibleAssets.length - 1].asset_id;
+                    render();
+                  }
+                },
+              },
+              allVisibleSelected ? '取消全选' : `全选全部 (${visibleAssets.length})`,
+            )
+          : null,
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dam-batch-ghost-btn',
+            onClick: () => clearSelection(),
+          },
+          '清空已选',
+        ),
+      ),
+      el(
+        'div',
+        { className: 'dam-batch-right' },
+        el(
+          'select',
+          {
+            className: 'dash-select dam-batch-move-select',
+            'data-dam-batch-move': 'true',
+            'aria-label': '批量迁移已选素材',
+            disabled: saving || uploading,
+            onChange: (e) => {
+              const nextRole = String(e.target.value || '').trim();
+              e.target.value = '';
+              if (!nextRole) return;
+              moveSelectedAssetsToRole(nextRole);
+            },
+          },
+          ...moveOptions,
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-sm dash-btn-danger dam-batch-del-btn',
+            'data-dam-batch-delete': 'true',
+            disabled:
+              deletableTargets.length === 0 || saving || uploading || Boolean(deleteModal?.deleting),
+            title:
+              deletableTargets.length === 0
+                ? '核心发布区原件受保护不可直接删除，请先批量移至补充区或留档区'
+                : protectedCount > 0
+                  ? `删除其中 ${deletableTargets.length} 项（其余 ${protectedCount} 项为核心区原件受保护不参与删除）`
+                  : `批量删除已选 ${deletableTargets.length} 项素材（需确认）`,
+            onClick: () => openDeleteModal({ mode: 'batch', targets: deletableTargets }),
+          },
+          protectedCount > 0 && deletableTargets.length > 0
+            ? `批量删除可删项 (${deletableTargets.length})`
+            : deletableTargets.length > 0
+              ? `批量删除 (${deletableTargets.length})`
+              : '批量删除',
+        ),
+      ),
+    );
+  }
+
   function render({ anchorRole = '', preserveScroll = true } = {}) {
     dismissOpenCardMoreMenu();
     const scrollSnap = preserveScroll ? captureScrollAnchor(anchorRole) : null;
     if (scrollSnap && scrollSnap.prevHeight > 0 && root.style) {
       root.style.minHeight = `${Math.ceil(scrollSnap.prevHeight)}px`;
     }
+
+    const existingIdSet = new Set(assets.map((a) => a.asset_id));
+    for (const id of Array.from(selectedIds)) {
+      if (!existingIdSet.has(id)) selectedIds.delete(id);
+    }
+    for (const id of Array.from(videoNodeCache.keys())) {
+      if (!existingIdSet.has(id)) videoNodeCache.delete(id);
+    }
+    if (lastSelectedId && !existingIdSet.has(lastSelectedId)) {
+      lastSelectedId = null;
+    }
+    liveToolbarUploadBtn = null;
+    liveUploadBusyButtons = [];
+    root.className = selectedIds.size > 0 ? 'dam-gallery has-selection' : 'dam-gallery';
 
     const roleCounts = assets.reduce((acc, a) => {
       acc[a.role] = (acc[a.role] || 0) + 1;
@@ -2512,75 +3144,58 @@ export function renderDamGallery({
           roleSelect,
           fileInput,
           folderInput,
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn',
-              disabled: uploading,
-              title: '选择本地图片、视频或 ZIP 压缩包（ZIP 自动解压并扁平导入，不保留文件夹）',
-              onClick: () => triggerQuickUpload(uploadRole),
-            },
-            uploading ? (uploadProgressText || '导入中...') : '+ 本地上传文件/ZIP',
-          ),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn',
-              disabled: uploading,
-              title: '选择本地文件夹，自动展开子目录与 ZIP 包，仅平级导入内部素材（不保留文件夹）',
-              onClick: () => triggerFolderUpload(uploadRole),
-            },
-            '📁 上传文件夹',
-          ),
+          buildUploadSplitButton({
+            targetKey: 'toolbar',
+            label: uploading ? (uploadProgressText || '导入中...') : '+ 本地上传',
+            fileTitle: '点击选择本地图片、视频或 ZIP 压缩包（ZIP 自动解压并扁平导入，不保留文件夹）；点击右侧箭头可上传文件夹',
+            folderTitle: '选择本地文件夹，自动展开子目录与 ZIP 包，仅平级导入内部素材（不保留文件夹）',
+            small: false,
+            disabled: uploading,
+            onSelectFiles: () => triggerQuickUpload(uploadRole),
+            onSelectFolder: () => triggerFolderUpload(uploadRole),
+          }),
         ),
       ),
-      statusNotice
-        ? el(
-            'div',
-            { className: `dash-notice ${statusNotice.tone} dam-notice-row` },
-            el('span', null, statusNotice.text),
-            typeof statusNotice.onUndo === 'function'
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-sm',
-                    onClick: () => statusNotice.onUndo(),
-                  },
-                  statusNotice.undoLabel || '撤销',
-                )
-              : null,
-          )
-        : null,
+      (() => {
+        syncNoticeSlotInPlace();
+        return liveNoticeSlot;
+      })(),
       activeRole === 'all'
         ? renderSectionedView(triggerQuickUpload, triggerFolderUpload)
         : activeRole === 'sku' || activeRole === 'supplement' || activeRole === 'backup'
           ? renderSectionedView(triggerQuickUpload, triggerFolderUpload, activeRole)
           : visibleAssets.length === 0
             ? el('div', { className: 'dash-empty' }, '当前角色分类下暂无素材。')
-            : el('div', { className: 'dam-grid' }, ...visibleAssets.map(renderAssetCard)),
-      // 保存按钮固定在内容右下方，存在待保存变更时自动切换强调色
+            : el(
+                'div',
+                { className: 'dam-grid' },
+                ...visibleAssets.map((item) => renderAssetCard(item, visibleAssets)),
+              ),
+      // 底部悬浮停靠栏：上方为多选批量操作浮条，下方为保存同步条
       el(
         'div',
-        { className: `dam-sticky-save-bar ${hasUnsavedChanges ? 'is-dirty' : ''}` },
+        { className: 'dam-bottom-dock' },
+        renderBatchActionBar(visibleAssets),
         el(
-          'span',
-          { className: `dash-save-hint ${hasUnsavedChanges ? 'is-dirty' : ''}` },
-          hasUnsavedChanges
-            ? '● 有未保存的素材分区 / 排序 / SKU 变更，请点击右侧按钮落盘并同步文件名'
-            : '所有素材分区、排序与文件名均已同步',
-        ),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: `dash-btn ${hasUnsavedChanges ? 'dash-btn-save-dirty' : ''}`,
-            disabled: saving,
-            onClick: () => void handleSave(),
-          },
-          saving ? '保存并同步中...' : '保存变更并同步文件名',
+          'div',
+          { className: `dam-sticky-save-bar ${hasUnsavedChanges ? 'is-dirty' : ''}` },
+          el(
+            'span',
+            { className: `dash-save-hint ${hasUnsavedChanges ? 'is-dirty' : ''}` },
+            hasUnsavedChanges
+              ? '● 有未保存的素材分区 / 排序 / SKU 变更，请点击右侧按钮落盘并同步文件名'
+              : '所有素材分区、排序与文件名均已同步',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `dash-btn ${hasUnsavedChanges ? 'dash-btn-save-dirty' : ''}`,
+              disabled: saving,
+              onClick: () => void handleSave(),
+            },
+            saving ? '保存并同步中...' : '保存变更并同步文件名',
+          ),
         ),
       ),
       renderDeleteAssetModal(),

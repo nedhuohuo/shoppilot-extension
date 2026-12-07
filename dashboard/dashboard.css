@@ -332,16 +332,99 @@ html, body {
   border-color: #b45309 !important;
 }
 
-.dam-sticky-save-bar {
+.dam-bottom-dock {
   position: sticky;
   bottom: 12px;
-  z-index: 20;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.dam-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.94);
+  backdrop-filter: blur(10px);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.24);
+}
+.dam-batch-left,
+.dam-batch-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dam-batch-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.dam-batch-ghost-btn {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(255, 255, 255, 0.08);
+  color: #e2e8f0;
+  border-radius: 7px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--sp-font);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.dam-batch-ghost-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(226, 232, 240, 0.45);
+  color: #ffffff;
+}
+.dam-batch-move-select {
+  height: 30px;
+  min-width: 158px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  background: rgba(30, 41, 59, 0.95);
+  color: #f8fafc;
+  cursor: pointer;
+}
+.dam-batch-move-select:hover:not(:disabled) {
+  border-color: #60a5fa;
+  background: #1e293b;
+}
+.dam-batch-move-select option {
+  background: #0f172a;
+  color: #f8fafc;
+}
+.dam-batch-del-btn {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+}
+
+.dam-sticky-save-bar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 14px;
   padding: 10px 14px;
   border-radius: var(--sp-radius-md);
   background: rgba(255, 255, 255, 0.96);
@@ -846,30 +929,41 @@ html, body {
 
 .dam-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 12px;
 }
 
 .dam-card {
-  background: var(--sp-bg);
-  border: 1px solid var(--sp-border-soft);
-  border-radius: var(--sp-radius-sm);
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
   overflow: visible;
   display: flex;
   flex-direction: column;
-  box-shadow: var(--sp-shadow-card);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   font-size: 12px;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease, opacity 0.14s ease, background 0.16s ease;
+}
+.dam-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  transform: translateY(-1px);
+}
+.dam-card.is-selected {
+  border-color: #2563eb;
+  background: #f8fbff;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2), 0 4px 12px rgba(37, 99, 235, 0.08);
 }
 .dam-card.is-dragging {
   opacity: 0.45;
+  transform: none;
 }
 .dam-card.is-drag-over {
   border-color: var(--sp-primary);
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
 }
 .dam-card > .dam-thumb {
-  border-radius: var(--sp-radius-sm) var(--sp-radius-sm) 0 0;
+  border-radius: 9px 9px 0 0;
   overflow: hidden;
 }
 .dam-card.is-excluded {
@@ -879,25 +973,72 @@ html, body {
 }
 
 .dam-thumb {
+  position: relative;
   aspect-ratio: 1 / 1;
-  background: var(--sp-surface);
+  background: #f8fafc;
+  padding: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-bottom: 1px solid var(--sp-border-soft);
+  border-bottom: 1px solid #f1f5f9;
+}
+.dam-thumb.dam-video-box {
+  padding: 0;
+  background: #0f172a;
 }
 .dam-thumb img, .dam-video {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
+  border-radius: 4px;
+}
+
+.dam-select-check {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1.5px solid #cbd5e1;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(4px);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.dam-card:hover .dam-select-check,
+.dam-gallery.has-selection .dam-select-check,
+.dam-select-check.is-checked,
+.dam-select-check:focus-visible {
+  opacity: 1;
+}
+.dam-select-check:hover {
+  border-color: #2563eb;
+  transform: scale(1.05);
+}
+.dam-select-check.is-checked {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
 }
 
 .dam-card-body {
-  padding: 6px 8px 8px;
+  padding: 8px 10px 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -905,26 +1046,34 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
 }
 .dam-card-top-left {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 .dam-drag-handle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1;
   color: var(--sp-muted);
   cursor: grab;
-  padding: 2px 2px;
+  padding: 2px;
   border-radius: 4px;
   user-select: none;
   flex-shrink: 0;
+  opacity: 0.35;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.dam-card:hover .dam-drag-handle {
+  opacity: 1;
 }
 .dam-drag-handle:hover {
   color: var(--sp-fg);
@@ -935,13 +1084,40 @@ html, body {
 }
 .dam-card-top .dash-tag {
   font-size: 11px;
-  padding: 1px 6px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dam-role-pill.is-supplement {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #dbeafe;
+}
+.dam-role-pill.is-backup {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.dam-role-pill.is-main,
+.dam-role-pill.is-main_3x4,
+.dam-role-pill.is-sku,
+.dam-role-pill.is-detail,
+.dam-role-pill.is-video {
+  background: #f1f5f9;
+  color: #334155;
+  border-color: #e2e8f0;
 }
 
 .dam-spec {
   font-size: 11px;
-  color: var(--sp-muted);
+  color: #64748b;
   white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .dam-filename {
@@ -950,6 +1126,7 @@ html, body {
   text-overflow: ellipsis;
   font-weight: 600;
   font-size: 12px;
+  color: #0f172a;
 }
 .dam-filename.is-editable {
   cursor: text;
@@ -969,7 +1146,7 @@ html, body {
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
-  color: var(--sp-muted);
+  color: #94a3b8;
   cursor: pointer;
   padding: 0 4px;
   height: 20px;
@@ -977,6 +1154,12 @@ html, body {
   font-size: 12px;
   line-height: 1;
   flex-shrink: 0;
+  opacity: 0.35;
+  transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.dam-card:hover .dam-rename-btn,
+.dam-rename-btn:focus-visible {
+  opacity: 1;
 }
 .dam-rename-btn:hover:not(:disabled) {
   color: var(--sp-primary);
@@ -1039,8 +1222,10 @@ html, body {
   align-items: center;
   justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
+  gap: 5px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid #f1f5f9;
 }
 .dam-card-controls .dash-btn-sm {
   height: 24px;
@@ -1049,36 +1234,72 @@ html, body {
 }
 .dam-promote-select {
   height: 26px;
-  padding: 0 7px;
-  font-size: 11px;
+  padding: 0 22px 0 8px;
+  font-size: 11.5px;
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   max-width: none;
+  border-radius: 6px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.dam-promote-select:hover,
+.dam-promote-select:focus {
   border-color: #93c5fd;
   background: #eff6ff;
   color: #1d4ed8;
-  font-weight: 600;
-  cursor: pointer;
-}
-.dam-promote-select:hover {
-  border-color: var(--sp-primary);
-  background: #dbeafe;
 }
 .dam-zone-controls {
-  flex-direction: column;
-  align-items: stretch;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 6px;
 }
-.dam-zone-bottom-row {
-  display: flex;
+.dam-zone-row-actions {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  width: 100%;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.dam-card-del-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94a3b8;
+  border-radius: 6px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: var(--sp-font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.dam-card:hover .dam-card-del-btn {
+  color: #64748b;
+}
+.dam-card-del-btn:hover:not(:disabled) {
+  color: #dc2626;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+.dam-card-del-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .dam-arrow-pair {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.dam-notice-slot:empty {
+  display: none;
 }
 .dam-notice-row {
   display: flex;
@@ -2684,23 +2905,26 @@ html, body {
 }
 
 .dam-section {
-  background: var(--sp-bg);
-  border: 1px solid var(--sp-border-soft);
-  border-radius: var(--sp-radius-md);
-  padding: 12px 14px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 .dam-section-supplement {
-  background: #f5f9ff;
-  border: 1.5px dashed #3b82f6;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #3b82f6;
 }
 
 .dam-section-backup {
-  background: #fffdf7;
-  border: 1.5px dashed #f59e0b;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 3px solid #f59e0b;
 }
 
 .dam-section.is-file-drop-over {
@@ -2708,6 +2932,27 @@ html, body {
   border-style: dashed;
   background: #eff6ff;
   box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.dam-section-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.dam-section-dot.is-supplement {
+  background: #3b82f6;
+}
+.dam-section-dot.is-backup {
+  background: #f59e0b;
+}
+.dam-section-hint {
+  font-size: 12px;
+}
+.dam-select-zone-btn.is-active {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
 }
 
 .dam-section-header {
@@ -2723,6 +2968,56 @@ html, body {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.dam-split-upload {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+}
+.dam-split-upload .dam-split-main {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.dam-split-upload .dam-split-toggle {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-left: -1px;
+  padding: 0 8px;
+  min-width: 26px;
+  color: var(--sp-fg-secondary);
+}
+.dam-split-upload .dam-split-toggle.dash-btn-sm {
+  padding: 0 6px;
+  min-width: 24px;
+}
+.dam-split-upload .dam-split-main:hover:not(:disabled),
+.dam-split-upload .dam-split-toggle:hover:not(:disabled),
+.dam-split-upload .dam-split-toggle[aria-expanded='true'] {
+  position: relative;
+  z-index: 1;
+}
+.dam-split-upload .dam-split-toggle[aria-expanded='true'] {
+  background: var(--sp-surface);
+  color: var(--sp-fg);
+}
+.dam-split-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 152px;
+  padding: 4px;
+  background: var(--sp-bg);
+  border: 1px solid var(--sp-border);
+  border-radius: var(--sp-radius-sm);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dam-split-menu[hidden] {
+  display: none;
 }
 
 .dam-section-title-group {
@@ -2749,13 +3044,18 @@ html, body {
 }
 
 .dam-card.is-supplement {
-  border-color: #bfdbfe;
-  background: #eff6ff;
+  border-color: #e2e8f0;
+  background: #ffffff;
 }
 
 .dam-card.is-backup {
-  border-color: #fde68a;
-  background: #fffbeb;
+  border-color: #e2e8f0;
+  background: #ffffff;
+}
+.dam-card.is-supplement.is-selected,
+.dam-card.is-backup.is-selected {
+  border-color: #2563eb;
+  background: #f8fbff;
 }
 
 /* 行内操作按钮与危险软按钮 */

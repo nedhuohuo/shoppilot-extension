@@ -30,9 +30,11 @@ export function attachLocalMediaFallback(mediaEl, { url = '', sha256 = '', loadL
       const blobUrl = await loadLocalMediaUrl(key);
       if (blobUrl) {
         resolvedLocalMediaCache.set(key, blobUrl);
-        mediaEl.src = blobUrl;
-        if (typeof mediaEl.load === 'function') {
-          mediaEl.load();
+        if (mediaEl.src !== blobUrl) {
+          mediaEl.src = blobUrl;
+          if (typeof mediaEl.load === 'function') {
+            mediaEl.load();
+          }
         }
       }
     } catch {
@@ -40,12 +42,15 @@ export function attachLocalMediaFallback(mediaEl, { url = '', sha256 = '', loadL
     }
   };
 
-  if (!url) {
-    const cached = resolvedLocalMediaCache.get(key);
-    if (cached) {
+  const cached = resolvedLocalMediaCache.get(key);
+  if (cached) {
+    if (mediaEl.src !== cached) {
       mediaEl.src = cached;
-      return;
     }
+    return;
+  }
+
+  if (!url) {
     void loadLocal();
   } else {
     mediaEl.addEventListener?.('error', () => {
