@@ -51,6 +51,7 @@ import { renderAiCenter } from './components/ai_center.js';
 import { renderAiChat } from './components/ai_chat.js';
 import { renderKbWorkbench } from './components/kb_workbench.js';
 import { renderDifyChatPanel, renderDifyConfigSection } from './components/dify_panel.js';
+import { formatReleaseSize, triggerBase64FileDownload } from '../shared/extension_update.js';
 import {
   chooseDefaultMergeDirection,
   renderProductMergeModal,
@@ -175,6 +176,8 @@ const state = {
   healthError: '',
   bridgeSettings: { bridgeUrl: DEFAULT_BRIDGE_URL, hasToken: false, tokenMasked: '' },
   riskBreaks: {},
+  extensionUpdate: null,
+  extensionReleases: [],
   products: [],
   shops: [],
   brands: [],
@@ -394,6 +397,21 @@ async function refreshSystemStatus() {
       feature_catalog: [],
       must_change_password: false,
     };
+  }
+  if (state.health?.ok && state.auth.authenticated && !state.auth.must_change_password) {
+    const updRes = await sendSw(MSG.EXTENSION_CHECK_UPDATE, { force: false });
+    if (updRes?.ok && updRes.data) {
+      state.extensionUpdate = updRes.data;
+    }
+    if (state.auth.user?.role === 'admin') {
+      const listRes = await sendSw(MSG.EXTENSION_RELEASES_LIST);
+      if (listRes?.ok && Array.isArray(listRes.data?.releases)) {
+        state.extensionReleases = listRes.data.releases;
+      }
+    }
+  } else {
+    state.extensionUpdate = null;
+    state.extensionReleases = [];
   }
 }
 
@@ -3449,6 +3467,9 @@ function renderSettingsView() {
   let totpDisablePwd = '';
   let totpDisableCode = '';
   let totpBusy = false;
+  let updateChecking = false;
+  let updateDownloading = false;
+  let updateDownloaded = false;
 
   const wrap = el('div', { className: 'dash-main' });
 
@@ -3823,6 +3844,184 @@ function renderSettingsView() {
           ),
         ),
       ),
+      (() => {
+        const localVer = (() => {
+          try {
+            return chrome.runtime?.getManifest?.().version || '1.0.0';
+          } catch {
+            return '1.0.0';
+          }
+        })();
+        const extId = (() => {
+          try {
+            return state.extensionUpdate?.extensionId || chrome.runtime?.id || '';
+          } catch {
+            return state.extensionUpdate?.extensionId || '';
+          }
+        })();
+        const upd = state.extensionUpdate;
+        const latest = upd?.latest || null;
+        const sizeLabel = latest ? formatReleaseSize(latest.size_bytes) : '';
+        return el(
+          'section',
+          { className: 'dash-card' },
+          el('h3', { className: 'dash-card-heading' }, '插件版本与 NAS 在线更新'),
+          el(
+            'div',
+            { className: 'dash-muted' },
+            `当前安装版本：v${localVer}${extId ? ` · 扩展 ID：${extId}` : ''}`,
+          ),
+          upd?.available && latest
+            ? el(
+                'div',
+                {
+                  className: `dash-notice ${upd.hasUpdate ? 'warn' : 'ok'}`,
+                  style: 'margin-top:10px',
+                },
+                upd.hasUpdate
+                  ? `发现新版本 v${latest.version}${sizeLabel ? ` (${sizeLabel})` : ''}${latest.published_at ? ` · 发布于 ${latest.published_at}` : ''}${upd.forceUpdate ? '（建议立即升级）' : ''}`
+                  : `当前已是 NAS 托管的最新版本 v${latest.version}${latest.published_at ? ` · 发布于 ${latest.published_at}` : ''}`,
+              )
+            : el(
+                'div',
+                { className: 'dash-muted', style: 'margin-top:10px' },
+                'NAS 后端暂未上传插件发行包；管理员可通过前端仓库 npm run release 打包并直传 NAS 后自动向全端分发。',
+              ),
+          latest?.changelog
+            ? el(
+                'div',
+                {
+                  className: 'dash-muted',
+                  style: 'margin-top:8px;white-space:pre-wrap;line-height:1.5',
+                },
+                `更新说明：${latest.changelog}`,
+              )
+            : null,
+          updateDownloaded
+            ? el(
+                'div',
+                { className: 'dash-notice ok', style: 'margin-top:8px' },
+                '更新包已开始下载：请解压并覆盖原插件目录，然后点击「打开扩展管理页」点一下刷新按钮（使用固定密钥打包时登录态与设置自动保留）。',
+              )
+            : null,
+          el(
+            'div',
+            { className: 'dash-form-actions', style: 'margin-top:10px' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn',
+                disabled: updateChecking,
+                onClick: async () => {
+                  updateChecking = true;
+                  draw();
+                  try {
+                    const res = await sendSw(MSG.EXTENSION_CHECK_UPDATE, { force: true });
+                    if (res?.ok && res.data) {
+                      state.extensionUpdate = res.data;
+                      statusMsg = res.data.hasUpdate
+                        ? { tone: 'ok', text: `检测到新版本 v${res.data.latest?.version}，可点击下载更新。` }
+                        : res.data.available
+                          ? { tone: 'ok', text: `当前 v${localVer} 已是最新版本。` }
+                          : { tone: 'ok', text: 'NAS 后端暂未发布新版本压缩包。' };
+                    } else {
+                      statusMsg = { tone: 'err', text: res?.error || '检查更新失败' };
+                    }
+                    if (isAdmin) {
+                      const listRes = await sendSw(MSG.EXTENSION_RELEASES_LIST);
+                      if (listRes?.ok && Array.isArray(listRes.data?.releases)) {
+                        state.extensionReleases = listRes.data.releases;
+                      }
+                    }
+                  } catch (err) {
+                    statusMsg = { tone: 'err', text: err?.message || '检查更新失败' };
+                  } finally {
+                    updateChecking = false;
+                    draw();
+                  }
+                },
+              },
+              updateChecking ? '检查中...' : '检查更新',
+            ),
+            upd?.available && latest
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: `dash-btn ${upd.hasUpdate ? 'dash-btn-primary' : ''}`,
+                    disabled: updateDownloading,
+                    onClick: async () => {
+                      updateDownloading = true;
+                      draw();
+                      try {
+                        const res = await sendSw(MSG.EXTENSION_DOWNLOAD_UPDATE, {});
+                        if (!res?.ok || !res.data?.base64) {
+                          throw new Error(res?.error || '下载更新包失败');
+                        }
+                        triggerBase64FileDownload({
+                          base64: res.data.base64,
+                          filename: res.data.filename || latest.filename || 'shoppilot-extension.zip',
+                          contentType: res.data.contentType || 'application/zip',
+                        });
+                        updateDownloaded = true;
+                        statusMsg = { tone: 'ok', text: `已下载 v${latest.version} 更新包，解压覆盖原目录后刷新扩展即可。` };
+                      } catch (err) {
+                        statusMsg = { tone: 'err', text: err?.message || '下载更新包失败' };
+                      } finally {
+                        updateDownloading = false;
+                        draw();
+                      }
+                    },
+                  },
+                  updateDownloading ? '正在下载...' : `下载最新包 v${latest.version}`,
+                )
+              : null,
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn',
+                onClick: () => { void sendSw(MSG.EXTENSION_OPEN_EXTENSIONS_PAGE); },
+              },
+              '打开扩展管理页',
+            ),
+            extId
+              ? el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dash-btn',
+                    onClick: async () => {
+                      try {
+                        await navigator.clipboard.writeText(extId);
+                        statusMsg = { tone: 'ok', text: `已复制扩展 ID：${extId}（可填入 NAS PDD_ALLOWED_EXTENSION_IDS）` };
+                      } catch {
+                        statusMsg = { tone: 'err', text: '复制失败，请手动选中上方扩展 ID 复制' };
+                      }
+                      draw();
+                    },
+                  },
+                  '复制扩展 ID',
+                )
+              : null,
+          ),
+          isAdmin && Array.isArray(state.extensionReleases) && state.extensionReleases.length > 0
+            ? el(
+                'div',
+                { style: 'margin-top:12px;border-top:1px solid var(--border-soft, #e5e7eb);padding-top:10px' },
+                el('div', { className: 'dash-field-label', style: 'margin-bottom:6px' }, 'NAS 已托管发行历史（管理员可见）'),
+                ...state.extensionReleases.slice(0, 6).map((rel) =>
+                  el(
+                    'div',
+                    { className: 'dash-muted', style: 'font-size:12px;margin-bottom:4px' },
+                    `v${rel.version} · ${formatReleaseSize(rel.size_bytes) || `${rel.size_bytes || 0}B`} · ${rel.published_at || ''}${rel.changelog ? ` · ${rel.changelog}` : ''}`,
+                  ),
+                ),
+              )
+            : null,
+        );
+      })(),
       el(
         'section',
         { className: 'dash-card' },

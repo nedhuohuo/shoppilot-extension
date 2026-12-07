@@ -24,14 +24,22 @@ npm test
 node --test tests/*.test.mjs
 ```
 
-### 2. 构建绑定固定后端 API 的生产扩展包
+### 2. 构建并一键上传至 NAS 后端（多端统一分发更新）
 
 ```bash
-node scripts/build_release.mjs --api https://your-shoppilot-server.example.com
+# 首次生成固定扩展私钥（已 .gitignore 忽略，保证所有电脑扩展 ID 永久一致）
+node scripts/build_release.mjs --generate-key .release-key.pem
+
+# 仅本地构建绑定固定后端 API 的生产扩展包
+node scripts/build_release.mjs --api https://your-shoppilot-server.example.com --key-file .release-key.pem
+
+# 打包并直传 NAS 后端（支持从本地 .env.release 读取地址、私钥与管理员凭据）
+npm run release -- --changelog "本次更新内容说明"
 ```
 
 构建产物输出到 `dist/shoppilot-extension/` 及 `dist/shoppilot-extension.zip`（已被 `.gitignore` 忽略）：
 - 在 Chrome 地址栏打开 `chrome://extensions/` → 开启「开发者模式」→ 点击「加载已解压的扩展程序」选择 `dist/shoppilot-extension/` 即可使用。
+- 已安装插件会在侧边栏与「系统与连接设置」中自动检测 NAS 后端托管的新版本并提示一键下载更新。
 
 ### 3. 本地开发联调
 

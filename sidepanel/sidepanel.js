@@ -39,6 +39,10 @@ import {
   computeDefaultCoverageRange,
   getDatasource,
 } from '../shared/datasources/registry.js';
+import {
+  formatReleaseSize,
+  triggerBase64FileDownload,
+} from '../shared/extension_update.js';
 
 const rootEl = typeof document !== 'undefined' ? document.getElementById('sp-root') : null;
 
@@ -97,7 +101,20 @@ const state = {
   activeJob: null,
   socialVideo: createSocialVideoState(),
   datasourceHub: createDatasourceHubState(),
+  updateInfo: null,
+  updateDownloading: false,
+  updateDownloaded: false,
+  updateDismissedVersion: '',
+  updateError: '',
 };
+
+function getCurrentExtensionVersion() {
+  try {
+    return chrome.runtime?.getManifest?.().version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
 
 function sendSw(type, payload = {}) {
   return new Promise((resolve) => {
@@ -390,6 +407,9 @@ async function refreshAll({ fromTabEvent = false } = {}) {
       jobs.push(loadDatasourceHub());
     }
     if (jobs.length > 0) await Promise.all(jobs);
+    if (!fromTabEvent) {
+      void checkExtensionUpdate();
+    }
   } else {
     state.products = [];
     state.allProducts = [];
@@ -1841,7 +1861,118 @@ function renderFooter() {
           : '全局风控状态正常（L1/L2 就绪）',
       ),
     ),
-    el('span', { className: 'sp-mono sp-muted' }, 'v1.0'),
+    el('span', { className: 'sp-mono sp-muted' }, `v${getCurrentExtensionVersion()}`),
+  );
+}
+
+async function checkExtensionUpdate({ force = false } = {}) {
+  try {
+    const res = await sendSw(MSG.EXTENSION_CHECK_UPDATE, { force });
+    if (res?.ok && res.data) {
+      state.updateInfo = res.data;
+      state.updateError = '';
+      render();
+    }
+  } catch {
+    // 静默忽略检查更新失败，不打断日常使用
+  }
+}
+
+async function downloadExtensionUpdate() {
+  if (state.updateDownloading) return;
+  state.updateDownloading = true;
+  state.updateError = '';
+  render();
+  try {
+    const res = await sendSw(MSG.EXTENSION_DOWNLOAD_UPDATE, {});
+    if (!res?.ok || !res.data?.base64) {
+      throw new Error(res?.error || '下载更新包失败');
+    }
+    triggerBase64FileDownload({
+      base64: res.data.base64,
+      filename: res.data.filename || state.updateInfo?.latest?.filename || 'shoppilot-extension.zip',
+      contentType: res.data.contentType || 'application/zip',
+    });
+    state.updateDownloaded = true;
+  } catch (err) {
+    state.updateError = err?.message || '下载更新包失败';
+  } finally {
+    state.updateDownloading = false;
+    render();
+  }
+}
+
+function renderUpdateBanner() {
+  const info = state.updateInfo;
+  if (!info || !info.hasUpdate || !info.latest?.version) return null;
+  if (!info.forceUpdate && state.updateDismissedVersion === info.latest.version) return null;
+
+  const sizeText = formatReleaseSize(info.latest.size_bytes);
+  return el(
+    'section',
+    { className: `sp-card sp-update-banner ${info.forceUpdate ? 'is-force' : ''}` },
+    el(
+      'div',
+      { className: 'sp-update-head' },
+      el('div', { className: 'sp-update-title' }, `发现插件新版本 v${info.latest.version}`),
+      el(
+        'span',
+        { className: 'sp-mono sp-update-ver' },
+        `当前 v${info.localVersion || getCurrentExtensionVersion()}${sizeText ? ` · ${sizeText}` : ''}`,
+      ),
+    ),
+    info.latest.changelog
+      ? el('div', { className: 'sp-update-changelog' }, info.latest.changelog)
+      : null,
+    state.updateError
+      ? el('div', { className: 'sp-update-err' }, state.updateError)
+      : null,
+    state.updateDownloaded
+      ? el(
+          'div',
+          { className: 'sp-update-steps' },
+          '已开始下载更新包：1. 解压并覆盖原插件目录；2. 点击下方「打开扩展页」点刷新即可生效（登录态自动保留）。',
+        )
+      : null,
+    el(
+      'div',
+      { className: 'sp-update-actions' },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'sp-btn sp-btn-primary',
+          disabled: state.updateDownloading,
+          onClick: downloadExtensionUpdate,
+        },
+        state.updateDownloading ? '正在拉取更新包...' : state.updateDownloaded ? '重新下载更新包' : '一键下载更新包',
+      ),
+      state.updateDownloaded
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-btn',
+              onClick: () => { void sendSw(MSG.EXTENSION_OPEN_EXTENSIONS_PAGE); },
+            },
+            '打开扩展页刷新',
+          )
+        : null,
+      !info.forceUpdate
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-btn sp-btn-ghost',
+              onClick: () => {
+                state.updateDismissedVersion = info.latest.version;
+                render();
+              },
+            },
+            '稍后',
+          )
+        : null,
+    ),
   );
 }
 
@@ -1961,6 +2092,7 @@ function render() {
       { className: 'sp-main' },
       !state.health ? renderDisconnectedGuide() : null,
       !authedReady ? renderSidepanelAuthCard() : null,
+      authedReady ? renderUpdateBanner() : null,
       authedReady && canAnalytics && onDatasourcePage ? renderDatasourceHub() : null,
       authedReady && activeCardAllowed ? renderActiveTabCard() : null,
       authedReady && canAi ? renderAiShortcutCard() : null,

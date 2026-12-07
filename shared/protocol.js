@@ -135,6 +135,9 @@ export const API_ENDPOINTS = Object.freeze({
   adminInvites: '/api/ext/v1/admin/invites',
   adminInviteRevoke: (inviteId) => `/api/ext/v1/admin/invites/${encodeURIComponent(inviteId)}/revoke`,
   adminAuditLogs: '/api/ext/v1/admin/audit-logs',
+  extensionLatest: '/api/ext/v1/extension/latest',
+  extensionDownload: '/api/ext/v1/extension/download',
+  adminExtensionReleases: '/api/ext/v1/admin/extension/releases',
   collectCheck: '/api/ext/v1/collect/check',
   collectTbIngest: '/api/ext/v1/collect/tb/ingest',
   jobEvents: (jobId) => `/api/ext/v1/jobs/${encodeURIComponent(jobId)}/events`,
@@ -236,6 +239,10 @@ export const MSG = Object.freeze({
   OPEN_DASHBOARD: 'ext.ui.open_dashboard',
   OPEN_SIDE_PANEL: 'ext.ui.open_side_panel',
   OPEN_URL_TAB: 'ext.ui.open_url_tab',
+  EXTENSION_CHECK_UPDATE: 'ext.update.check',
+  EXTENSION_DOWNLOAD_UPDATE: 'ext.update.download',
+  EXTENSION_RELEASES_LIST: 'ext.update.admin.list',
+  EXTENSION_OPEN_EXTENSIONS_PAGE: 'ext.update.open_extensions_page',
 
   // 多租户用户认证与管理员功能开关
   AUTH_GET_STATE: 'ext.auth.get_state',

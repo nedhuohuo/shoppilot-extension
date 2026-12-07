@@ -4,3 +4,5 @@ node_modules/
 *.zip
 *.crx
 *.pem
+.env.release
+.env.release.*

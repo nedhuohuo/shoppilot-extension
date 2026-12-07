@@ -29,6 +29,7 @@ import { createPromoMessageHandlers } from './promo_handlers.js';
 import { createFinanceMessageHandlers } from './finance_handlers.js';
 import { createAnalyticsMessageHandlers } from './analytics_handlers.js';
 import { createAuthMessageHandlers } from './auth_handlers.js';
+import { createUpdateMessageHandlers } from './update_handlers.js';
 import { matchPromoPlatform } from '../shared/promo/page_specs.js';
 import { matchesShopIdentity, shopStorageKey } from '../content/promo/shop_context.js';
 import { isFinanceDatasourcePageUrl, matchDatasourceByUrl } from '../shared/datasources/registry.js';
@@ -253,6 +254,10 @@ const financeHandlers = createFinanceMessageHandlers({
   saveTargetHint: saveDatasourceTargetHint,
 });
 const analyticsHandlers = createAnalyticsMessageHandlers({ bridge });
+const updateRuntime = createUpdateMessageHandlers({
+  bridge,
+  isFirstPartyExtensionSender,
+});
 authRuntime = createAuthMessageHandlers({
   bridge,
   rawBridge,
@@ -890,6 +895,9 @@ async function handleMessage(message, sender) {
 
   if (Object.prototype.hasOwnProperty.call(authRuntime.handlers, type)) {
     return authRuntime.handlers[type](payload, sender);
+  }
+  if (Object.prototype.hasOwnProperty.call(updateRuntime.handlers, type)) {
+    return updateRuntime.handlers[type](payload, sender);
   }
   if (Object.prototype.hasOwnProperty.call(promoHandlers, type)) {
     return promoHandlers[type](payload, sender);
