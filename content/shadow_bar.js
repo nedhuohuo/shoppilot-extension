@@ -69,7 +69,7 @@ const SHADOW_BAR_CSS = `
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(980px, calc(100vw - 24px));
+  width: min(1160px, calc(100vw - 24px));
   z-index: 2147483640;
   font-family: var(--sp-font);
   color: var(--sp-fg);
@@ -210,6 +210,13 @@ button.sb-badge {
   align-items: center;
   gap: 6px;
   overflow: hidden;
+  white-space: nowrap;
+}
+.sb-mid > * {
+  white-space: nowrap;
+}
+.sb-mid > .sb-mono {
+  flex-shrink: 0;
 }
 
 .sb-actions {
@@ -217,7 +224,7 @@ button.sb-badge {
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .sb-collapse-btn {
@@ -593,7 +600,11 @@ button.sb-badge {
   color: var(--sp-fg);
   font-size: 12px;
   font-family: var(--sp-font);
-  max-width: 220px;
+  min-width: 110px;
+  max-width: 180px;
+  flex: 0 1 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sb-check {

@@ -6,6 +6,8 @@
  */
 
 import { clearNode, el } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
+import { downloadMediaAsset } from '../../shared/media_download.js';
 
 const resolvedLocalMediaCache = new Map();
 
@@ -86,6 +88,7 @@ export function openMediaLightbox({
     doc.body.style.overflow = 'hidden';
   }
   let closed = false;
+  let downloadResetTimer = null;
 
   const backdrop = el('div', {
     className: 'media-lb-backdrop',
@@ -97,6 +100,10 @@ export function openMediaLightbox({
   function close() {
     if (closed) return;
     closed = true;
+    if (downloadResetTimer) {
+      clearTimeout(downloadResetTimer);
+      downloadResetTimer = null;
+    }
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('keydown', onKeyDown, true);
     }
@@ -136,6 +143,65 @@ export function openMediaLightbox({
     const item = normalized[currentIndex];
     const isVideo = item.type === 'video';
     const url = String(item.url || '').trim();
+    const derivedFilename = (() => {
+      const explicit = String(item.filename || '').trim();
+      if (explicit) return explicit;
+      const titleText = String(item.title || '').trim();
+      if (!titleText) return '';
+      const parts = titleText.split('·').map((s) => s.trim()).filter(Boolean);
+      return parts.length > 0 ? parts[parts.length - 1] : titleText;
+    })();
+    const canDownload = Boolean(item.sha256 || url);
+    let downloading = false;
+    const downloadLabelEl = el('span', null, '下载');
+    const downloadBtn = canDownload
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: 'media-lb-download',
+            'aria-label': `下载 ${derivedFilename || (isVideo ? '视频' : '图片')}`,
+            title: isVideo ? '下载当前视频原件' : '下载当前图片原件',
+            onClick: async (e) => {
+              e?.stopPropagation?.();
+              if (downloading) return;
+              downloading = true;
+              downloadBtn.disabled = true;
+              downloadLabelEl.textContent = '下载中...';
+              try {
+                await downloadMediaAsset({
+                  filename: derivedFilename,
+                  sha256: item.sha256 || '',
+                  url,
+                  type: isVideo ? 'video' : 'image',
+                  loadLocalMediaUrl,
+                  getCachedUrl: getCachedLocalMediaUrl,
+                });
+                downloadLabelEl.textContent = '已下载';
+                if (downloadResetTimer) clearTimeout(downloadResetTimer);
+                downloadResetTimer = setTimeout(() => {
+                  downloadResetTimer = null;
+                  if (!closed) downloadLabelEl.textContent = '下载';
+                }, 1500);
+                downloadResetTimer?.unref?.();
+              } catch {
+                downloadLabelEl.textContent = '下载失败';
+                if (downloadResetTimer) clearTimeout(downloadResetTimer);
+                downloadResetTimer = setTimeout(() => {
+                  downloadResetTimer = null;
+                  if (!closed) downloadLabelEl.textContent = '下载';
+                }, 2000);
+                downloadResetTimer?.unref?.();
+              } finally {
+                downloading = false;
+                downloadBtn.disabled = false;
+              }
+            },
+          },
+          svgIcon('download', { size: 14 }),
+          downloadLabelEl,
+        )
+      : null;
 
     let mediaNode;
     if (isVideo) {
@@ -177,14 +243,19 @@ export function openMediaLightbox({
           item.subtitle ? el('span', { className: 'media-lb-sub dash-mono' }, item.subtitle) : null,
         ),
         el(
-          'button',
-          {
-            type: 'button',
-            className: 'media-lb-close',
-            'aria-label': '关闭预览',
-            onClick: close,
-          },
-          '✕',
+          'div',
+          { className: 'media-lb-actions' },
+          downloadBtn,
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'media-lb-close',
+              'aria-label': '关闭预览',
+              onClick: close,
+            },
+            '✕',
+          ),
         ),
       ),
       el(

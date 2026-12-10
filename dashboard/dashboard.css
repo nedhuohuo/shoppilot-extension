@@ -434,6 +434,32 @@ html, body {
   border-color: rgba(226, 232, 240, 0.45);
   color: var(--sp-bg);
 }
+.dam-batch-download-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 7px;
+  background: var(--sp-primary);
+  color: var(--sp-primary-fg);
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  font-family: var(--sp-font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.dam-batch-download-btn:hover:not(:disabled) {
+  background: var(--sp-primary-hover);
+  border-color: #93c5fd;
+}
+.dam-batch-download-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .dam-batch-move-select {
   height: 30px;
   min-width: 158px;
@@ -996,6 +1022,12 @@ html, body {
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
   transform: translateY(-1px);
 }
+.dam-card:has(.dam-card-more-trigger[aria-expanded='true']) {
+  position: relative;
+  z-index: 30;
+  transform: none;
+  border-color: #cbd5e1;
+}
 .dam-card.is-selected {
   border-color: #2563eb;
   background: #f8fbff;
@@ -1081,6 +1113,49 @@ html, body {
   background: #2563eb;
   border-color: #2563eb;
   color: var(--sp-bg);
+}
+.dam-thumb-download-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--sp-fg-secondary);
+  font-size: var(--sp-text-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+  transition: opacity 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+.dam-video-box .dam-thumb-download-btn {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+}
+.dam-card:hover .dam-thumb-download-btn,
+.dam-thumb-download-btn:focus-visible,
+.dam-thumb-download-btn.is-busy {
+  opacity: 1;
+}
+.dam-thumb-download-btn:hover:not(:disabled) {
+  background: var(--sp-primary);
+  border-color: var(--sp-primary);
+  color: var(--sp-primary-fg);
+  transform: scale(1.04);
+}
+.dam-thumb-download-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 .dam-card-body {
@@ -1247,21 +1322,86 @@ html, body {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+}
+.dam-card-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.dam-card-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-surface-warm);
+  color: var(--sp-fg-secondary);
+  font-size: var(--sp-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.dam-card-btn:hover:not(:disabled) {
+  background: var(--sp-primary-soft);
+  border-color: var(--sp-raw-blue-200);
+  color: var(--sp-primary-hover);
+}
+.dam-card-btn.is-accent {
+  background: var(--sp-primary-soft);
+  border-color: var(--sp-raw-blue-200);
+  color: var(--sp-primary-hover);
+  font-weight: 600;
+}
+.dam-card-btn.is-accent:hover:not(:disabled) {
+  background: var(--sp-primary);
+  border-color: var(--sp-primary);
+  color: var(--sp-primary-fg);
+}
+.dam-card-btn.is-warn-hover:hover:not(:disabled) {
+  background: var(--sp-warn-bg);
+  border-color: var(--sp-warn-border);
+  color: var(--sp-warn);
+}
+.dam-card-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .dam-card-more-trigger {
-  padding: 0 7px !important;
-  color: var(--sp-fg-secondary);
+  min-width: 26px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--sp-muted);
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.dam-card-more-trigger:hover:not(:disabled),
+.dam-card-more-trigger[aria-expanded='true'] {
+  background: var(--sp-surface);
+  border-color: var(--sp-border-soft);
+  color: var(--sp-fg);
 }
 .dam-card-more-menu {
   position: absolute;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 6px);
   right: 0;
-  min-width: 118px;
-  padding: 4px;
-  background: var(--sp-bg);
-  border: 1px solid var(--sp-border);
-  border-radius: var(--sp-radius-sm);
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+  min-width: 152px;
+  padding: 5px;
+  background: rgba(255, 255, 255, 0.98);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--sp-border-soft);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
   z-index: var(--sp-z-dropdown);
   display: flex;
   flex-direction: column;
@@ -1270,20 +1410,80 @@ html, body {
 .dam-card-more-menu[hidden] {
   display: none;
 }
+.dam-menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.dam-menu-group-label {
+  padding: 3px 8px 2px;
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  color: var(--sp-muted);
+  user-select: none;
+}
+.dam-menu-sep {
+  height: 1px;
+  margin: 4px 4px;
+  background: var(--sp-border-soft);
+}
+.dam-menu-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sp-fg);
+  font-size: var(--sp-text-xs);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.dam-menu-item:hover:not(:disabled) {
+  background: var(--sp-surface);
+  color: var(--sp-primary-hover);
+}
+.dam-menu-item .sp-icon {
+  color: var(--sp-muted);
+  flex-shrink: 0;
+  transition: color 0.12s ease;
+}
+.dam-menu-item:hover:not(:disabled) .sp-icon,
+.dam-menu-item.is-danger .sp-icon {
+  color: currentColor;
+}
+.dam-menu-item:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.dam-menu-item.is-danger {
+  color: var(--sp-danger);
+}
+.dam-menu-item.is-danger:hover:not(:disabled) {
+  background: var(--sp-danger-bg);
+  color: var(--sp-danger);
+}
 
 .dam-card-controls {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  gap: 5px;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
   margin-top: 2px;
-  padding-top: 6px;
-  border-top: 1px solid #f1f5f9;
+  padding-top: 7px;
+  border-top: 1px solid var(--sp-border-soft);
 }
 .dam-card-controls .dash-btn-sm {
-  height: 24px;
-  padding: 0 7px;
+  height: 26px;
+  padding: 0 8px;
   font-size: var(--sp-text-xs);
 }
 .dam-promote-select {
@@ -2100,6 +2300,17 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.packs-video-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.packs-video-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
 /* ============================================================
  * 图片放大 & 视频播放灯箱
@@ -2164,6 +2375,38 @@ html, body {
   color: #9ca3af;
 }
 
+.media-lb-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.media-lb-download {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #f9fafb;
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  font-family: var(--sp-font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.media-lb-download:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.88);
+  border-color: rgba(147, 197, 253, 0.75);
+}
+.media-lb-download:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 .media-lb-close {
   appearance: none;
   border: none;

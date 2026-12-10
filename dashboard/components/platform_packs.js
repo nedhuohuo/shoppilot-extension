@@ -27,7 +27,8 @@ import {
   formatSyncBadge,
 } from '../../shared/platform_sync_notice.js';
 import { renderAiDiffCards } from './ai_diff_cards.js';
-import { attachLocalMediaFallback, openMediaLightbox } from './media_lightbox.js';
+import { attachLocalMediaFallback, getCachedLocalMediaUrl, openMediaLightbox } from './media_lightbox.js';
+import { downloadMediaAsset } from '../../shared/media_download.js';
 import {
   DEFAULT_CATEGORY_PATHS,
   createCategoryTreeField,
@@ -1438,6 +1439,7 @@ export function renderPlatformPacks({
         type: asset.role === 'video' ? 'video' : 'image',
         url: getAssetPreviewUrl(asset, resolveMediaUrl),
         sha256: asset.sha256 || '',
+        filename: asset.filename || '',
         title: `${groupLabel} #${idx + 1}${asset.filename ? ` · ${asset.filename}` : ''}`,
         subtitle: getAssetDimText(asset),
       }));
@@ -1679,6 +1681,7 @@ export function renderPlatformPacks({
         type: 'image',
         url: r.imgUrl,
         sha256: r.imgSha256,
+        filename: r.imgFilename || `${r.spec || 'sku'}.jpg`,
         title: `SKU 图 · ${r.spec}${r.imgFilename ? ` · ${r.imgFilename}` : ''}`,
         subtitle: r.imgDim,
       }));
@@ -2184,18 +2187,48 @@ export function renderPlatformPacks({
                       sizeMb ? el('span', { className: 'dash-muted dash-mono' }, sizeMb) : null,
                     ),
                     el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-sm packs-video-zoom-btn',
-                        onClick: () =>
-                          openMediaLightbox({
-                            items: videoLbItems,
-                            startIndex: idx,
-                            loadLocalMediaUrl,
-                          }),
-                      },
-                      '放大播放',
+                      'div',
+                      { className: 'packs-video-actions' },
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm packs-video-dl-btn',
+                          title: `下载视频 ${asset.filename || ''}`,
+                          onClick: async (e) => {
+                            const btn = e?.currentTarget;
+                            if (btn) btn.disabled = true;
+                            try {
+                              await downloadMediaAsset({
+                                filename: asset.filename || `商品视频_${idx + 1}.mp4`,
+                                sha256: asset.sha256 || '',
+                                url,
+                                type: 'video',
+                                loadLocalMediaUrl,
+                                getCachedUrl: getCachedLocalMediaUrl,
+                              });
+                            } finally {
+                              if (btn) btn.disabled = false;
+                            }
+                          },
+                        },
+                        svgIcon('download', { size: 13 }),
+                        el('span', null, '下载'),
+                      ),
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm packs-video-zoom-btn',
+                          onClick: () =>
+                            openMediaLightbox({
+                              items: videoLbItems,
+                              startIndex: idx,
+                              loadLocalMediaUrl,
+                            }),
+                        },
+                        '放大播放',
+                      ),
                     ),
                   ),
                 );
@@ -2260,6 +2293,7 @@ export function renderPlatformPacks({
               type: 'image',
               url: getAssetPreviewUrl(asset, resolveMediaUrl),
               sha256: asset.sha256 || '',
+              filename: asset.filename || '',
               title: `详情图 #${idx + 1}${asset.filename ? ` · ${asset.filename}` : ''}`,
               subtitle: getAssetDimText(asset),
             }));

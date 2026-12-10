@@ -235,7 +235,16 @@
   }
 
   function render(state) {
-    const idChip = el('span', { className: 'sb-mono sb-muted' }, `#${state.itemId || itemId}`);
+    const curItemId = state.itemId || itemId;
+    const idChip = el(
+      'span',
+      {
+        className: 'sb-mono sb-muted sb-text-ellipsis',
+        style: { flexShrink: '0', whiteSpace: 'nowrap' },
+        title: `淘宝商品 ID：${curItemId}`,
+      },
+      `#${curItemId}`,
+    );
 
     if (state.status === COLLECT_STATES.IDLE) {
       const badge = dedupeBadgeFor(state.dedupe, state.checking);

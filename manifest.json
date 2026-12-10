@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ShopPilot 商翼工作台",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "多平台电商运营工作台：数据抓取、拼多多/淘宝千牛/京东三平台安全半自动发布、AI 聊天整理与经营利润分析。",
   "permissions": [
     "sidePanel",

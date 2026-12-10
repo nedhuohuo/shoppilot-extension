@@ -104,6 +104,14 @@ const ICON_PATHS = Object.freeze({
     'm7 10 5 5 5-5',
     'M12 15V3',
   ],
+  arrowLeft: [
+    'M19 12H5',
+    'm12 19-7-7 7-7',
+  ],
+  arrowRight: [
+    'M5 12h14',
+    'm12 5 7 7-7 7',
+  ],
 });
 
 /**

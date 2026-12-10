@@ -13,6 +13,7 @@
 import { appendChildren, clearNode, el, isImeComposing } from '../../shared/dom_primitives.js';
 import { svgIcon } from '../../shared/icons.js';
 import { bytesToBase64, extractMediaFromZipBytes } from '../../shared/zip_extract.js';
+import { downloadMediaAsset, downloadMediaBatch } from '../../shared/media_download.js';
 import {
   attachLocalMediaFallback,
   getCachedLocalMediaUrl,
@@ -404,6 +405,8 @@ export function renderDamGallery({
       : initialNotice;
   let draggingId = null;
   let backingUpAssetId = null;
+  const downloadingAssetIds = new Set();
+  let batchDownloading = false;
   let editingAssetId = null;
   let editingAssetStem = '';
   let renamingAsset = false;
@@ -455,6 +458,96 @@ export function renderDamGallery({
       const fn = closeOpenCardMoreMenu;
       closeOpenCardMoreMenu = null;
       fn();
+    }
+  }
+
+  function getDownloadZipPrefix() {
+    const raw = String(
+      product?.display_name ||
+        product?.short_title ||
+        product?.title ||
+        product?.core_id ||
+        '商品素材',
+    ).trim();
+    return raw.slice(0, 32) || '商品素材';
+  }
+
+  async function handleDownloadSingleAsset(asset, triggerEl = null) {
+    if (!asset || downloadingAssetIds.has(asset.asset_id)) return;
+    downloadingAssetIds.add(asset.asset_id);
+    if (triggerEl) {
+      triggerEl.disabled = true;
+      triggerEl.classList?.add?.('is-busy');
+    }
+    try {
+      const res = await downloadMediaAsset({
+        filename: asset.filename,
+        sha256: asset.sha256,
+        url: asset.preview_url,
+        type: isVideoAsset(asset) ? 'video' : 'image',
+        loadLocalMediaUrl,
+        getCachedUrl: getCachedLocalMediaUrl,
+      });
+      statusNotice = { tone: 'ok', text: `已开始下载：${res.filename}` };
+      syncNoticeSlotInPlace();
+    } catch (err) {
+      statusNotice = { tone: 'err', text: `下载失败：${err?.message || String(err)}` };
+      syncNoticeSlotInPlace();
+    } finally {
+      downloadingAssetIds.delete(asset.asset_id);
+      if (triggerEl) {
+        triggerEl.disabled = false;
+        triggerEl.classList?.remove?.('is-busy');
+      }
+    }
+  }
+
+  async function handleBatchDownload(selectedAssets, btnEl = null, labelEl = null) {
+    if (batchDownloading || !Array.isArray(selectedAssets) || selectedAssets.length === 0) return;
+    batchDownloading = true;
+    const defaultLabel = `批量下载 (${selectedAssets.length})`;
+    if (btnEl) btnEl.disabled = true;
+    if (labelEl) labelEl.textContent = selectedAssets.length > 1 ? `打包中 0/${selectedAssets.length}...` : '下载中...';
+    try {
+      const res = await downloadMediaBatch(
+        selectedAssets.map((a) => ({
+          filename: a.filename,
+          sha256: a.sha256,
+          url: a.preview_url,
+          type: isVideoAsset(a) ? 'video' : 'image',
+        })),
+        {
+          zipFilename: `${getDownloadZipPrefix()}_已选素材_${selectedAssets.length}项.zip`,
+          loadLocalMediaUrl,
+          getCachedUrl: getCachedLocalMediaUrl,
+          onProgress: ({ done, total }) => {
+            if (labelEl && total > 1) {
+              labelEl.textContent = `打包中 ${done}/${total}...`;
+            }
+          },
+        },
+      );
+      if (res.mode === 'single') {
+        statusNotice = { tone: 'ok', text: `已开始下载：${res.filename}` };
+      } else if (res.failed > 0) {
+        statusNotice = {
+          tone: 'warn',
+          text: `已打包下载 ${res.filename}（成功 ${res.succeeded} 项，${res.failed} 项未能读取已跳过）`,
+        };
+      } else {
+        statusNotice = {
+          tone: 'ok',
+          text: `已打包下载 ${res.filename}（共 ${res.succeeded} 项原件）`,
+        };
+      }
+      syncNoticeSlotInPlace();
+    } catch (err) {
+      statusNotice = { tone: 'err', text: `批量下载失败：${err?.message || String(err)}` };
+      syncNoticeSlotInPlace();
+    } finally {
+      batchDownloading = false;
+      if (btnEl) btnEl.disabled = false;
+      if (labelEl) labelEl.textContent = defaultLabel;
     }
   }
 
@@ -1772,6 +1865,22 @@ export function renderDamGallery({
       isSelected ? '✓' : '',
     );
 
+    const thumbDownloadBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'dam-thumb-download-btn',
+        'data-dam-thumb-download': asset.asset_id,
+        'aria-label': `下载 ${asset.filename}`,
+        title: isVideo ? `下载视频：${asset.filename}` : `下载图片：${asset.filename}`,
+        onClick: (e) => {
+          e?.stopPropagation?.();
+          void handleDownloadSingleAsset(asset, e?.currentTarget || thumbDownloadBtn);
+        },
+      },
+      svgIcon('download', { size: 13 }),
+    );
+
     let previewNode;
     if (isVideo) {
       const resolvedUrl = getCachedLocalMediaUrl(asset.sha256) || asset.preview_url || '';
@@ -1800,7 +1909,7 @@ export function renderDamGallery({
           videoNodeCache.set(asset.asset_id, { key: cacheKey, node: videoEl });
         }
       }
-      previewNode = el('div', { className: 'dam-thumb dam-video-box' }, selectCheckBtn, videoEl);
+      previewNode = el('div', { className: 'dam-thumb dam-video-box' }, selectCheckBtn, thumbDownloadBtn, videoEl);
     } else {
       const resolvedUrl = getCachedLocalMediaUrl(asset.sha256) || asset.preview_url || '';
       const imgEl =
@@ -1830,6 +1939,7 @@ export function renderDamGallery({
             type: 'image',
             url: a.preview_url,
             sha256: a.sha256,
+            filename: a.filename,
             title: `${ROLE_NAMES[a.role] || a.role} #${idx + 1} · ${a.filename}`,
             subtitle: getSpecLabel(a),
           })),
@@ -1865,6 +1975,7 @@ export function renderDamGallery({
           },
         },
         selectCheckBtn,
+        thumbDownloadBtn,
         imgEl,
       );
     }
@@ -1917,14 +2028,14 @@ export function renderDamGallery({
 
     const moveButtons = [];
     if (!isOtherZoneCard) {
-      // 核心发布区：不采用 = 直接移动分区；SKU 卡片底部仅保留高频 2 动作（换图 + 弃用→补充），其余收拢至 ⋯ 菜单
+      // 核心发布区：简洁扁平操作栏（左：高频动作；右：贴边 ⋯ 菜单）
       if (asset.role === 'sku') {
         moveButtons.push(
           el(
             'button',
             {
               type: 'button',
-              className: 'dash-btn dash-btn-sm',
+              className: 'dam-card-btn is-accent',
               disabled: uploading,
               title: skuDisplaySpec
                 ? `更换 SKU「${skuDisplaySpec}」的图片（可上传本地新图，或从补充区/留档区选图替换）`
@@ -1940,7 +2051,7 @@ export function renderDamGallery({
           'button',
           {
             type: 'button',
-            className: 'dash-btn dash-btn-sm',
+            className: 'dam-card-btn is-warn-hover',
             title: '不采用：从当前发布区移入「空间补充区（上传）」（保持自由命名，仍随资料包上传）',
             onClick: () => moveAssetToRole(asset.asset_id, 'supplement'),
           },
@@ -1953,7 +2064,7 @@ export function renderDamGallery({
             'button',
             {
               type: 'button',
-              className: 'dash-btn dash-btn-sm',
+              className: 'dam-card-btn',
               title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
               onClick: () => moveAssetToRole(asset.asset_id, 'backup'),
             },
@@ -1973,8 +2084,6 @@ export function renderDamGallery({
       const isMainZone = asset.role === 'main' || asset.role === 'main_3x4';
       const canSetCover = isMainZone && canMovePrev;
 
-      if (isBackup && !hasReorder) return null;
-
       let menuOpen = false;
       let outsideHandler = null;
       let keydownHandler = null;
@@ -1988,7 +2097,7 @@ export function renderDamGallery({
         'button',
         {
           type: 'button',
-          className: 'dash-btn dash-btn-sm dam-card-more-trigger',
+          className: 'dam-card-btn dam-card-more-trigger',
           'aria-haspopup': 'menu',
           'aria-expanded': 'false',
           'aria-label': '更多操作',
@@ -2041,36 +2150,16 @@ export function renderDamGallery({
         else openMenu();
       });
 
-      const menuButtons = [];
-      if (asset.role === 'sku') {
-        menuButtons.push(
-          el(
-            'button',
-            {
-              type: 'button',
-              role: 'menuitem',
-              className: 'dash-more-item',
-              disabled: saving,
-              title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
-              onClick: (e) => {
-                e?.stopPropagation?.();
-                closeMenu();
-                moveAssetToRole(asset.asset_id, 'backup');
-              },
-            },
-            '留档',
-          ),
-        );
-      }
+      const menuSections = [];
 
       if (hasReorder) {
-        menuButtons.push(
+        const reorderItems = [
           el(
             'button',
             {
               type: 'button',
               role: 'menuitem',
-              className: 'dash-more-item',
+              className: 'dam-menu-item',
               disabled: !canMovePrev || saving,
               title: canMovePrev ? '在当前分区内前移一位' : '已是本区第一位',
               onClick: (e) => {
@@ -2079,14 +2168,15 @@ export function renderDamGallery({
                 if (canMovePrev) swapByDrag(asset.asset_id, roleItems[posInRole - 1].asset_id);
               },
             },
-            '前移一位',
+            svgIcon('arrowLeft', { size: 13 }),
+            el('span', null, '前移一位'),
           ),
           el(
             'button',
             {
               type: 'button',
               role: 'menuitem',
-              className: 'dash-more-item',
+              className: 'dam-menu-item',
               disabled: !canMoveNext || saving,
               title: canMoveNext ? '在当前分区内后移一位' : '已是本区最后一位',
               onClick: (e) => {
@@ -2095,17 +2185,18 @@ export function renderDamGallery({
                 if (canMoveNext) swapByDrag(asset.asset_id, roleItems[posInRole + 1].asset_id);
               },
             },
-            '后移一位',
+            svgIcon('arrowRight', { size: 13 }),
+            el('span', null, '后移一位'),
           ),
-        );
+        ];
         if (isMainZone) {
-          menuButtons.push(
+          reorderItems.push(
             el(
               'button',
               {
                 type: 'button',
                 role: 'menuitem',
-                className: 'dash-more-item',
+                className: 'dam-menu-item',
                 disabled: !canSetCover || saving,
                 title: canSetCover ? '将此图设为当前主图区首图' : '已是当前主图区首图',
                 onClick: (e) => {
@@ -2114,20 +2205,70 @@ export function renderDamGallery({
                   if (canSetCover) swapByDrag(asset.asset_id, roleItems[0].asset_id);
                 },
               },
-              '设为首图',
+              svgIcon('sparkles', { size: 13 }),
+              el('span', null, '设为首图'),
             ),
           );
         }
+        menuSections.push(
+          el(
+            'div',
+            { className: 'dam-menu-group' },
+            el('div', { className: 'dam-menu-group-label' }, '排序调整'),
+            ...reorderItems,
+          ),
+        );
       }
 
-      if (!isBackup) {
-        menuButtons.push(
+      const archiveItems = [
+        el(
+          'button',
+          {
+            type: 'button',
+            role: 'menuitem',
+            className: 'dam-menu-item',
+            'data-dam-download-asset': asset.asset_id,
+            disabled: downloadingAssetIds.has(asset.asset_id),
+            title: isVideo ? '下载当前视频原件到本地' : '下载当前图片原件到本地',
+            onClick: (e) => {
+              e?.stopPropagation?.();
+              closeMenu();
+              void handleDownloadSingleAsset(asset);
+            },
+          },
+          svgIcon('download', { size: 13 }),
+          el('span', null, '下载原件'),
+        ),
+      ];
+      if (asset.role === 'sku') {
+        archiveItems.push(
           el(
             'button',
             {
               type: 'button',
               role: 'menuitem',
-              className: 'dash-more-item',
+              className: 'dam-menu-item',
+              disabled: saving,
+              title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                moveAssetToRole(asset.asset_id, 'backup');
+              },
+            },
+            svgIcon('folder', { size: 13 }),
+            el('span', null, '留档'),
+          ),
+        );
+      }
+      if (!isBackup) {
+        archiveItems.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dam-menu-item',
               disabled: Boolean(backingUpAssetId) || saving,
               title: '复制一份备份到本地留档区（不上传），原素材留在当前位置不动',
               onClick: (e) => {
@@ -2136,36 +2277,55 @@ export function renderDamGallery({
                 void handleBackupAsset(asset);
               },
             },
-            '备份到留档区',
+            svgIcon('layers', { size: 13 }),
+            el('span', null, '备份到留档区'),
+          ),
+        );
+      }
+      if (archiveItems.length > 0) {
+        menuSections.push(
+          el(
+            'div',
+            { className: 'dam-menu-group' },
+            el('div', { className: 'dam-menu-group-label' }, '文件与归档'),
+            ...archiveItems,
           ),
         );
       }
 
       if (asset.role === 'sku') {
-        menuButtons.push(
+        menuSections.push(
           el(
-            'button',
-            {
-              type: 'button',
-              role: 'menuitem',
-              className: 'dash-more-item is-danger',
-              disabled: saving,
-              title: boundSkuForDisplay
-                ? `删除 SKU「${boundSkuForDisplay.spec}」（同步清理三平台，原图自动移入空间补充区保护）`
-                : '删除该 SKU 并将原图移入空间补充区',
-              onClick: (e) => {
-                e?.stopPropagation?.();
-                closeMenu();
-                stageDeleteSku({ sku: boundSkuForDisplay, asset });
+            'div',
+            { className: 'dam-menu-group' },
+            el(
+              'button',
+              {
+                type: 'button',
+                role: 'menuitem',
+                className: 'dam-menu-item is-danger',
+                disabled: saving,
+                title: boundSkuForDisplay
+                  ? `删除 SKU「${boundSkuForDisplay.spec}」（同步清理三平台，原图自动移入空间补充区保护）`
+                  : '删除该 SKU 并将原图移入空间补充区',
+                onClick: (e) => {
+                  e?.stopPropagation?.();
+                  closeMenu();
+                  stageDeleteSku({ sku: boundSkuForDisplay, asset });
+                },
               },
-            },
-            '删SKU',
+              svgIcon('ban', { size: 13 }),
+              el('span', null, '删SKU'),
+            ),
           ),
         );
       }
 
-      if (menuButtons.length === 0) return null;
-      menuEl.append(...menuButtons);
+      if (menuSections.length === 0) return null;
+      menuSections.forEach((sec, idx) => {
+        if (idx > 0) menuEl.append(el('div', { className: 'dam-menu-sep', role: 'separator' }));
+        menuEl.append(sec);
+      });
 
       wrapEl = el('div', { className: 'dam-card-more-wrap' }, triggerBtn, menuEl);
       return wrapEl;
@@ -2197,8 +2357,9 @@ export function renderDamGallery({
         )
       : el(
           'div',
-          { className: 'dam-card-controls' },
-          el('div', { className: 'dam-order-btns' }, ...moveButtons, moreControl),
+          { className: 'dam-card-controls dam-core-controls' },
+          el('div', { className: 'dam-card-action-group' }, ...moveButtons),
+          moreControl,
         );
 
     const canFreeRename = isFreeNameRole(asset.role);
@@ -3177,6 +3338,26 @@ export function renderDamGallery({
       el(
         'div',
         { className: 'dam-batch-right' },
+        (() => {
+          const batchDownloadLabel = el('span', null, `批量下载 (${selectedAssets.length})`);
+          const batchDownloadBtn = el(
+            'button',
+            {
+              type: 'button',
+              className: 'dam-batch-download-btn',
+              'data-dam-batch-download': 'true',
+              disabled: batchDownloading || uploading,
+              title:
+                selectedAssets.length === 1
+                  ? '直接下载已选原件'
+                  : `将已选 ${selectedAssets.length} 项图片/视频打包为 ZIP 一键下载（保持原始画质）`,
+              onClick: () => void handleBatchDownload(selectedAssets, batchDownloadBtn, batchDownloadLabel),
+            },
+            svgIcon('download', { size: 13 }),
+            batchDownloadLabel,
+          );
+          return batchDownloadBtn;
+        })(),
         el(
           'select',
           {
