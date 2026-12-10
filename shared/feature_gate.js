@@ -6,15 +6,21 @@
 
 import { FEATURE_KEYS, MSG, hasFeature } from './protocol.js';
 
+export const DASHBOARD_NAV_GROUPS = Object.freeze([
+  { key: 'assets', label: '资产与发布' },
+  { key: 'ops', label: '经营与智能' },
+  { key: 'system', label: '系统管理' },
+]);
+
 export const DASHBOARD_NAV_SPECS = Object.freeze([
-  { key: 'products', hash: '#products', label: '商品资料总览', feature: FEATURE_KEYS.DATA_CAPTURE },
-  { key: 'profit', hash: '#profit', label: '📊 经营利润与退货', feature: FEATURE_KEYS.DATA_ANALYTICS },
-  { key: 'kb', hash: '#kb', label: '📚 品牌知识库', feature: FEATURE_KEYS.DATA_CAPTURE },
-  { key: 'publications', hash: '#publications', label: '三平台发布台账', feature: FEATURE_KEYS.PLATFORM_PUBLISH },
-  { key: 'chat', hash: '#chat', label: '💬 AI 资料库助手', feature: FEATURE_KEYS.AI_CHAT },
-  { key: 'ai', hash: '#ai', label: '✨ AI 能力与规范中心', feature: FEATURE_KEYS.AI_CHAT },
-  { key: 'admin', hash: '#admin', label: '🛡️ 用户与权限管理', adminOnly: true },
-  { key: 'settings', hash: '#settings', label: '系统与连接设置', alwaysVisible: true },
+  { key: 'products', hash: '#products', label: '商品中心', group: 'assets', icon: 'box', feature: FEATURE_KEYS.DATA_CAPTURE },
+  { key: 'profit', hash: '#profit', label: '经营驾驶舱', group: 'ops', icon: 'chart', feature: FEATURE_KEYS.DATA_ANALYTICS },
+  { key: 'kb', hash: '#kb', label: '品牌知识库', group: 'assets', icon: 'book', feature: FEATURE_KEYS.DATA_CAPTURE },
+  { key: 'publications', hash: '#publications', label: '发布台账', group: 'assets', icon: 'send', feature: FEATURE_KEYS.PLATFORM_PUBLISH },
+  { key: 'chat', hash: '#chat', label: 'AI 助手', group: 'ops', icon: 'message', feature: FEATURE_KEYS.AI_CHAT },
+  { key: 'ai', hash: '#ai', label: 'AI 与规范', group: 'system', icon: 'sliders', feature: FEATURE_KEYS.AI_CHAT },
+  { key: 'admin', hash: '#admin', label: '用户与权限', group: 'system', icon: 'shield', adminOnly: true },
+  { key: 'settings', hash: '#settings', label: '系统设置', group: 'system', icon: 'settings', alwaysVisible: true },
 ]);
 
 export function getVisibleDashboardNavItems(authState) {
@@ -25,6 +31,20 @@ export function getVisibleDashboardNavItems(authState) {
     if (item.feature) return hasFeature(authState, item.feature);
     return true;
   });
+}
+
+export function getGroupedDashboardNavItems(authState) {
+  const visible = getVisibleDashboardNavItems(authState);
+  const groupOrder = { assets: ['products', 'publications', 'kb'], ops: ['profit', 'chat'], system: ['ai', 'admin', 'settings'] };
+  return DASHBOARD_NAV_GROUPS
+    .map((group) => {
+      const order = groupOrder[group.key] || [];
+      const items = visible
+        .filter((item) => item.group === group.key)
+        .sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+      return { ...group, items };
+    })
+    .filter((group) => group.items.length > 0);
 }
 
 export function isDashboardViewAllowed(viewKey, authState) {

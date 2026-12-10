@@ -199,7 +199,7 @@ test('经营利润工作台视图：渲染 KPI、单品退货率与利润、缺�
     },
   });
   const text = view.textContent;
-  assert.match(text, /经营利润与退货分析/);
+  assert.match(text, /经营驾驶舱 · 利润与退货/);
   assert.match(text, /千万里户外运动/);
   assert.match(text, /22\.2%/);
   assert.match(text, /已退 1 \+ 在途 1/);
@@ -271,11 +271,86 @@ test('经营利润工作台视图：时间选中强调色（快捷预设命中 v
     callbacks: noopCallbacks,
   });
   const customBtns = findAll(customView, (n) => n.tagName === 'BUTTON' && n.className.includes('ana-preset-btn'));
-  assert.equal(customBtns.length, 3);
+  assert.equal(customBtns.length, 4);
   assert.ok(customBtns.every((b) => !b.className.includes('is-active') && b.attrs.get('aria-pressed') === 'false'));
   const customInputs = findAll(customView, (n) => n.tagName === 'INPUT' && n.attrs.get('type') === 'date');
   assert.equal(customInputs.length, 2);
   assert.ok(customInputs.every((inp) => inp.className.includes('is-active')), '自定义区间起止日期输入框应带 is-active 强调色');
+});
+
+test('经营利润工作台视图：待发单数展示、混合成本文案与跨天口径错配告警', () => {
+  const ps = createProfitAnalyticsState({
+    shopKey: 'pdd:n_abc',
+    startDate: '2026-12-02',
+    endDate: '2026-12-08',
+    overview: {
+      shops: [{ shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' }],
+      imports: [],
+    },
+    completeness: {
+      level: 'severe',
+      range_start: '2026-12-02',
+      range_end: '2026-12-08',
+      blocking_reason: '核心数据源覆盖不足：订单数据覆盖率仅 43%',
+      gaps: [
+        {
+          id: 'g1',
+          source: 'orders',
+          kind: 'orders_missing',
+          missing_days: 4,
+          text: '订单数据缺 2026-12-05 ~ 2026-12-08（共 4 天）',
+          action_source_id: 'pdd.orders',
+        },
+      ],
+    },
+    analysis: {
+      platform: 'pdd',
+      range: { start: '2026-12-02', end: '2026-12-08' },
+      summary: {
+        total_orders: 10,
+        effective_orders: 6,
+        shipped_orders: 4,
+        unshipped_orders: 2,
+        pre_ship_refund_orders: 4,
+        pre_ship_refund_rate: 0.4,
+        effective_gmv: 1048.67,
+        net_sales: 804.18,
+        post_ship_return_orders: 1,
+        post_ship_return_amount: 244.49,
+        post_ship_return_rate: 0.25,
+        total_promo_cost: 1539.8,
+        item_promo_cost: 1539.8,
+        site_promo_ratio: 1.915,
+        goods_cost: 417,
+        estimated_profit: -1215.17,
+        profit_margin: -1.511,
+        cost_mode: 'mixed',
+        missing_cost_count: 2,
+        default_gross_margin_rate: 0.4,
+        has_refund_table: true,
+      },
+      items: [],
+      missing_costs: [],
+      top_refund_reasons: [],
+    },
+  });
+
+  const view = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onSortChange: () => {},
+      onFilterChange: () => {},
+      onRefresh: () => {},
+    },
+  });
+  const text = view.textContent;
+  assert.match(text, /有效 6 单（已发 4 \/ 待发 2）· 已剔除秒退 4 单/);
+  assert.match(text, /采购 ¥417\.00（2 款按 40% 毛利估）/);
+  assert.match(text, /口径错配·仅供参考/);
+  assert.match(text, /缺 4 天订单，跨天核算仅供参考/);
+  const badges = findAll(view, (n) => n.className === 'profit-kpi-badge');
+  assert.equal(badges.length, 2, '推广费比与估算净利两张卡片应展示口径错配徽标');
 });
 
 test('经营利润模块静态安全检查：禁止 innerHTML 与 Token 泄露', () => {

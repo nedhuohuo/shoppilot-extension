@@ -13,7 +13,7 @@
  */
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, withScrollPreservation } from '../../shared/dom_primitives.js';
 import {
   TB_VIDEO_FOLDER_MAX_LEN,
   isVideoAssetItem,
@@ -2407,7 +2407,8 @@ export function renderPlatformPacks({
   }
 
   function render() {
-    clearNode(root);
+    withScrollPreservation(root, () => {
+      clearNode(root);
     const isEditMode = mode === 'edit';
     root.className = `packs-root ${isEditMode ? 'is-edit-mode' : 'is-view-mode'}`;
 
@@ -2733,8 +2734,30 @@ export function renderPlatformPacks({
                     },
                     onBlur: async () => {
                       const trimmed = String(draft.folder_name || '').trim();
+                      draft.folder_name = trimmed;
+                      if (trimmed === String(folderName || '').trim()) return;
                       await onSaveDraft?.(coreId, activePlatform, { folder_name: trimmed });
-                      await fetchPlatformData(activePlatform);
+                      if (packCache[activePlatform]) {
+                        packCache[activePlatform].folder_name = trimmed;
+                      }
+                      // 仅刷新远端映射，避免整包重载覆盖当前正在编辑的标题/属性/SKU 草稿
+                      if (loadMappings) {
+                        const nextMaps = await loadMappings({
+                          platform: activePlatform,
+                          core_id: coreId,
+                          shop_id: draft.shop_id,
+                          ...(trimmed ? { folder_name: trimmed } : {}),
+                          ...(isTbPlatform && draft.video_folder_name
+                            ? { video_folder_name: draft.video_folder_name }
+                            : {}),
+                        }).catch(() => null);
+                        if (nextMaps !== null) {
+                          mappingCache[activePlatform] = Array.isArray(nextMaps)
+                            ? nextMaps
+                            : nextMaps?.items || nextMaps?.mappings || [];
+                          render();
+                        }
+                      }
                     },
                   }),
                   isTbPlatform
@@ -3134,6 +3157,7 @@ export function renderPlatformPacks({
           : null,
       ].filter(Boolean),
     );
+    });
   }
 
   void initCategoryPaths();

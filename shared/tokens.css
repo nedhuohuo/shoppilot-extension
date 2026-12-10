@@ -1,43 +1,127 @@
-/* 共享设计系统 Tokens（继承原工作台极简清爽美学，适配 Shadow DOM 顶部条、侧边栏与全屏资料库） */
+/* ==========================================================================
+ * ShopPilot 商翼工作台 · 三层设计系统 Tokens（Pure Vanilla CSS 单一真源）
+ * Layer 1: Primitives -> Layer 2: Semantic -> Layer 3: Component
+ * 同时作用于 Dashboard / Sidepanel (:root) 与页内悬浮条 Shadow DOM (:host)
+ * ========================================================================== */
+
 :root,
 :host {
-  --sp-bg: #ffffff;
-  --sp-surface: #f5f5f7;
-  --sp-surface-warm: #fbfbfd;
-  --sp-fg: #1d1d1f;
-  --sp-fg-secondary: #424245;
-  --sp-muted: #6e6e73;
-  --sp-border: #d2d2d7;
-  --sp-border-soft: #e8e8ed;
+  /* === Layer 1: Primitives（原始刻度，组件请优先使用 Semantic/Component 变量） === */
+  --sp-raw-white: #ffffff;
+  --sp-raw-gray-50: #fbfbfd;
+  --sp-raw-gray-100: #f5f5f7;
+  --sp-raw-gray-200: #e8e8ed;
+  --sp-raw-gray-300: #d2d2d7;
+  --sp-raw-gray-400: #c7c7cc;
+  --sp-raw-gray-500: #6e6e73;
+  --sp-raw-gray-700: #424245;
+  --sp-raw-gray-900: #1d1d1f;
 
-  --sp-primary: #0071e3;
-  --sp-primary-hover: #0077ed;
-  --sp-primary-fg: #ffffff;
+  --sp-raw-blue-50: #eff6ff;
+  --sp-raw-blue-200: #bfdbfe;
+  --sp-raw-blue-600: #0071e3;
+  --sp-raw-blue-700: #005bb8;
 
-  --sp-success: #16a34a;
-  --sp-success-bg: #ecfdf3;
-  --sp-success-border: #bbf7d0;
+  --sp-raw-green-50: #ecfdf3;
+  --sp-raw-green-200: #bbf7d0;
+  --sp-raw-green-600: #16a34a;
 
-  --sp-warn: #d97706;
-  --sp-warn-bg: #fffbeb;
-  --sp-warn-border: #fde68a;
+  --sp-raw-amber-50: #fffbeb;
+  --sp-raw-amber-200: #fde68a;
+  --sp-raw-amber-600: #b45309;
 
-  --sp-danger: #dc2626;
-  --sp-danger-bg: #fef2f2;
-  --sp-danger-border: #fecaca;
+  --sp-raw-red-50: #fef2f2;
+  --sp-raw-red-200: #fecaca;
+  --sp-raw-red-600: #dc2626;
 
-  --sp-replace: #2563eb;
-  --sp-replace-bg: #eff6ff;
-  --sp-replace-border: #bfdbfe;
+  /* 4px 间距刻度 */
+  --sp-space-1: 4px;
+  --sp-space-2: 8px;
+  --sp-space-3: 12px;
+  --sp-space-4: 16px;
+  --sp-space-5: 20px;
+  --sp-space-6: 24px;
 
+  /* 6 档字号刻度（全站禁止 <12px 中文微缩字） */
+  --sp-text-xs: 12px;
+  --sp-text-sm: 12.5px;
+  --sp-text-base: 13px;
+  --sp-text-md: 14px;
+  --sp-text-lg: 16px;
+  --sp-text-xl: 20px;
+
+  /* 圆角与阴影刻度 */
   --sp-radius-sm: 8px;
   --sp-radius-md: 12px;
   --sp-radius-lg: 16px;
   --sp-radius-pill: 999px;
 
+  --sp-elev-0: none;
+  --sp-elev-1: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+  --sp-elev-2: 0 10px 28px rgba(0, 0, 0, 0.09), 0 2px 6px rgba(0, 0, 0, 0.05);
   --sp-shadow-bar: 0 10px 30px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
   --sp-shadow-card: 0 2px 10px rgba(0, 0, 0, 0.04);
 
-  --sp-font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  /* 动效与层级刻度（彻底消灭 Z-Index 魔数互遮） */
+  --sp-dur-fast: 120ms;
+  --sp-dur-base: 180ms;
+  --sp-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --sp-z-sticky: 20;
+  --sp-z-dropdown: 60;
+  --sp-z-drawer: 200;
+  --sp-z-modal: 1000;
+  --sp-z-lightbox: 1200;
+  --sp-z-toast: 1400;
+
+  /* 字体栈 */
+  --sp-font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
   --sp-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+  /* === Layer 2: Semantic（语义映射） === */
+  --sp-bg: var(--sp-raw-white);
+  --sp-surface: var(--sp-raw-gray-100);
+  --sp-surface-warm: var(--sp-raw-gray-50);
+  --sp-surface-soft: var(--sp-raw-gray-100);
+
+  --sp-fg: var(--sp-raw-gray-900);
+  --sp-ink: var(--sp-raw-gray-900);
+  --sp-fg-secondary: var(--sp-raw-gray-700);
+  --sp-muted: var(--sp-raw-gray-500);
+
+  --sp-border: var(--sp-raw-gray-300);
+  --sp-border-soft: var(--sp-raw-gray-200);
+  --sp-border-strong: var(--sp-raw-gray-400);
+
+  --sp-primary: var(--sp-raw-blue-600);
+  --sp-primary-hover: var(--sp-raw-blue-700);
+  --sp-primary-soft: var(--sp-raw-blue-50);
+  --sp-primary-fg: var(--sp-raw-white);
+  --sp-accent: var(--sp-raw-blue-600);
+
+  --sp-success: var(--sp-raw-green-600);
+  --sp-success-bg: var(--sp-raw-green-50);
+  --sp-success-border: var(--sp-raw-green-200);
+
+  --sp-warn: var(--sp-raw-amber-600);
+  --sp-warn-bg: var(--sp-raw-amber-50);
+  --sp-warn-border: var(--sp-raw-amber-200);
+
+  --sp-danger: var(--sp-raw-red-600);
+  --sp-danger-bg: var(--sp-raw-red-50);
+  --sp-danger-border: var(--sp-raw-red-200);
+
+  --sp-replace: #2563eb;
+  --sp-replace-bg: var(--sp-raw-blue-50);
+  --sp-replace-border: var(--sp-raw-blue-200);
+
+  --sp-focus-ring: 0 0 0 2px var(--sp-bg), 0 0 0 4px var(--sp-primary);
+
+  /* === Layer 3: Component（组件级尺寸与节奏） === */
+  --sp-sidebar-w: 224px;
+  --sp-btn-h-sm: 28px;
+  --sp-btn-h-md: 34px;
+  --sp-card-padding: 16px;
+  --sp-table-row-h: 40px;
+  --sp-bar-h: 36px;
 }

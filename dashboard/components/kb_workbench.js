@@ -8,7 +8,7 @@
  */
 
 import { GLOBAL_KB_PARTITION_ID, KB_CATEGORIES } from '../../shared/protocol.js';
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, withScrollPreservation } from '../../shared/dom_primitives.js';
 import {
   DOC_TYPE_META,
   formatFileSize,
@@ -735,7 +735,8 @@ export function renderKbWorkbench({
   }
 
   function draw() {
-    clearNode(root);
+    withScrollPreservation(root, () => {
+      clearNode(root);
     const curPart = activePartitionMeta();
     const globalPart = partitions.find((p) => p.kind === 'global');
     const brandParts = partitions.filter((p) => p.kind === 'brand');
@@ -1231,6 +1232,7 @@ export function renderKbWorkbench({
       ),
       ...renderModals(),
     );
+    });
   }
 
   void refreshPartitionsAndList({ keepDoc: Boolean(initialDocId) });

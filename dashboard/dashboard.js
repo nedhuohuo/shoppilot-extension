@@ -23,13 +23,21 @@ import {
 } from '../shared/protocol.js';
 import {
   getFirstAllowedDashboardHash,
+  getGroupedDashboardNavItems,
   getVisibleDashboardNavItems,
   getVisibleFeatureSpecs,
   getWorkspaceSubtitle,
   isDashboardViewAllowed,
   resolveLandingDashboardHash,
 } from '../shared/feature_gate.js';
-import { appendChildren, clearNode, el } from '../shared/dom_primitives.js';
+import { svgIcon } from '../shared/icons.js';
+import {
+  appendChildren,
+  clearNode,
+  el,
+  replaceChildrenStable,
+  withScrollPreservation,
+} from '../shared/dom_primitives.js';
 import { renderAuthGateView, renderMustChangePasswordModal } from './components/auth_gate.js';
 import { renderAdminPanel } from './components/admin_panel.js';
 import { createCoverThumbLoader, resolveProductCoverSha256 } from '../shared/product_cover.js';
@@ -947,6 +955,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
     shop_key: ana.shopKey,
     question: q,
     scene: activeScene,
+    include_pending: Boolean(state.profit?.includePending),
     ...(ana.startDate ? { start: ana.startDate } : {}),
     ...(ana.endDate ? { end: ana.endDate } : {}),
     ...(ana.conversationKey ? { conversation_key: ana.conversationKey } : {}),
@@ -1015,7 +1024,23 @@ function renderProfitView() {
         render();
       },
       onSortChange: (sortBy) => {
-        ps.sortBy = sortBy;
+        if (ps.sortBy === sortBy) {
+          ps.sortDir = ps.sortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          ps.sortBy = sortBy;
+          ps.sortDir = 'desc';
+        }
+        render();
+      },
+      onItemFilterChange: (filterKey, sortPatch) => {
+        ps.itemFilter = filterKey || 'all';
+        if (sortPatch?.sortBy) ps.sortBy = sortPatch.sortBy;
+        if (sortPatch?.sortDir) ps.sortDir = sortPatch.sortDir;
+        render();
+      },
+      onPromoSummaryLoaded: (summary, errMsg) => {
+        ps.promoSummary = summary;
+        ps.promoSummaryError = errMsg || '';
         render();
       },
       onFilterChange: (patch) => {
@@ -1719,7 +1744,7 @@ async function confirmDeleteProduct() {
 }
 
 function renderSidebar() {
-  const navItems = getVisibleDashboardNavItems(state.auth);
+  const navGroups = getGroupedDashboardNavItems(state.auth);
 
   const activeBreaks = Object.values(state.riskBreaks || {}).filter((b) => b?.broken);
   const connected = Boolean(state.health);
@@ -1736,21 +1761,34 @@ function renderSidebar() {
     ),
     el(
       'nav',
-      { className: 'dash-nav' },
-      ...navItems.map((item) => {
-        const isActive =
-          state.view === item.key ||
-          (item.key === 'products' && state.view === 'product_detail');
-        return el(
-          'button',
+      { className: 'dash-nav dash-nav-groups', 'aria-label': '工作台主导航' },
+      ...navGroups.map((group) =>
+        el(
+          'div',
           {
-            type: 'button',
-            className: `dash-nav-item ${isActive ? 'is-active' : ''}`,
-            onClick: () => navigateTo(item.hash),
+            className: `dash-nav-group ${group.key === 'system' ? 'is-system' : ''}`,
+            dataset: { navGroup: group.key },
           },
-          item.label,
-        );
-      }),
+          el('div', { className: 'dash-nav-group-title' }, group.label),
+          ...group.items.map((item) => {
+            const isActive =
+              state.view === item.key ||
+              (item.key === 'products' && state.view === 'product_detail');
+            return el(
+              'button',
+              {
+                type: 'button',
+                className: `dash-nav-item ${isActive ? 'is-active' : ''}`,
+                dataset: { navKey: item.key },
+                'aria-current': isActive ? 'page' : undefined,
+                onClick: () => navigateTo(item.hash),
+              },
+              svgIcon(item.icon || 'box', { size: 15 }),
+              el('span', null, item.label),
+            );
+          }),
+        ),
+      ),
     ),
     el(
       'div',
@@ -1800,21 +1838,20 @@ function renderSidebar() {
         : null,
       el(
         'div',
-        { className: 'dash-status-line' },
-        el('span', { className: `dash-dot ${connected ? 'ok' : 'err'}` }),
-        el('span', null, connected ? '核心服务在线' : '核心服务离线'),
-      ),
-      el(
-        'div',
-        { className: 'dash-status-line' },
-        el('span', { className: `dash-dot ${activeBreaks.length > 0 ? 'err' : 'ok'}` }),
+        { className: 'dash-health-row' },
         el(
           'span',
-          null,
-          activeBreaks.length > 0 ? `风控熔断 (${activeBreaks.length})` : '风控状态正常',
+          { className: 'dash-status-line' },
+          el('span', { className: `dash-dot ${connected ? 'ok' : 'err'}` }),
+          el('span', null, connected ? '服务在线' : '服务离线'),
+        ),
+        el(
+          'span',
+          { className: 'dash-status-line' },
+          el('span', { className: `dash-dot ${activeBreaks.length > 0 ? 'err' : 'ok'}` }),
+          el('span', null, activeBreaks.length > 0 ? `风控(${activeBreaks.length})` : '风控正常'),
         ),
       ),
-      el('div', { className: 'dash-muted dash-mono' }, state.bridgeSettings.bridgeUrl),
     ),
   );
 }
@@ -2251,7 +2288,7 @@ function renderProductsView() {
     el(
       'div',
       { className: 'dash-page-header' },
-      el('h1', { className: 'dash-page-title' }, '商品资料总览'),
+      el('h1', { className: 'dash-page-title' }, '商品中心'),
       el(
         'div',
         { className: 'dash-row-actions' },
@@ -2259,28 +2296,30 @@ function renderProductsView() {
           'button',
           {
             type: 'button',
-            className: 'dash-btn dash-btn-primary dash-btn-sm',
+            className: 'dash-btn dash-btn-primary',
             onClick: openCreateProductModal,
           },
-          '+ 新建产品文件夹',
+          svgIcon('plus', { size: 14 }),
+          el('span', null, '新建产品'),
         ),
         el(
           'button',
           {
             type: 'button',
-            className: 'dash-btn dash-btn-sm',
+            className: 'dash-btn',
             onClick: () => {
               state.brandSuggestOpen = true;
               render();
             },
           },
-          '🏷 品牌识别助手',
+          svgIcon('sparkles', { size: 14 }),
+          el('span', null, '品牌识别'),
         ),
         el(
           'button',
           {
             type: 'button',
-            className: 'dash-btn dash-btn-sm',
+            className: 'dash-btn',
             onClick: () => {
               state.brandManagerOpen = true;
               render();
@@ -2295,7 +2334,8 @@ function renderProductsView() {
             className: 'dash-btn',
             onClick: () => void refreshRouteData(),
           },
-          '刷新列表',
+          svgIcon('refresh', { size: 14 }),
+          el('span', null, '刷新'),
         ),
       ),
     ),
@@ -2303,7 +2343,7 @@ function renderProductsView() {
       ? el(
           'div',
           { className: 'dash-notice err' },
-          `本地服务未连接：${state.healthError}。请启动 ./start.sh 后在「系统与连接设置」中确认地址与配对 Token。`,
+          `后端服务暂未连接：${state.healthError || '连接超时'}。请先检查网络或在「系统设置」中确认服务连接状态。`,
         )
       : null,
     state.lastBrandBatch?.can_undo
@@ -2557,7 +2597,16 @@ function renderProductsView() {
                       el(
                         'div',
                         { className: 'dash-prod-body' },
-                        el('div', { className: 'dash-prod-title' }, prod.title || coreId),
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-prod-title dash-prod-title-btn',
+                            title: '点击进入商品工作台',
+                            onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}`),
+                          },
+                          prod.title || coreId,
+                        ),
                         renderProductMetaBadges(prod, {
                           resolvedBrand,
                           showDifyBadge: hasFeature(state.auth, FEATURE_KEYS.AI_CHAT),
@@ -2566,9 +2615,39 @@ function renderProductsView() {
                     ),
                   ),
                   el('td', { className: 'col-stats' }, renderAssetStatsCell(st)),
-                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'pdd')) : null,
-                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'tb')) : null,
-                  canPublish ? el('td', { className: 'col-plat' }, renderPlatformPackCell(prod, 'jd')) : null,
+                  canPublish
+                    ? el(
+                        'td',
+                        {
+                          className: 'col-plat is-clickable',
+                          title: '点击直达拼多多发布包',
+                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/pdd`),
+                        },
+                        renderPlatformPackCell(prod, 'pdd'),
+                      )
+                    : null,
+                  canPublish
+                    ? el(
+                        'td',
+                        {
+                          className: 'col-plat is-clickable',
+                          title: '点击直达淘宝发布包',
+                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/tb`),
+                        },
+                        renderPlatformPackCell(prod, 'tb'),
+                      )
+                    : null,
+                  canPublish
+                    ? el(
+                        'td',
+                        {
+                          className: 'col-plat is-clickable',
+                          title: '点击直达京东发布包',
+                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/jd`),
+                        },
+                        renderPlatformPackCell(prod, 'jd'),
+                      )
+                    : null,
                   el(
                     'td',
                     { className: 'col-actions' },
@@ -2612,8 +2691,9 @@ function renderCoreFactsTab(product) {
   const wrap = el('section', { className: 'dash-card' });
 
   function draw() {
-    clearNode(wrap);
-    const saveHintEl = el('span', { className: 'dash-save-hint' }, '');
+    withScrollPreservation(wrap, () => {
+      clearNode(wrap);
+      const saveHintEl = el('span', { className: 'dash-save-hint' }, '');
     const saveCoreBtnEl = el(
       'button',
       {
@@ -2910,6 +2990,7 @@ function renderCoreFactsTab(product) {
         saveCoreBtnEl,
       ),
     );
+    });
   }
 
   draw();
@@ -3011,19 +3092,19 @@ function renderProductDetailView() {
   const coreId = product.core_id || product.id;
   const anyPlatformPending = findAnyPlatformPendingState(product);
   const tabs = [
-    ...(canCapture ? [{ key: 'dam', label: '原始素材' }] : []),
+    ...(canCapture ? [{ key: 'core', label: '1. 核心档案与 SKU' }] : []),
+    ...(canCapture ? [{ key: 'dam', label: '2. 图片素材（DAM）' }] : []),
     ...(canPublish
       ? [
           {
             key: 'packs',
-            label: '三方平台',
+            label: '3. 平台发布包',
             badge: anyPlatformPending.needsSync ? anyPlatformPending.badgeText : '',
             badgeTitle: anyPlatformPending.summaryText,
           },
         ]
       : []),
-    ...(canCapture ? [{ key: 'core', label: '核心事实与 SKU' }] : []),
-    ...(canPublish ? [{ key: 'history', label: '版本与发布回执' }] : []),
+    ...(canPublish ? [{ key: 'history', label: '版本与回执' }] : []),
   ];
   if (tabs.length > 0 && !tabs.some((t) => t.key === state.detailTab)) {
     state.detailTab = tabs[0].key;
@@ -3216,19 +3297,8 @@ function renderProductDetailView() {
           const detailBrand = product.brand || findBrandById(state.brands, product.brand_id);
           return renderBrandBadge(detailBrand, {
             compact: true,
-            title: canCapture
-              ? detailBrand?.brand_id
-                ? `点击进入「${detailBrand.name}」独立知识库`
-                : '未设置品牌 · 点击进入通用知识库'
-              : detailBrand?.name || '未设置品牌',
-            onClick: canCapture
-              ? () =>
-                  navigateTo(
-                    detailBrand?.brand_id
-                      ? `#kb/${encodeURIComponent(detailBrand.brand_id)}`
-                      : `#kb/${encodeURIComponent(GLOBAL_KB_PARTITION_ID)}`,
-                  )
-              : null,
+            title: detailBrand?.name ? `所属品牌：${detailBrand.name}` : '未设置品牌',
+            onClick: null,
           });
         })(),
         el(
@@ -3305,6 +3375,12 @@ function renderProductDetailView() {
                 onClick: () => {
                   state.detailTab = t.key;
                   state.detailMode = 'view';
+                  if (typeof window !== 'undefined' && window.history?.replaceState) {
+                    const nextHash = t.key === 'packs'
+                      ? `#product/${encodeURIComponent(coreId)}/packs/${state.detailPlatform || 'pdd'}`
+                      : `#product/${encodeURIComponent(coreId)}/${t.key}`;
+                    window.history.replaceState(null, '', nextHash);
+                  }
                   if (t.key === 'packs') {
                     // 立即切换视图并后台刷新最新上传同步态；仅在仍停留当前商品的三方平台页时重绘
                     render();
@@ -3470,18 +3546,19 @@ function renderSettingsView() {
   let updateChecking = false;
   let updateDownloading = false;
   let updateDownloaded = false;
+  let updateFeedback = null;
 
   const wrap = el('div', { className: 'dash-main' });
 
   function draw() {
-    clearNode(wrap);
     const activeBreaks = Object.values(state.riskBreaks || {}).filter((b) => b?.broken);
     const user = state.auth?.user || null;
     const isAdmin = user?.role === 'admin';
     const canAi = hasFeature(state.auth, FEATURE_KEYS.AI_CHAT);
     const visibleFeatures = getVisibleFeatureSpecs(state.auth);
 
-    appendChildren(wrap,
+    replaceChildrenStable(
+      wrap,
       el('div', { className: 'dash-page-header' }, el('h1', { className: 'dash-page-title' }, '系统与连接设置')),
       statusMsg ? el('div', { className: `dash-notice ${statusMsg.tone}` }, statusMsg.text) : null,
       user
@@ -3904,6 +3981,13 @@ function renderSettingsView() {
                 '更新包已开始下载：请解压并覆盖原插件目录，然后点击「打开扩展管理页」点一下刷新按钮（使用固定密钥打包时登录态与设置自动保留）。',
               )
             : null,
+          updateFeedback
+            ? el(
+                'div',
+                { className: `dash-notice ${updateFeedback.tone}`, style: 'margin-top:8px' },
+                updateFeedback.text,
+              )
+            : null,
           el(
             'div',
             { className: 'dash-form-actions', style: 'margin-top:10px' },
@@ -3920,13 +4004,13 @@ function renderSettingsView() {
                     const res = await sendSw(MSG.EXTENSION_CHECK_UPDATE, { force: true });
                     if (res?.ok && res.data) {
                       state.extensionUpdate = res.data;
-                      statusMsg = res.data.hasUpdate
+                      updateFeedback = res.data.hasUpdate
                         ? { tone: 'ok', text: `检测到新版本 v${res.data.latest?.version}，可点击下载更新。` }
                         : res.data.available
                           ? { tone: 'ok', text: `当前 v${localVer} 已是最新版本。` }
                           : { tone: 'ok', text: 'NAS 后端暂未发布新版本压缩包。' };
                     } else {
-                      statusMsg = { tone: 'err', text: res?.error || '检查更新失败' };
+                      updateFeedback = { tone: 'err', text: res?.error || '检查更新失败' };
                     }
                     if (isAdmin) {
                       const listRes = await sendSw(MSG.EXTENSION_RELEASES_LIST);
@@ -3935,7 +4019,7 @@ function renderSettingsView() {
                       }
                     }
                   } catch (err) {
-                    statusMsg = { tone: 'err', text: err?.message || '检查更新失败' };
+                    updateFeedback = { tone: 'err', text: err?.message || '检查更新失败' };
                   } finally {
                     updateChecking = false;
                     draw();
@@ -3965,9 +4049,9 @@ function renderSettingsView() {
                           contentType: res.data.contentType || 'application/zip',
                         });
                         updateDownloaded = true;
-                        statusMsg = { tone: 'ok', text: `已下载 v${latest.version} 更新包，解压覆盖原目录后刷新扩展即可。` };
+                        updateFeedback = null;
                       } catch (err) {
-                        statusMsg = { tone: 'err', text: err?.message || '下载更新包失败' };
+                        updateFeedback = { tone: 'err', text: err?.message || '下载更新包失败' };
                       } finally {
                         updateDownloading = false;
                         draw();
@@ -3995,9 +4079,9 @@ function renderSettingsView() {
                     onClick: async () => {
                       try {
                         await navigator.clipboard.writeText(extId);
-                        statusMsg = { tone: 'ok', text: `已复制扩展 ID：${extId}（可填入 NAS PDD_ALLOWED_EXTENSION_IDS）` };
+                        updateFeedback = { tone: 'ok', text: `已复制扩展 ID：${extId}（可填入 NAS PDD_ALLOWED_EXTENSION_IDS）` };
                       } catch {
-                        statusMsg = { tone: 'err', text: '复制失败，请手动选中上方扩展 ID 复制' };
+                        updateFeedback = { tone: 'err', text: '复制失败，请手动选中上方扩展 ID 复制' };
                       }
                       draw();
                     },
@@ -4066,39 +4150,33 @@ function renderSettingsView() {
 }
 
 function renderAiChatView() {
-  if (!state.difyChat) {
-    state.difyChat = { mode: 'dify', conversationId: '', messages: [], sending: false, error: '' };
-  }
   const canCapture = hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
   const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
   const canLocalAssistant = canCapture || canPublish;
   const canAnalytics = hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
+  if (!state.difyChat) {
+    state.difyChat = {
+      mode: canLocalAssistant ? 'local' : (canAnalytics ? 'analytics' : 'dify'),
+      conversationId: '',
+      messages: [],
+      sending: false,
+      error: '',
+    };
+  }
   if (state.difyChat.mode === 'analytics' && !canAnalytics) {
-    state.difyChat.mode = 'dify';
+    state.difyChat.mode = canLocalAssistant ? 'local' : 'dify';
   }
   if (state.difyChat.mode === 'local' && !canLocalAssistant) {
-    state.difyChat.mode = 'dify';
+    state.difyChat.mode = canAnalytics ? 'analytics' : 'dify';
   }
-  const mode = state.difyChat.mode || 'dify';
+  const mode = state.difyChat.mode || (canLocalAssistant ? 'local' : 'dify');
 
   return el(
     'div',
     { className: 'dash-main is-chat-view' },
     el(
       'div',
-      { style: { display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center', flexWrap: 'wrap' } },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `dash-btn dash-btn-sm ${mode === 'dify' ? 'dash-btn-primary' : ''}`,
-          onClick: () => {
-            state.difyChat.mode = 'dify';
-            render();
-          },
-        },
-        '🤖 Dify 智能问答',
-      ),
+      { className: 'dash-segmented-bar', style: { display: 'flex', gap: '8px', marginBottom: '12px', alignItems: 'center', flexWrap: 'wrap' } },
       canLocalAssistant
         ? el(
             'button',
@@ -4110,9 +4188,23 @@ function renderAiChatView() {
                 render();
               },
             },
-            canPublish ? '✨ 内置整理助手（改图/SKU/发包提案）' : '✨ 内置资料整理助手',
+            svgIcon('sparkles', { size: 14 }),
+            el('span', null, canPublish ? '商品整理与发包提案' : '商品资料整理'),
           )
         : null,
+      el(
+        'button',
+        {
+          type: 'button',
+          className: `dash-btn dash-btn-sm ${mode === 'dify' ? 'dash-btn-primary' : ''}`,
+          onClick: () => {
+            state.difyChat.mode = 'dify';
+            render();
+          },
+        },
+        svgIcon('book', { size: 14 }),
+        el('span', null, '品牌知识问答'),
+      ),
       canAnalytics
         ? el(
             'button',
@@ -4125,7 +4217,8 @@ function renderAiChatView() {
                 render();
               },
             },
-            '📊 店铺经营分析（利润 / 退货 / 推广）',
+            svgIcon('chart', { size: 14 }),
+            el('span', null, '店铺经营诊断'),
           )
         : null,
     ),
@@ -4454,18 +4547,37 @@ function renderFeatureLockedView() {
   );
 }
 
+let lastRenderedRouteKey = '';
+
 function render() {
   if (!rootEl) return;
   dismissOpenRowMoreMenu();
-  clearNode(rootEl);
+  const routeKey = `${state.view}|${state.selectedCoreId || ''}|${state.detailTab || ''}|${Boolean(state.auth?.authenticated)}|${Boolean(state.auth?.must_change_password)}`;
+  const sameRoute = lastRenderedRouteKey !== '' && routeKey === lastRenderedRouteKey;
+  lastRenderedRouteKey = routeKey;
 
   if (state.auth?.checking) {
-    rootEl.appendChild(el('div', { className: 'auth-gate-wrap' }, el('div', { className: 'dash-muted' }, '正在检查登录状态...')));
+    replaceChildrenStable(
+      rootEl,
+      el(
+        'div',
+        { className: 'auth-gate-wrap' },
+        el(
+          'div',
+          { className: 'dash-card sp-skeleton-wrap', style: { width: '360px' } },
+          el('div', { className: 'sp-skeleton-bar is-title' }),
+          el('div', { className: 'sp-skeleton-bar' }),
+          el('div', { className: 'sp-skeleton-bar is-short' }),
+          el('div', { className: 'dash-muted' }, '正在检查登录状态...'),
+        ),
+      ),
+    );
     return;
   }
 
   if (!state.auth?.authenticated) {
-    rootEl.appendChild(
+    replaceChildrenStable(
+      rootEl,
       renderAuthGateView({
         health: state.health,
         healthError: state.healthError,
@@ -4494,7 +4606,8 @@ function render() {
 
   // 首次登录强制改密时直接短路，绝不在弹窗背后挂载业务视图（避免触发 403 刷新循环与表单清空）
   if (state.auth.must_change_password) {
-    rootEl.appendChild(
+    replaceChildrenStable(
+      rootEl,
       renderMustChangePasswordModal({
         user: state.auth.user,
         onChangePassword: async (payload) => {
@@ -4521,72 +4634,87 @@ function render() {
     return;
   }
 
-  let mainView = null;
-  if (!isDashboardViewAllowed(state.view, state.auth)) {
-    mainView = renderFeatureLockedView();
-  } else if (state.view === 'products') {
-    mainView = renderProductsView();
-  } else if (state.view === 'product_detail') {
-    mainView = renderProductDetailView();
-  } else if (state.view === 'profit') {
-    mainView = renderProfitView();
-  } else if (state.view === 'kb') {
-    mainView = renderKbView();
-  } else if (state.view === 'publications') {
-    mainView = renderPublicationsView();
-  } else if (state.view === 'chat') {
-    mainView = renderAiChatView();
-  } else if (state.view === 'ai') {
-    mainView = renderAiView();
-  } else if (state.view === 'admin') {
-    mainView = el(
-      'div',
-      { className: 'dash-main' },
-      renderAdminPanel({
-        swOrThrow,
-        currentUser: state.auth.user,
-      }),
-    );
-  } else {
-    mainView = renderSettingsView();
-  }
-
-  const createModalNode = renderCreateProductModalView({
-    modal: state.createProductModal,
-    brands: state.brands,
-    shops: state.shops,
-    onCreateBrand: handleCreateBrand,
-    onSubmit: () => void confirmCreateProduct(),
-    onClose: closeCreateProductModal,
-  });
-
-  appendChildren(
+  withScrollPreservation(
     rootEl,
-    renderSidebar(),
-    mainView,
-    createModalNode,
-    renderDeleteConfirmModal(),
-    renderProductMergeModal({
-      modal: state.mergeModal,
-      products: state.products,
-      onUpdate: (patch) => {
-        if (!state.mergeModal) return;
-        Object.assign(state.mergeModal, patch, { error: '' });
-        render();
-      },
-      onSwap: () => {
-        if (!state.mergeModal) return;
-        const prevSrc = state.mergeModal.sourceCoreId;
-        state.mergeModal.sourceCoreId = state.mergeModal.targetCoreId;
-        state.mergeModal.targetCoreId = prevSrc;
-        state.mergeModal.error = '';
-        render();
-      },
-      onConfirm: () => void confirmMergeProducts(),
-      onClose: closeMergeProductModal,
-    }),
-    ...renderBrandModals(),
+    () => {
+      let mainView = null;
+      if (!isDashboardViewAllowed(state.view, state.auth)) {
+        mainView = renderFeatureLockedView();
+      } else if (state.view === 'products') {
+        mainView = renderProductsView();
+      } else if (state.view === 'product_detail') {
+        mainView = renderProductDetailView();
+      } else if (state.view === 'profit') {
+        mainView = renderProfitView();
+      } else if (state.view === 'kb') {
+        mainView = renderKbView();
+      } else if (state.view === 'publications') {
+        mainView = renderPublicationsView();
+      } else if (state.view === 'chat') {
+        mainView = renderAiChatView();
+      } else if (state.view === 'ai') {
+        mainView = renderAiView();
+      } else if (state.view === 'admin') {
+        mainView = el(
+          'div',
+          { className: 'dash-main' },
+          renderAdminPanel({
+            swOrThrow,
+            currentUser: state.auth.user,
+          }),
+        );
+      } else {
+        mainView = renderSettingsView();
+      }
+
+      const createModalNode = renderCreateProductModalView({
+        modal: state.createProductModal,
+        brands: state.brands,
+        shops: state.shops,
+        onCreateBrand: handleCreateBrand,
+        onSubmit: () => void confirmCreateProduct(),
+        onClose: closeCreateProductModal,
+      });
+
+      const nextChildren = [
+        renderSidebar(),
+        mainView,
+        createModalNode,
+        renderDeleteConfirmModal(),
+        renderProductMergeModal({
+          modal: state.mergeModal,
+          products: state.products,
+          onUpdate: (patch) => {
+            if (!state.mergeModal) return;
+            Object.assign(state.mergeModal, patch, { error: '' });
+            render();
+          },
+          onSwap: () => {
+            if (!state.mergeModal) return;
+            const prevSrc = state.mergeModal.sourceCoreId;
+            state.mergeModal.sourceCoreId = state.mergeModal.targetCoreId;
+            state.mergeModal.targetCoreId = prevSrc;
+            state.mergeModal.error = '';
+            render();
+          },
+          onConfirm: () => void confirmMergeProducts(),
+          onClose: closeMergeProductModal,
+        }),
+        ...renderBrandModals(),
+      ].filter((n) => n !== null && n !== undefined && n !== false);
+
+      if (typeof rootEl.replaceChildren === 'function') {
+        rootEl.replaceChildren(...nextChildren);
+      } else {
+        clearNode(rootEl);
+        appendChildren(rootEl, ...nextChildren);
+      }
+    },
+    { preserveScroll: sameRoute },
   );
+  if (!sameRoute && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo(0, 0);
+  }
 }
 
 if (rootEl && typeof window !== 'undefined' && typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {

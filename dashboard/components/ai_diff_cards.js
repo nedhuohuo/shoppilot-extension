@@ -11,7 +11,7 @@
  * 严禁使用 innerHTML；所有 DOM 均通过 dom_primitives.js 的 el() 构建。
  */
 
-import { clearNode, el } from '../../shared/dom_primitives.js';
+import { clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
 
 export const CARD_KINDS = Object.freeze({
   ADD: 'ADD',
@@ -899,7 +899,6 @@ export function renderAiDiffCards({
   }
 
   function renderView() {
-    clearNode(container);
     const summary = selection.getSummary();
 
     const imageReviewItems = selection.items.filter((item) =>
@@ -1189,9 +1188,9 @@ export function renderAiDiffCards({
     );
 
     if (imageReviewHintEl) {
-      container.append(headerEl, toolbarEl, listEl, imageReviewHintEl, footerEl);
+      replaceChildrenStable(container, headerEl, toolbarEl, listEl, imageReviewHintEl, footerEl);
     } else {
-      container.append(headerEl, toolbarEl, listEl, footerEl);
+      replaceChildrenStable(container, headerEl, toolbarEl, listEl, footerEl);
     }
   }
 

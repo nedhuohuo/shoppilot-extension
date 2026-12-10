@@ -8,7 +8,7 @@
  * 4. 系统默认 4 开关模板配置与操作审计日志查看。
  */
 
-import { clearNode, el } from '../../shared/dom_primitives.js';
+import { clearNode, el, withScrollPreservation } from '../../shared/dom_primitives.js';
 import { DEFAULT_FEATURE_CATALOG, MSG } from '../../shared/protocol.js';
 
 function shortSwitchBadgeLabel(key) {
@@ -307,16 +307,79 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
 
   function renderUsersTab() {
     const q = local.userSearch.trim().toLowerCase();
-    const filtered = local.users.filter((u) => {
-      if (!q) return true;
-      return (
-        String(u.username || '').toLowerCase().includes(q) ||
-        String(u.display_name || '').toLowerCase().includes(q) ||
-        String(u.tenant_id || '').toLowerCase().includes(q)
-      );
-    });
     const selected = local.users.find((u) => u.user_id === local.selectedUserId) || null;
     const isSelf = selected && selected.user_id === currentUser?.user_id;
+
+    const listEl = el('div', { className: 'admin-user-list' });
+    const renderUserList = () => {
+      const kw = String(local.userSearch || '').trim().toLowerCase();
+      const rows = local.users.filter((u) => {
+        if (!kw) return true;
+        return (
+          String(u.username || '').toLowerCase().includes(kw) ||
+          String(u.display_name || '').toLowerCase().includes(kw) ||
+          String(u.tenant_id || '').toLowerCase().includes(kw)
+        );
+      });
+      clearNode(listEl);
+      if (!rows.length) {
+        listEl.append(el('div', { className: 'dash-empty' }, '未找到匹配用户'));
+        return;
+      }
+      for (const u of rows) {
+        const active = u.user_id === local.selectedUserId;
+        listEl.append(
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `admin-user-row ${active ? 'is-selected' : ''}`,
+              onClick: () => {
+                local.selectedUserId = u.user_id;
+                syncSelectedUserDraft();
+                draw();
+              },
+            },
+            el(
+              'div',
+              { className: 'admin-user-row-top' },
+              el('strong', null, u.display_name || u.username),
+              el('span', { className: 'dash-muted dash-mono' }, `@${u.username}`),
+              el(
+                'span',
+                { className: `admin-pill ${u.role === 'admin' ? 'accent' : ''}` },
+                u.role === 'admin' ? '管理员' : '普通用户',
+              ),
+              el(
+                'span',
+                { className: `admin-pill ${u.status === 'active' ? 'ok' : 'err'}` },
+                u.status === 'active' ? '正常' : '已禁用',
+              ),
+            ),
+            el(
+              'div',
+              { className: 'admin-user-row-meta' },
+              el('span', { className: 'dash-muted dash-mono' }, `租户: ${u.tenant_id}`),
+              el(
+                'div',
+                { className: 'admin-mini-switches' },
+                ...local.catalog.map((spec) =>
+                  el(
+                    'span',
+                    {
+                      className: `admin-mini-pill ${u.features?.[spec.key] ? 'on' : 'off'}`,
+                      title: `${spec.label}：${u.features?.[spec.key] ? '开启' : '关闭'}`,
+                    },
+                    shortSwitchBadgeLabel(spec.key),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    };
+    renderUserList();
 
     return el(
       'div',
@@ -334,7 +397,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             value: local.userSearch,
             onInput: (e) => {
               local.userSearch = e.target.value;
-              draw();
+              renderUserList();
             },
           }),
           el(
@@ -350,60 +413,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             '＋ 新建用户',
           ),
         ),
-        el(
-          'div',
-          { className: 'admin-user-list' },
-          ...filtered.map((u) => {
-            const active = u.user_id === local.selectedUserId;
-            return el(
-              'button',
-              {
-                type: 'button',
-                className: `admin-user-row ${active ? 'is-selected' : ''}`,
-                onClick: () => {
-                  local.selectedUserId = u.user_id;
-                  syncSelectedUserDraft();
-                  draw();
-                },
-              },
-              el(
-                'div',
-                { className: 'admin-user-row-top' },
-                el('strong', null, u.display_name || u.username),
-                el('span', { className: 'dash-muted dash-mono' }, `@${u.username}`),
-                el(
-                  'span',
-                  { className: `admin-pill ${u.role === 'admin' ? 'accent' : ''}` },
-                  u.role === 'admin' ? '管理员' : '普通用户',
-                ),
-                el(
-                  'span',
-                  { className: `admin-pill ${u.status === 'active' ? 'ok' : 'err'}` },
-                  u.status === 'active' ? '正常' : '已禁用',
-                ),
-              ),
-              el(
-                'div',
-                { className: 'admin-user-row-meta' },
-                el('span', { className: 'dash-muted dash-mono' }, `租户: ${u.tenant_id}`),
-                el(
-                  'div',
-                  { className: 'admin-mini-switches' },
-                  ...local.catalog.map((spec) =>
-                    el(
-                      'span',
-                      {
-                        className: `admin-mini-pill ${u.features?.[spec.key] ? 'on' : 'off'}`,
-                        title: `${spec.label}：${u.features?.[spec.key] ? '开启' : '关闭'}`,
-                      },
-                      shortSwitchBadgeLabel(spec.key),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }),
-        ),
+        listEl,
       ),
       selected
         ? el(
@@ -972,7 +982,8 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
   }
 
   function draw() {
-    clearNode(host);
+    withScrollPreservation(host, () => {
+      clearNode(host);
     host.appendChild(
       el(
         'div',
@@ -1061,6 +1072,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     if (createModal) host.appendChild(createModal);
     const resetModal = renderResetPasswordModal();
     if (resetModal) host.appendChild(resetModal);
+    });
   }
 
   void loadAll();

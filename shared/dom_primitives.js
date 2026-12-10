@@ -52,6 +52,90 @@ export function clearNode(node) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
+/**
+ * 在原地重绘 DOM 容器期间锁定高度并恢复窗口及全部可滚动祖先的滚动位置，
+ * 彻底避免 clearNode / 重建子节点瞬间高度塌陷导致浏览器自动跳回页面顶部。
+ */
+export function withScrollPreservation(container, renderFn, { preserveScroll = true } = {}) {
+  if (!preserveScroll || !container) {
+    return renderFn();
+  }
+  const hasWindow = typeof window !== 'undefined' && typeof window.scrollTo === 'function';
+  const prevScrollX = hasWindow ? Number(window.scrollX ?? window.pageXOffset ?? 0) : 0;
+  const prevScrollY = hasWindow ? Number(window.scrollY ?? window.pageYOffset ?? 0) : 0;
+
+  const scrollSnapshots = [];
+  const docBody = typeof document !== 'undefined' ? document.body : null;
+  const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+  let cur = container;
+  let guard = 0;
+  while (cur && cur !== docBody && cur !== docEl && guard < 32) {
+    guard += 1;
+    const st = Number(cur.scrollTop || 0);
+    const sl = Number(cur.scrollLeft || 0);
+    if (st > 0 || sl > 0) {
+      scrollSnapshots.push({ el: cur, scrollTop: st, scrollLeft: sl });
+    }
+    cur = cur.parentNode || cur.parentElement || null;
+  }
+
+  const prevMinHeight = container.style ? container.style.minHeight : undefined;
+  const prevHeight =
+    typeof container.getBoundingClientRect === 'function'
+      ? Number(container.getBoundingClientRect()?.height || 0)
+      : 0;
+  if (prevHeight > 0 && container.style) {
+    container.style.minHeight = `${Math.ceil(prevHeight)}px`;
+  }
+
+  const restoreAll = () => {
+    for (const snap of scrollSnapshots) {
+      if (typeof snap.el.scrollTop === 'number') snap.el.scrollTop = snap.scrollTop;
+      if (typeof snap.el.scrollLeft === 'number') snap.el.scrollLeft = snap.scrollLeft;
+    }
+    if (hasWindow) {
+      const curY = Number(window.scrollY ?? window.pageYOffset ?? 0);
+      const curX = Number(window.scrollX ?? window.pageXOffset ?? 0);
+      if (curY !== prevScrollY || curX !== prevScrollX) {
+        window.scrollTo(prevScrollX, prevScrollY);
+      }
+    }
+  };
+
+  let result;
+  try {
+    result = renderFn();
+  } finally {
+    restoreAll();
+    if (prevHeight > 0 && container.style) {
+      container.style.minHeight = prevMinHeight || '';
+    }
+    restoreAll();
+  }
+  return result;
+}
+
+/**
+ * 原子替换容器子节点并保持滚动位置（优先使用原生 replaceChildren，降级兼容 MockNode）。
+ */
+export function replaceChildrenStable(container, ...children) {
+  const flatNodes = [];
+  for (const child of children.flat(Infinity)) {
+    if (child === undefined || child === null || child === false) continue;
+    flatNodes.push(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return withScrollPreservation(container, () => {
+    if (typeof container.replaceChildren === 'function') {
+      container.replaceChildren(...flatNodes);
+    } else {
+      clearNode(container);
+      for (const node of flatNodes) {
+        container.append(node);
+      }
+    }
+  });
+}
+
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
 }

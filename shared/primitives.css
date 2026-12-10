@@ -1,0 +1,288 @@
+/* ==========================================================================
+ * ShopPilot 共享基础样式原语（Dashboard & Sidepanel 共用）
+ * 统一焦点环、减弱动效、等宽数字、SVG 图标对齐、骨架屏与标准 Tab/按钮节奏
+ * ========================================================================== */
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: none;
+  box-shadow: var(--sp-focus-ring);
+}
+
+.sp-icon {
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+
+.sp-num,
+.num,
+.dash-kpi-value,
+.profit-kpi-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 统一骨架屏 / 加载态 */
+.sp-skeleton-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-space-3);
+  padding: var(--sp-space-4);
+}
+
+.sp-skeleton-bar {
+  height: 14px;
+  border-radius: var(--sp-radius-sm);
+  background: linear-gradient(
+    90deg,
+    var(--sp-border-soft) 25%,
+    var(--sp-surface-warm) 50%,
+    var(--sp-border-soft) 75%
+  );
+  background-size: 200% 100%;
+  animation: sp-shimmer 1.4s ease-in-out infinite;
+}
+
+.sp-skeleton-bar.is-title {
+  height: 20px;
+  width: 36%;
+}
+
+.sp-skeleton-bar.is-short {
+  width: 55%;
+}
+
+@keyframes sp-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* 侧边栏分组导航（Phase 1） */
+.dash-sidebar {
+  overflow-y: auto;
+}
+
+.dash-nav-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-space-4);
+  flex: 1;
+}
+
+.dash-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dash-nav-group.is-system {
+  margin-top: auto;
+  padding-top: var(--sp-space-3);
+  border-top: 1px solid var(--sp-border-soft);
+}
+
+.dash-nav-group-title {
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  color: var(--sp-muted);
+  padding: 4px 10px 6px;
+  letter-spacing: 0.02em;
+}
+
+.dash-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.dash-nav-item .sp-icon {
+  opacity: 0.78;
+}
+
+.dash-nav-item.is-active .sp-icon {
+  opacity: 1;
+}
+
+/* 统一操作按钮高度与主次层次 */
+.dash-page-header .dash-row-actions .dash-btn {
+  height: var(--sp-btn-h-md);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 紧凑用户胶囊与单行健康态 */
+.dash-sidebar-footer .dash-user-card {
+  padding: 10px 12px;
+}
+
+.dash-sidebar-footer .dash-health-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--sp-text-xs);
+  color: var(--sp-fg-secondary);
+}
+
+/* Z-Index 层级隔离：确认弹框与媒体灯箱不再冲突 */
+.dash-modal-backdrop,
+.admin-modal-backdrop {
+  z-index: var(--sp-z-modal);
+}
+
+.dam-lightbox-backdrop,
+.media-lightbox-backdrop {
+  z-index: var(--sp-z-lightbox);
+}
+
+/* 减弱动效尊重系统辅助功能设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 商品中心：可点击标题与直达平台包（Phase 2） */
+.dash-prod-title-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  font: inherit;
+  color: var(--sp-fg);
+  cursor: pointer;
+}
+
+.dash-prod-title-btn:hover {
+  color: var(--sp-primary);
+  text-decoration: underline;
+}
+
+.dash-table-products td.col-plat.is-clickable {
+  cursor: pointer;
+  transition: background-color var(--sp-dur-fast) var(--sp-ease);
+}
+
+.dash-table-products td.col-plat.is-clickable:hover {
+  background: var(--sp-primary-soft);
+}
+
+/* Sidepanel 3-Tab 窄屏分段导航（Phase 2） */
+.sp-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 4px;
+  padding: 4px;
+  background: var(--sp-bg);
+  border: 1px solid var(--sp-border-soft);
+  border-radius: var(--sp-radius-md);
+  position: sticky;
+  top: 0;
+  z-index: var(--sp-z-sticky);
+}
+
+.sp-tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--sp-fg-secondary);
+  font-size: var(--sp-text-xs);
+  font-weight: 500;
+  height: 28px;
+  border-radius: var(--sp-radius-sm);
+  cursor: pointer;
+  transition: background-color var(--sp-dur-fast) var(--sp-ease), color var(--sp-dur-fast) var(--sp-ease);
+}
+
+.sp-tab-btn:hover {
+  background: var(--sp-surface);
+  color: var(--sp-fg);
+}
+
+.sp-tab-btn.is-active {
+  background: var(--sp-primary);
+  color: var(--sp-primary-fg);
+  font-weight: 600;
+}
+
+/* 经营驾驶舱：异常速览条与推广诊断卡片（Phase 3） */
+.profit-alert-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--sp-bg);
+  border: 1px solid var(--sp-border-soft);
+  border-radius: var(--sp-radius-md);
+}
+
+.profit-alert-pill {
+  appearance: none;
+  border: 1px solid var(--sp-border);
+  background: var(--sp-surface-warm);
+  color: var(--sp-fg);
+  font-size: var(--sp-text-xs);
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--sp-radius-pill);
+  cursor: pointer;
+}
+
+.profit-alert-pill.is-err {
+  color: var(--sp-danger);
+  background: var(--sp-danger-bg);
+  border-color: var(--sp-danger-border);
+}
+
+.profit-alert-pill.is-warn {
+  color: var(--sp-warn);
+  background: var(--sp-warn-bg);
+  border-color: var(--sp-warn-border);
+}
+
+.profit-alert-pill.is-active {
+  box-shadow: 0 0 0 2px var(--sp-primary);
+}
+
+.profit-promo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.profit-promo-finding {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-surface-warm);
+  font-size: var(--sp-text-base);
+}
+
+.profit-promo-finding.is-red {
+  border-color: var(--sp-danger-border);
+  background: var(--sp-danger-bg);
+}
+
+.profit-promo-finding-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

@@ -510,7 +510,7 @@ test('DAM 原始素材页默认上传分区为本地留档区（backup）且事�
     });
     const damSelects = damRoot.findAll((n) => n.tagName === 'SELECT');
     const uploadRoleSelect = damSelects.find((s) =>
-      s.childNodes.some((opt) => opt.textContent.includes('本地留档区')),
+      s.childNodes.some((opt) => opt.textContent.includes('本地备份') || opt.textContent.includes('本地留档区')),
     );
     assert.ok(uploadRoleSelect, '应存在上传归类下拉框');
     assert.equal(uploadRoleSelect.value, 'backup', '默认上传归类必须是本地留档区 (backup)');

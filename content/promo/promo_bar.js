@@ -1567,7 +1567,8 @@
   if (ui.targetHint) {
     applyTargetHintShop(ui.targetHint, firstPlan?.shops || []);
   }
-  if (!hasShopIdentity(collector.getState().shop) || ui.targetHint) bar.toggleDrawer(true, { force: true });
+  // 仅当用户主动从工作台点「去采集」带 targetHint 跳转时自动展开抽屉，默认保持轻量顶条不遮挡宿主页
+  if (ui.targetHint) bar.toggleDrawer(true, { force: true });
 
   // SPA 页头异步渲染：首屏未识别店铺时稍后再只读识别一次（用户手动确认的店铺不覆盖）
   for (const delay of [2000, 6000]) {

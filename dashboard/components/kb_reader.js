@@ -8,7 +8,7 @@
  */
 
 import { KB_CATEGORIES } from '../../shared/protocol.js';
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
 import { openMediaLightbox } from './media_lightbox.js';
 
 export const DOC_TYPE_META = Object.freeze({
@@ -741,10 +741,9 @@ export function renderKbReader({
   }
 
   function draw() {
-    clearNode(wrap);
     const writablePartitions = (Array.isArray(partitions) ? partitions : []).filter((p) => !p.read_only);
 
-    appendChildren(
+    replaceChildrenStable(
       wrap,
       el(
         'div',

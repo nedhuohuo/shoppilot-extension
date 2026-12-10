@@ -9,7 +9,7 @@
  */
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
 import {
   createSecretDraft,
   getSecretDisplayValue,
@@ -600,7 +600,6 @@ export function renderAiCenter({
   }
 
   function render() {
-    clearNode(root);
     textSelectRef = null;
     visionSelectRef = null;
     filterCountRef = null;
@@ -619,7 +618,8 @@ export function renderAiCenter({
       );
     }
 
-    appendChildren(root,
+    replaceChildrenStable(
+      root,
       notice ? el('div', { className: `dash-notice ${notice.tone}` }, notice.text) : null,
 
       // 1. OpenAI 兼容模型 BYOK 配置

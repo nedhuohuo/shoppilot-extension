@@ -9,7 +9,7 @@
 
 import { el } from '../../shared/dom_primitives.js';
 
-export const QUICK_DATE_PRESETS = Object.freeze([7, 14, 30]);
+export const QUICK_DATE_PRESETS = Object.freeze([1, 7, 14, 30]);
 
 export function computeQuickDateRange(days, anchorToday = '') {
   const n = Math.max(1, Number(days) || 7);
@@ -41,12 +41,12 @@ export function detectActiveDatePreset(startDate, endDate, anchorToday = '') {
 }
 
 export const ANALYTICS_SCENES = Object.freeze([
-  { key: 'brief', label: '📋 经营总结 / 周报' },
-  { key: 'refund', label: '↩️ 退货归因' },
-  { key: 'promo', label: '📈 推广效率' },
-  { key: 'item', label: '📦 单品诊断' },
-  { key: 'plan', label: '🎯 推广计划' },
-  { key: 'free', label: '💬 自由提问' },
+  { key: 'brief', label: '经营总结 / 周报' },
+  { key: 'refund', label: '退货归因' },
+  { key: 'promo', label: '推广效率' },
+  { key: 'item', label: '单品诊断' },
+  { key: 'plan', label: '推广计划' },
+  { key: 'free', label: '自由提问' },
 ]);
 
 export const ANALYTICS_QUICK_PROMPTS = Object.freeze([
@@ -512,7 +512,7 @@ export function renderAnalyticsChatPanel({
                     disabled: Boolean(!st.shopKey),
                     onClick: () => onQuickDatePreset(d),
                   },
-                  `近${d}天`,
+                  d === 1 ? '昨日' : `近${d}天`,
                 );
               }),
             )

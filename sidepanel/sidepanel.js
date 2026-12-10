@@ -19,7 +19,7 @@ import {
   buildSidepanelIdleHint,
   getFirstAllowedDashboardHash,
 } from '../shared/feature_gate.js';
-import { clearNode, el } from '../shared/dom_primitives.js';
+import { clearNode, el, replaceChildrenStable } from '../shared/dom_primitives.js';
 import { PLATFORM_LABELS } from '../shared/redparse/url.js';
 import { buildDownloadFilename, sanitizeFilenamePart } from '../shared/redparse/filename.js';
 import {
@@ -967,7 +967,7 @@ function renderHeader() {
       ),
     ),
     connected
-      ? el('div', { className: 'sp-muted sp-mono' }, `API v1 · ${libHint}`)
+      ? el('div', { className: 'sp-muted' }, `已连接 · ${libHint}`)
       : null,
   );
 }
@@ -981,15 +981,6 @@ function renderDisconnectedGuide() {
     el(
       'div',
       { className: 'sp-ai-row' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'sp-btn sp-btn-sm',
-          onClick: () => void refreshAll(),
-        },
-        '重新检测',
-      ),
       el(
         'button',
         {
@@ -1824,6 +1815,7 @@ function renderFooter() {
   const broken = activeBreaks.length > 0;
 
   if (broken) {
+    const summaryShops = activeBreaks.map((b) => b.shopKey || '未知店铺').join(' / ');
     const first = activeBreaks[0];
     return el(
       'footer',
@@ -1831,8 +1823,16 @@ function renderFooter() {
       el(
         'div',
         { style: { minWidth: '0', flex: '1' } },
-        el('strong', null, `风控熔断 (${activeBreaks.length})`),
-        el('div', { className: 'sp-mono', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${first.shopKey}: ${first.reason}`),
+        el('strong', null, `风控暂停 (${activeBreaks.length} 店)`),
+        el(
+          'div',
+          {
+            className: 'sp-muted',
+            title: activeBreaks.map((b) => `${b.shopKey}: ${b.reason}`).join('\n'),
+            style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+          },
+          activeBreaks.length > 1 ? summaryShops : `${first.shopKey}: 检测到平台安全验证`,
+        ),
       ),
       el(
         'button',
@@ -1841,7 +1841,7 @@ function renderFooter() {
           className: 'sp-btn sp-btn-danger sp-btn-sm',
           onClick: () => void handleResetRiskAll(),
         },
-        '人工解除',
+        '已完成验证，恢复运行',
       ),
     );
   }
@@ -1858,7 +1858,7 @@ function renderFooter() {
         { className: 'sp-muted' },
         state.activeJob
           ? `采集中 ${state.activeJob.percent ?? 0}% · ${state.activeJob.stage || ''}`
-          : '全局风控状态正常（L1/L2 就绪）',
+          : '风控状态正常',
       ),
     ),
     el('span', { className: 'sp-mono sp-muted' }, `v${getCurrentExtensionVersion()}`),
@@ -2068,7 +2068,6 @@ function renderSidepanelAuthCard() {
 
 function render() {
   if (!rootEl) return;
-  clearNode(rootEl);
   const authedReady = Boolean(state.auth?.authenticated && !state.auth?.must_change_password);
   const canCapture = authedReady && hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
   const canPublish = authedReady && hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
@@ -2085,7 +2084,20 @@ function render() {
   const onDatasourcePage =
     ctxKind === 'promo_page' || ctxKind === 'datasource_page';
 
-  rootEl.append(
+  const spTabs = [];
+  if (authedReady) {
+    spTabs.push({ key: 'active', label: '当前页' });
+    if (canAnalytics) spTabs.push({ key: 'datasource', label: '数据采集' });
+    if (canCapture) spTabs.push({ key: 'library', label: '商品库' });
+  }
+  const defaultTab = onDatasourcePage && canAnalytics ? 'datasource' : 'active';
+  if (!state.activePanelTab || !spTabs.some((t) => t.key === state.activePanelTab)) {
+    state.activePanelTab = defaultTab;
+  }
+  const currentTab = state.activePanelTab;
+
+  replaceChildrenStable(
+    rootEl,
     renderHeader(),
     el(
       'main',
@@ -2093,11 +2105,31 @@ function render() {
       !state.health ? renderDisconnectedGuide() : null,
       !authedReady ? renderSidepanelAuthCard() : null,
       authedReady ? renderUpdateBanner() : null,
-      authedReady && canAnalytics && onDatasourcePage ? renderDatasourceHub() : null,
-      authedReady && activeCardAllowed ? renderActiveTabCard() : null,
-      authedReady && canAi ? renderAiShortcutCard() : null,
-      authedReady && canAnalytics && !onDatasourcePage ? renderDatasourceHub() : null,
-      authedReady && canCapture ? renderLibrarySearchCard() : null,
+      authedReady && spTabs.length > 1
+        ? el(
+            'nav',
+            { className: 'sp-tabs', 'aria-label': '侧边栏功能切换' },
+            ...spTabs.map((t) =>
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: `sp-tab-btn ${currentTab === t.key ? 'is-active' : ''}`,
+                  dataset: { spTab: t.key },
+                  onClick: () => {
+                    state.activePanelTab = t.key;
+                    render();
+                  },
+                },
+                t.label,
+              ),
+            ),
+          )
+        : null,
+      authedReady && currentTab === 'active' && activeCardAllowed ? renderActiveTabCard() : null,
+      authedReady && currentTab === 'active' && canAi ? renderAiShortcutCard() : null,
+      authedReady && currentTab === 'datasource' && canAnalytics ? renderDatasourceHub() : null,
+      authedReady && currentTab === 'library' && canCapture ? renderLibrarySearchCard() : null,
     ),
     renderFooter(),
   );

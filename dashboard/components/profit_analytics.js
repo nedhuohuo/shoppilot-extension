@@ -1,5 +1,5 @@
 /**
- * 经营利润与退货分析工作台视图（方案 C：订单 + 售后 + 推广 + SKU 成本/费率，纯 DOM 构建，零 innerHTML）。
+ * 经营驾驶舱视图（订单 + 售后 + 推广 + SKU 成本/费率 + 推广诊断，纯 DOM 构建，零 innerHTML）。
  */
 
 import { el } from '../../shared/dom_primitives.js';
@@ -12,13 +12,17 @@ import {
 
 export function createProfitAnalyticsState(overrides = {}) {
   return {
-    tab: 'overview', // 'overview' | 'import' | 'costs'
+    tab: 'overview', // 'overview' | 'promo' | 'import' | 'costs'
     platformFilter: 'all', // 'all' | 'pdd' | 'tb'
     shopKey: '',
     startDate: '',
     endDate: '',
-    includePendingRefunds: true, // 方案 A：默认把在途/处理中退货纳入真实退货率与保守净利
+    includePendingRefunds: true, // 默认把在途/处理中退货纳入真实退货率与保守净利
     sortBy: 'gross_gmv', // 'gross_gmv' | 'estimated_profit' | 'post_ship_return_rate' | 'promo_cost'
+    sortDir: 'desc', // 'desc' | 'asc'
+    itemFilter: 'all', // 'all' | 'loss' | 'high_return' | 'missing_cost'
+    promoSummary: null, // 可直接导入 tb_promo_daily_summary.v1 本地快照
+    promoSummaryError: '',
     loading: false,
     error: '',
     notice: null, // { tone: 'ok' | 'err', text: '' }
@@ -85,21 +89,40 @@ function fmtRoi(v) {
   return Number(v).toFixed(2);
 }
 
-function sortItems(items, sortBy) {
+function sortItems(items, sortBy, sortDir = 'desc') {
   const list = [...(items || [])];
+  const isAsc = sortDir === 'asc';
   const val = (it) => {
     const v = it?.[sortBy];
-    return v === null || v === undefined ? -1e12 : Number(v);
+    if (v === null || v === undefined || Number.isNaN(Number(v))) {
+      return isAsc ? 1e12 : -1e12;
+    }
+    return Number(v);
   };
-  list.sort((a, b) => val(b) - val(a));
+  list.sort((a, b) => (isAsc ? val(a) - val(b) : val(b) - val(a)));
   return list;
 }
 
-function kpiCard(title, value, sub, tone = '') {
+function filterAnalysisItems(items, filterKey) {
+  const list = Array.isArray(items) ? items : [];
+  if (filterKey === 'loss') return list.filter((it) => Number(it.estimated_profit) < 0);
+  if (filterKey === 'high_return') return list.filter((it) => Number(it.post_ship_return_rate || 0) >= 0.15);
+  if (filterKey === 'missing_cost') return list.filter((it) => !it.cost_complete);
+  return list;
+}
+
+function kpiCard(title, value, sub, tone = '', badge = '') {
   return el(
     'div',
     { className: `profit-kpi-card${tone ? ` tone-${tone}` : ''}` },
-    el('div', { className: 'profit-kpi-title' }, title),
+    badge
+      ? el(
+          'div',
+          { className: 'profit-kpi-head' },
+          el('div', { className: 'profit-kpi-title' }, title),
+          el('span', { className: 'profit-kpi-badge' }, badge),
+        )
+      : el('div', { className: 'profit-kpi-title' }, title),
     el('div', { className: 'profit-kpi-value' }, value),
     sub ? el('div', { className: 'profit-kpi-sub' }, sub) : null,
   );
@@ -139,12 +162,50 @@ function renderOverviewTab(ps, callbacks) {
 
   const profitTone = s.estimated_profit > 0 ? 'ok' : s.estimated_profit < 0 ? 'err' : '';
   const returnTone = (s.post_ship_return_rate || 0) >= 0.15 ? 'warn' : '';
-  const items = sortItems(analysis.items, ps.sortBy);
+  const allItems = Array.isArray(analysis.items) ? analysis.items : [];
+  const lossCount = allItems.filter((it) => Number(it.estimated_profit) < 0).length;
+  const highReturnCount = allItems.filter((it) => Number(it.post_ship_return_rate || 0) >= 0.15).length;
+  const missingCostCount = allItems.filter((it) => !it.cost_complete).length;
+  const activeItemFilter = ps.itemFilter || 'all';
+  const items = sortItems(filterAnalysisItems(allItems, activeItemFilter), ps.sortBy, ps.sortDir || 'desc');
   const topReasons = analysis.top_refund_reasons || [];
   const defaultMarginRate = Number(
     s.default_gross_margin_rate ?? analysis.shop_defaults?.default_gross_margin_rate ?? 0.4,
   );
   const defaultMarginPctText = `${(defaultMarginRate * 100).toFixed(0)}%`;
+
+  const effectiveOrders =
+    s.effective_orders != null
+      ? Number(s.effective_orders)
+      : Math.max(0, Number(s.total_orders || 0) - Number(s.pre_ship_refund_orders || 0));
+  const shippedOrders = Number(s.shipped_orders || 0);
+  const unshippedOrders =
+    s.unshipped_orders != null ? Number(s.unshipped_orders) : Math.max(0, effectiveOrders - shippedOrders);
+  const effectiveGmvSub =
+    unshippedOrders > 0
+      ? `有效 ${effectiveOrders} 单（已发 ${shippedOrders} / 待发 ${unshippedOrders}）· 已剔除秒退 ${s.pre_ship_refund_orders || 0} 单`
+      : `已发 ${shippedOrders} 单 · 已剔除秒退 ${s.pre_ship_refund_orders || 0} 单`;
+
+  const completenessGaps = Array.isArray(ps.completeness?.gaps) ? ps.completeness.gaps : [];
+  const ordersMissingGap = completenessGaps.find((g) => g.kind === 'orders_missing');
+  const promoMissingGap = completenessGaps.find((g) => g.kind === 'promo_missing');
+  const hasSevereWindowMismatch = ps.completeness?.level === 'severe' && Boolean(ordersMissingGap || promoMissingGap);
+  const mismatchNote = hasSevereWindowMismatch
+    ? ordersMissingGap && promoMissingGap
+      ? `缺 ${ordersMissingGap.missing_days || 0} 天订单与 ${promoMissingGap.missing_days || 0} 天推广`
+      : ordersMissingGap
+        ? `缺 ${ordersMissingGap.missing_days || 0} 天订单，跨天核算仅供参考`
+        : `缺 ${promoMissingGap.missing_days || 0} 天推广，跨天核算仅供参考`
+    : '';
+  const missingCostCountSummary = s.missing_cost_count ?? missingCostCount;
+  const baseProfitSub =
+    s.cost_mode === 'sku_actual'
+      ? `净利率 ${fmtPct(s.profit_margin)} · 采购 ${fmtMoney(s.goods_cost)}`
+      : s.cost_mode === 'mixed'
+        ? `净利率 ${fmtPct(s.profit_margin)} · 采购 ${fmtMoney(s.goods_cost)}（${missingCostCountSummary} 款按 ${defaultMarginPctText} 毛利估）`
+        : `净利率 ${fmtPct(s.profit_margin)} · 按 ${defaultMarginPctText} 毛利估算`;
+  const promoRatioSub = `全站费比 ${fmtPct(s.site_promo_ratio)} · 单品 ${fmtMoney(s.item_promo_cost)}${mismatchNote ? ` · ${mismatchNote}` : ''}`;
+  const profitCardSub = `${baseProfitSub}${mismatchNote ? ` · ${mismatchNote}` : ''}`;
 
   const warnings = [];
   if (s.unallocated_promo_cost > 0.01) {
@@ -203,7 +264,7 @@ function renderOverviewTab(ps, callbacks) {
         el('div', null, fmtMoney(effGmv)),
         el('div', { className: 'dash-muted' }, `${effOrders} 单 · 净 ${it.net_qty} 件`),
         (it.pre_ship_refund_orders || 0) > 0
-          ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `已剔除秒退 ${it.pre_ship_refund_orders} 单`)
+          ? el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, `已剔除秒退 ${it.pre_ship_refund_orders} 单`)
           : null,
       ),
       el('td', { className: 'num' }, fmtMoney(it.net_sales)),
@@ -226,7 +287,7 @@ function renderOverviewTab(ps, callbacks) {
         el('div', null, `货 ${fmtMoney(it.goods_cost)}`),
         el('div', { className: 'dash-muted' }, `运 ${fmtMoney(it.shipping_cost + it.return_shipping_cost)} · 扣 ${fmtMoney(it.platform_fee)}`),
         !it.cost_complete
-          ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `按${defaultMarginPctText}毛利估算`)
+          ? el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, `按${defaultMarginPctText}毛利估算`)
           : null,
       ),
       el(
@@ -342,14 +403,67 @@ function renderOverviewTab(ps, callbacks) {
         })
       : null,
     aiCard,
+    lossCount > 0 || highReturnCount > 0 || missingCostCount > 0
+      ? el(
+          'div',
+          { className: 'profit-alert-strip' },
+          el('span', { className: 'dash-muted' }, '重点异常速览：'),
+          lossCount > 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: `profit-alert-pill is-err ${activeItemFilter === 'loss' ? 'is-active' : ''}`,
+                  onClick: () => {
+                    callbacks.onItemFilterChange?.(activeItemFilter === 'loss' ? 'all' : 'loss', { sortBy: 'estimated_profit', sortDir: 'asc' });
+                  },
+                },
+                `亏损单品 ${lossCount} 款`,
+              )
+            : null,
+          highReturnCount > 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: `profit-alert-pill is-warn ${activeItemFilter === 'high_return' ? 'is-active' : ''}`,
+                  onClick: () => {
+                    callbacks.onItemFilterChange?.(activeItemFilter === 'high_return' ? 'all' : 'high_return', { sortBy: 'post_ship_return_rate', sortDir: 'desc' });
+                  },
+                },
+                `高退货(≥15%) ${highReturnCount} 款`,
+              )
+            : null,
+          missingCostCount > 0
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: `profit-alert-pill ${activeItemFilter === 'missing_cost' ? 'is-active' : ''}`,
+                  onClick: () => {
+                    callbacks.onItemFilterChange?.(activeItemFilter === 'missing_cost' ? 'all' : 'missing_cost');
+                  },
+                },
+                `待补成本 ${missingCostCount} 款`,
+              )
+            : null,
+          activeItemFilter !== 'all'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm',
+                  onClick: () => callbacks.onItemFilterChange?.('all'),
+                },
+                '清除筛选',
+              )
+            : null,
+        )
+      : null,
     el(
       'div',
       { className: 'profit-kpi-grid' },
-      kpiCard(
-        '有效实付成交',
-        fmtMoney(s.effective_gmv ?? s.gross_gmv),
-        `已发 ${s.shipped_orders} 单 · 已剔除秒退 ${s.pre_ship_refund_orders || 0} 单`,
-      ),
+      kpiCard('有效实付成交', fmtMoney(s.effective_gmv ?? s.gross_gmv), effectiveGmvSub),
       kpiCard(
         '全店净实收',
         fmtMoney(s.net_sales),
@@ -370,14 +484,19 @@ function renderOverviewTab(ps, callbacks) {
         fmtPct(s.pre_ship_refund_rate),
         `${s.pre_ship_refund_orders} 单 · 无运费货损，仅影响推广ROI`,
       ),
-      kpiCard('推广花费 / 全站费比', `${fmtMoney(s.total_promo_cost)}`, `全站费比 ${fmtPct(s.site_promo_ratio)} · 单品 ${fmtMoney(s.item_promo_cost)}`),
       kpiCard(
-        '店铺估算净利（方案C）',
+        '推广花费 / 全站费比',
+        `${fmtMoney(s.total_promo_cost)}`,
+        promoRatioSub,
+        hasSevereWindowMismatch ? 'warn' : '',
+        hasSevereWindowMismatch ? '口径错配' : '',
+      ),
+      kpiCard(
+        '店铺估算净利',
         fmtMoney(s.estimated_profit),
-        s.cost_mode === 'sku_actual'
-          ? `净利率 ${fmtPct(s.profit_margin)} · 采购 ${fmtMoney(s.goods_cost)}`
-          : `净利率 ${fmtPct(s.profit_margin)} · 按 ${defaultMarginPctText} 毛利估算`,
-        profitTone,
+        profitCardSub,
+        hasSevereWindowMismatch ? 'warn' : profitTone,
+        hasSevereWindowMismatch ? '口径错配·仅供参考' : '',
       ),
     ),
     ...warnings,
@@ -395,7 +514,7 @@ function renderOverviewTab(ps, callbacks) {
       el(
         'div',
         { className: 'profit-card-head' },
-        el('span', { className: 'profit-card-title' }, `单品推广 × 退货 × 利润明细（共 ${items.length} 款）`),
+        el('span', { className: 'profit-card-title' }, `单品推广 × 退货 × 利润明细（展示 ${items.length}/${allItems.length} 款）`),
         el(
           'div',
           { className: 'profit-sort-row' },
@@ -405,17 +524,20 @@ function renderOverviewTab(ps, callbacks) {
             ['estimated_profit', '按净利'],
             ['post_ship_return_rate', '按退货率'],
             ['promo_cost', '按推广费'],
-          ].map(([k, lbl]) =>
-            el(
+          ].map(([k, lbl]) => {
+            const isActive = ps.sortBy === k;
+            const arrow = isActive ? (ps.sortDir === 'asc' ? ' ↑' : ' ↓') : '';
+            return el(
               'button',
               {
                 type: 'button',
-                className: `dash-btn dash-btn-sm ${ps.sortBy === k ? 'dash-btn-primary' : ''}`,
+                className: `dash-btn dash-btn-sm ${isActive ? 'dash-btn-primary' : ''}`,
+                title: isActive ? '再次点击切换升序 / 降序' : `按${lbl}排序`,
                 onClick: () => callbacks.onSortChange(k),
               },
-              lbl,
-            ),
-          ),
+              `${lbl}${arrow}`,
+            );
+          }),
         ),
       ),
       items.length
@@ -728,15 +850,29 @@ function renderCostsTab(ps, callbacks) {
             el(
               'label',
               { className: 'profit-field' },
-              el('span', null, '默认平台扣点率（小数，如 0.006 = 0.6%）'),
+              el('span', null, '默认平台扣点率（%，如 0.6 表示 0.6%）'),
               el('input', {
                 type: 'number',
-                step: '0.001',
+                step: '0.1',
                 min: '0',
-                max: '1',
+                max: '100',
                 className: 'dash-input',
-                value: String(defs.platform_fee_rate ?? ''),
-                onInput: (e) => callbacks.onDefaultsChange({ platform_fee_rate: e.target.value }),
+                dataset: { rateUnit: 'percent', field: 'default_platform_fee_rate' },
+                value:
+                  defs.platform_fee_rate !== '' && defs.platform_fee_rate !== null && defs.platform_fee_rate !== undefined && Number.isFinite(Number(defs.platform_fee_rate))
+                    ? String(Math.round(Number(defs.platform_fee_rate) * 10000) / 100)
+                    : '',
+                onInput: (e) => {
+                  const raw = String(e.target?.value ?? '').trim();
+                  if (!raw) {
+                    callbacks.onDefaultsChange({ platform_fee_rate: '' });
+                    return;
+                  }
+                  const v = Number(raw);
+                  if (Number.isFinite(v) && v >= 0 && v <= 100) {
+                    callbacks.onDefaultsChange({ platform_fee_rate: Math.round(v * 10000) / 1000000 });
+                  }
+                },
               }),
             ),
             el(
@@ -755,15 +891,29 @@ function renderCostsTab(ps, callbacks) {
             el(
               'label',
               { className: 'profit-field' },
-              el('span', null, '退货货损率（0=可二次销售，0.1=按10%成本计损）'),
+              el('span', null, '退货货损率（%，0=可二次销售，10=按10%成本计损）'),
               el('input', {
                 type: 'number',
-                step: '0.01',
+                step: '1',
                 min: '0',
-                max: '1',
+                max: '100',
                 className: 'dash-input',
-                value: String(defs.return_loss_rate ?? ''),
-                onInput: (e) => callbacks.onDefaultsChange({ return_loss_rate: e.target.value }),
+                dataset: { rateUnit: 'percent', field: 'default_return_loss_rate' },
+                value:
+                  defs.return_loss_rate !== '' && defs.return_loss_rate !== null && defs.return_loss_rate !== undefined && Number.isFinite(Number(defs.return_loss_rate))
+                    ? String(Math.round(Number(defs.return_loss_rate) * 10000) / 100)
+                    : '',
+                onInput: (e) => {
+                  const raw = String(e.target?.value ?? '').trim();
+                  if (!raw) {
+                    callbacks.onDefaultsChange({ return_loss_rate: '' });
+                    return;
+                  }
+                  const v = Number(raw);
+                  if (Number.isFinite(v) && v >= 0 && v <= 100) {
+                    callbacks.onDefaultsChange({ return_loss_rate: Math.round(v * 10000) / 1000000 });
+                  }
+                },
               }),
             ),
           ),
@@ -901,15 +1051,29 @@ function renderCostsTab(ps, callbacks) {
         el(
           'label',
           { className: 'profit-field' },
-          el('span', null, '覆盖平台扣点率（留空继承店铺默认）'),
+          el('span', null, '覆盖平台扣点率（%，留空继承店铺默认）'),
           el('input', {
             type: 'number',
-            step: '0.001',
+            step: '0.1',
             min: '0',
-            max: '1',
+            max: '100',
             className: 'dash-input',
-            value: String(f.platform_fee_rate ?? ''),
-            onInput: (e) => callbacks.onCostFormChange({ platform_fee_rate: e.target.value }),
+            dataset: { rateUnit: 'percent', field: 'item_platform_fee_rate' },
+            value:
+              f.platform_fee_rate !== '' && f.platform_fee_rate !== null && f.platform_fee_rate !== undefined && Number.isFinite(Number(f.platform_fee_rate))
+                ? String(Math.round(Number(f.platform_fee_rate) * 10000) / 100)
+                : '',
+            onInput: (e) => {
+              const raw = String(e.target?.value ?? '').trim();
+              if (!raw) {
+                callbacks.onCostFormChange({ platform_fee_rate: '' });
+                return;
+              }
+              const v = Number(raw);
+              if (Number.isFinite(v) && v >= 0 && v <= 100) {
+                callbacks.onCostFormChange({ platform_fee_rate: Math.round(v * 10000) / 1000000 });
+              }
+            },
           }),
         ),
       ),
@@ -1044,16 +1208,17 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
       el(
         'div',
         null,
-        el('h1', { className: 'dash-title' }, '📊 经营利润与退货分析（方案 C）'),
-        el('div', { className: 'dash-muted' }, '融合拼多多 / 淘宝官方订单表 + 售后退款表 + 推广报表 + SKU 采购与费率，分析真实退货率、全站费比与单品估算净利'),
+        el('h1', { className: 'dash-title' }, '经营驾驶舱 · 利润与退货'),
+        el('div', { className: 'dash-muted' }, '融合拼多多 / 淘宝订单、售后、推广与 SKU 成本，快速定位亏损单品、高退货原因与推广异常'),
       ),
       el(
         'div',
         { className: 'profit-tabs' },
         ...[
-          ['overview', '单品利润与退货'],
-          ['import', '导入订单 / 售后表'],
-          ['costs', '成本与费率配置'],
+          ['overview', '利润与退货'],
+          ['promo', '推广诊断'],
+          ['import', '数据导入'],
+          ['costs', '成本与费率'],
         ].map(([k, label]) =>
           el(
             'button',
@@ -1157,7 +1322,7 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
                     disabled: !ps.shopKey || ps.loading,
                     onClick: () => callbacks.onQuickDatePreset(d),
                   },
-                  `近${d}天`,
+                  d === 1 ? '昨日' : `近${d}天`,
                 );
               }),
             )
@@ -1305,8 +1470,136 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
       : null,
     ps.tab === 'overview'
       ? renderOverviewTab(ps, callbacks)
-      : ps.tab === 'import'
-        ? renderImportTab(ps, callbacks)
-        : renderCostsTab(ps, callbacks),
+      : ps.tab === 'promo'
+        ? renderPromoDiagnosticsTab(ps, callbacks)
+        : ps.tab === 'import'
+          ? renderImportTab(ps, callbacks)
+          : renderCostsTab(ps, callbacks),
+  );
+}
+
+function renderPromoDiagnosticsTab(ps, callbacks) {
+  const summary = ps.promoSummary;
+  const fileInput = el('input', {
+    type: 'file',
+    accept: '.json,application/json',
+    style: { display: 'none' },
+    onChange: async (e) => {
+      const file = e.target?.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.schema_version !== 'tb_promo_daily_summary.v1') {
+          callbacks.onPromoSummaryLoaded?.(null, '仅支持 tb_promo_daily_summary.v1 标准总结 JSON 文件');
+          return;
+        }
+        callbacks.onPromoSummaryLoaded?.(parsed, '');
+      } catch (err) {
+        callbacks.onPromoSummaryLoaded?.(null, `解析失败：${err?.message || err}`);
+      }
+    },
+  });
+
+  if (!summary) {
+    return el(
+      'div',
+      { className: 'dash-card profit-empty' },
+      fileInput,
+      el('div', { className: 'profit-card-title' }, '推广只读诊断面板（直连 tb_promo_daily_summary.v1）'),
+      el(
+        'div',
+        { className: 'dash-muted' },
+        '载入本机 shoppilot-tb-promo 每日产出的 summaries/YYYY-MM-DD.v1.json，即可一屏查看账户余额、两周目标进度、红灯异常与直达后台操作步骤。',
+      ),
+      ps.promoSummaryError ? el('div', { className: 'profit-banner err' }, ps.promoSummaryError) : null,
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'dash-btn dash-btn-primary',
+          onClick: () => fileInput.click(),
+        },
+        '载入推广日报 JSON（.v1.json）',
+      ),
+    );
+  }
+
+  const ov = summary.overview || {};
+  const t1 = ov.t1 || {};
+  const d7 = ov.d7 || {};
+  const reds = summary.findings?.red || [];
+  const yellows = summary.findings?.yellow || [];
+  const coldIgnored = summary.findings?.cold_start_ignore || [];
+
+  return el(
+    'div',
+    { className: 'profit-section-stack' },
+    fileInput,
+    el(
+      'div',
+      { className: 'dash-card' },
+      el(
+        'div',
+        { className: 'profit-card-head' },
+        el(
+          'div',
+          null,
+          el('div', { className: 'profit-card-title' }, `推广诊断快照 · ${summary.run_date || summary.stat_date || ''}`),
+          el('div', { className: 'dash-muted' }, `统计日：${summary.stat_date || '-'} · 同步状态：${summary.sync?.status || '-'}`),
+        ),
+        el(
+          'button',
+          { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => fileInput.click() },
+          '切换日报 JSON',
+        ),
+      ),
+      el(
+        'div',
+        { className: 'profit-kpi-grid' },
+        kpiCard('账户余额', fmtMoney(ov.balance), `在投计划 ${ov.active_plan_count ?? '-'} 个`, Number(ov.balance) < 100 ? 'err' : 'ok'),
+        kpiCard('昨日花费 / CPC', fmtMoney(t1.cost), `CPC ${fmtMoney(t1.cpc)} · 点击 ${t1.clicks ?? '-'}`, ''),
+        kpiCard('近7日 ROI / CPC', fmtRoi(d7.roi), `7日花费 ${fmtMoney(d7.cost)} · 7日CPC ${fmtMoney(d7.cpc)}`, Number(d7.roi) >= 5 ? 'ok' : 'warn'),
+        kpiCard('红灯 / 黄灯异常', `${reds.length} 红 / ${yellows.length} 黄`, `冷启免打扰 ${coldIgnored.length} 款`, reds.length > 0 ? 'err' : 'ok'),
+      ),
+    ),
+    reds.length
+      ? el(
+          'div',
+          { className: 'dash-card' },
+          el('div', { className: 'profit-card-title' }, `待处理红灯项（${reds.length}）`),
+          el(
+            'div',
+            { className: 'profit-promo-list' },
+            ...reds.map((f) =>
+              el(
+                'div',
+                { className: 'profit-promo-finding is-red' },
+                el(
+                  'div',
+                  { className: 'profit-promo-finding-head' },
+                  el('strong', null, `[${f.target_name || f.code}] ${f.symptom || ''}`),
+                  f.action_url
+                    ? el(
+                        'a',
+                        {
+                          className: 'dash-btn dash-btn-sm',
+                          href: f.action_url,
+                          target: '_blank',
+                          rel: 'noopener noreferrer',
+                        },
+                        '直达后台',
+                      )
+                    : null,
+                ),
+                f.cause ? el('div', { className: 'dash-muted' }, `原因：${f.cause}`) : null,
+                Array.isArray(f.solutions) && f.solutions.length
+                  ? el('div', null, `建议动作：${f.solutions.join('；')}`)
+                  : null,
+              ),
+            ),
+          ),
+        )
+      : el('div', { className: 'profit-banner ok' }, '当前推广快照无红灯异常。'),
   );
 }

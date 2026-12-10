@@ -3099,8 +3099,8 @@ export function renderDamGallery({
           uploadRole = e.target.value;
         },
       },
-      el('option', { value: 'backup', selected: uploadRole === 'backup' }, '归类：本地留档区（不上传）'),
-      el('option', { value: 'supplement', selected: uploadRole === 'supplement' }, '归类：空间补充区（上传）'),
+      el('option', { value: 'backup', selected: uploadRole === 'backup' }, '归类：本地备份（不上传）'),
+      el('option', { value: 'supplement', selected: uploadRole === 'supplement' }, '归类：平台备用（随包上传）'),
       el('option', { value: 'main', selected: uploadRole === 'main' }, '归类：1:1 主图'),
       el('option', { value: 'main_3x4', selected: uploadRole === 'main_3x4' }, '归类：3:4 主图'),
       el('option', { value: 'sku', selected: uploadRole === 'sku' }, '归类：SKU 图'),
@@ -3131,6 +3131,9 @@ export function renderDamGallery({
                 className: `dash-pill-btn ${activeRole === t.key ? 'is-active' : ''}`,
                 onClick: () => {
                   activeRole = t.key;
+                  if (t.key !== 'all') {
+                    uploadRole = t.key;
+                  }
                   render({ preserveScroll: false });
                 },
               },
@@ -3162,15 +3165,7 @@ export function renderDamGallery({
       })(),
       activeRole === 'all'
         ? renderSectionedView(triggerQuickUpload, triggerFolderUpload)
-        : activeRole === 'sku' || activeRole === 'supplement' || activeRole === 'backup'
-          ? renderSectionedView(triggerQuickUpload, triggerFolderUpload, activeRole)
-          : visibleAssets.length === 0
-            ? el('div', { className: 'dash-empty' }, '当前角色分类下暂无素材。')
-            : el(
-                'div',
-                { className: 'dam-grid' },
-                ...visibleAssets.map((item) => renderAssetCard(item, visibleAssets)),
-              ),
+        : renderSectionedView(triggerQuickUpload, triggerFolderUpload, activeRole),
       // 底部悬浮停靠栏：上方为多选批量操作浮条，下方为保存同步条
       el(
         'div',

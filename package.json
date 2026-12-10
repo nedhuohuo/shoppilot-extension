@@ -1,6 +1,6 @@
 {
   "name": "shoppilot-extension",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": false,
   "type": "module",
   "description": "ShopPilot 商翼工作台 Chrome MV3 浏览器扩展（多平台电商数据抓取、安全半自动发布、AI 聊天与经营分析）",

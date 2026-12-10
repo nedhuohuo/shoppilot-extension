@@ -472,7 +472,7 @@ test('date range selection highlights matching quick preset or custom date input
     onQuickDatePreset: () => {},
   });
   const customPresetBtns = findNodes(customPanel, (n) => n.tagName === 'BUTTON' && n.className.includes('ana-preset-btn'));
-  assert.equal(customPresetBtns.length, 3);
+  assert.equal(customPresetBtns.length, 4);
   assert.equal(customPresetBtns.every((b) => !b.className.includes('is-active') && b.attributes['aria-pressed'] === 'false'), true);
   const customDateInputs = findNodes(customPanel, (n) => n.tagName === 'INPUT' && n.attributes.type === 'date');
   assert.equal(customDateInputs.length, 2);

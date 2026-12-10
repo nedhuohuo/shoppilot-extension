@@ -1245,7 +1245,8 @@
   if (state.targetHint) {
     applyTargetHintShop(state.targetHint, state.coverageData?.shops || []);
   }
-  if (!hasShopIdentity(state.shop) || state.targetHint) {
+  // 仅当用户主动从工作台带 targetHint 跳转时自动展开抽屉，默认保持轻量顶条不遮挡宿主页
+  if (state.targetHint) {
     bar.toggleDrawer(true, { force: true });
   }
 

@@ -118,7 +118,7 @@ html, body {
 
 .sp-mono {
   font-family: var(--sp-mono);
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
 }
 
 .sp-btn {
@@ -159,13 +159,13 @@ html, body {
 .sp-btn-danger {
   background: var(--sp-danger);
   border-color: var(--sp-danger);
-  color: #ffffff;
+  color: var(--sp-bg);
 }
 
 .sp-btn-sm {
   height: 26px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
 }
 
 .sp-pack-grid {
@@ -217,7 +217,7 @@ html, body {
 .sp-plat-dot.jd { background: #c81623; }
 
 .sp-pack-ver {
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   color: var(--sp-muted);
   font-family: var(--sp-mono);
 }
@@ -282,7 +282,7 @@ html, body {
 }
 
 .sp-item-thumb-placeholder {
-  font-size: 10px;
+  font-size: var(--sp-text-xs);
   color: var(--sp-muted);
   line-height: 1;
   user-select: none;
@@ -312,7 +312,7 @@ html, body {
   width: 20px;
   height: 20px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -328,7 +328,7 @@ html, body {
 }
 .sp-ptj-badge.packed {
   background: #e8f3ff;
-  border-color: #bfdbfe;
+  border-color: var(--sp-replace-border);
   color: var(--sp-primary);
 }
 .sp-ptj-badge.warn {
@@ -349,7 +349,7 @@ html, body {
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--sp-radius-pill);
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   font-weight: 600;
   background: var(--sp-surface);
   color: var(--sp-fg-secondary);
@@ -429,7 +429,7 @@ html, body {
   align-items: center;
   padding: 2px 7px;
   border-radius: var(--sp-radius-pill);
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   font-weight: 700;
   line-height: 1.2;
   flex-shrink: 0;
@@ -441,7 +441,7 @@ html, body {
 }
 .sp-social-badge.douyin {
   background: #18181b;
-  color: #ffffff;
+  color: var(--sp-bg);
 }
 
 .sp-social-state {
@@ -477,7 +477,7 @@ html, body {
 }
 
 .sp-field-label {
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   font-weight: 600;
   color: var(--sp-fg-secondary);
 }
@@ -519,7 +519,7 @@ html, body {
 }
 .sp-variant-card.is-selected {
   border-color: var(--sp-primary);
-  background: #eff6ff;
+  background: var(--sp-replace-bg);
 }
 .sp-variant-card input[type="radio"] {
   margin-top: 2px;
@@ -550,7 +550,7 @@ html, body {
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--sp-text-xs);
   font-weight: 700;
   background: var(--sp-surface);
   color: var(--sp-fg-secondary);
@@ -567,7 +567,7 @@ html, body {
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: var(--sp-text-xs);
   font-weight: 600;
   background: var(--sp-primary);
   color: var(--sp-primary-fg);
@@ -575,14 +575,14 @@ html, body {
 
 .sp-variant-specs {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   color: var(--sp-muted);
   font-family: var(--sp-mono);
 }
 
 .sp-variant-note {
   margin-top: 2px;
-  font-size: 10px;
+  font-size: var(--sp-text-xs);
   color: var(--sp-muted);
 }
 
@@ -603,7 +603,7 @@ html, body {
   color: var(--sp-fg-secondary);
   border-radius: 6px;
   padding: 5px 6px;
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   font-weight: 600;
   font-family: var(--sp-font);
   cursor: pointer;
@@ -649,7 +649,7 @@ html, body {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid rgba(0, 0, 0, 0.08);
-  background: #f5f5f7;
+  background: var(--sp-surface);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -657,20 +657,20 @@ html, body {
 }
 .sp-promo-summary.tone-success {
   background: #f0fdf4;
-  border-color: #bbf7d0;
+  border-color: var(--sp-success-border);
 }
 .sp-promo-summary.tone-warn {
-  background: #fffbeb;
-  border-color: #fde68a;
+  background: var(--sp-warn-bg);
+  border-color: var(--sp-warn-border);
 }
 .sp-promo-summary.tone-primary {
-  background: #eff6ff;
-  border-color: #bfdbfe;
+  background: var(--sp-replace-bg);
+  border-color: var(--sp-replace-border);
 }
 .sp-promo-summary-main {
   font-size: 12.5px;
   font-weight: 600;
-  color: #1d1d1f;
+  color: var(--sp-fg);
   line-height: 1.4;
 }
 .sp-promo-verdict {
@@ -678,34 +678,34 @@ html, body {
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: var(--sp-text-xs);
   font-weight: 700;
   white-space: nowrap;
   flex-shrink: 0;
 }
 .sp-promo-verdict.tone-success {
-  background: #16a34a;
-  color: #ffffff;
+  background: var(--sp-success);
+  color: var(--sp-bg);
 }
 .sp-promo-verdict.tone-warn {
   background: #d97706;
-  color: #ffffff;
+  color: var(--sp-bg);
 }
 .sp-promo-verdict.tone-primary {
-  background: #0071e3;
-  color: #ffffff;
+  background: var(--sp-primary);
+  color: var(--sp-bg);
 }
 .sp-promo-verdict.tone-neutral {
-  background: #6e6e73;
-  color: #ffffff;
+  background: var(--sp-muted);
+  color: var(--sp-bg);
 }
 .sp-promo-meta {
   font-size: 12px;
-  color: #1d1d1f;
+  color: var(--sp-fg);
   line-height: 1.45;
 }
 .sp-promo-gap {
-  font-size: 11.5px;
+  font-size: var(--sp-text-xs);
   color: #b45309;
   line-height: 1.45;
 }
@@ -731,7 +731,7 @@ html, body {
   gap: 4px;
   font-size: 12px;
   line-height: 1.6;
-  color: #424245;
+  color: var(--sp-fg-secondary);
 }
 .sp-flow {
   display: flex;
@@ -742,10 +742,10 @@ html, body {
 .sp-flow-step {
   padding: 2px 8px;
   border-radius: 999px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--sp-replace-bg);
+  border: 1px solid var(--sp-replace-border);
   color: #1d4ed8;
-  font-size: 11.5px;
+  font-size: var(--sp-text-xs);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -773,7 +773,7 @@ html, body {
 .sp-promo-preview {
   padding: 8px 10px;
   border-radius: 8px;
-  background: #f5f5f7;
+  background: var(--sp-surface);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -783,7 +783,7 @@ html, body {
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: #424245;
+  color: var(--sp-fg-secondary);
 }
 
 /* 统一数据采集中心 */
@@ -791,9 +791,9 @@ html, body {
   margin-top: 2px;
   padding: 5px 8px;
   border-radius: 6px;
-  background: #f5f5f7;
-  color: #424245;
-  font-size: 11px;
+  background: var(--sp-surface);
+  color: var(--sp-fg-secondary);
+  font-size: var(--sp-text-xs);
   line-height: 1.45;
 }
 .sp-ds-source-select {
@@ -804,7 +804,7 @@ html, body {
   margin-top: 4px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--sp-bg);
   border: 1px solid var(--sp-border-soft);
   display: flex;
   flex-direction: column;
@@ -819,21 +819,21 @@ html, body {
   height: 28px;
   padding: 0 6px;
   font-family: var(--sp-mono);
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   min-width: 0;
 }
 
 /* ---- 扩展内部更新提醒横幅 ---- */
 .sp-update-banner {
   border-color: #93c5fd;
-  background: #eff6ff;
+  background: var(--sp-replace-bg);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 .sp-update-banner.is-force {
   border-color: #f59e0b;
-  background: #fffbeb;
+  background: var(--sp-warn-bg);
 }
 .sp-update-head {
   display: flex;
@@ -851,7 +851,7 @@ html, body {
   color: #b45309;
 }
 .sp-update-ver {
-  font-size: 11px;
+  font-size: var(--sp-text-xs);
   color: var(--sp-fg-secondary);
 }
 .sp-update-changelog {
@@ -862,7 +862,7 @@ html, body {
   word-break: break-word;
 }
 .sp-update-steps {
-  font-size: 11.5px;
+  font-size: var(--sp-text-xs);
   color: #065f46;
   background: #ecfdf5;
   border: 1px solid #a7f3d0;
@@ -871,7 +871,7 @@ html, body {
   line-height: 1.45;
 }
 .sp-update-err {
-  font-size: 11.5px;
+  font-size: var(--sp-text-xs);
   color: #b91c1c;
 }
 .sp-update-actions {

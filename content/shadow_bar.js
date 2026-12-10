@@ -67,7 +67,7 @@ const SHADOW_BAR_CSS = `
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(1240px, calc(100vw - 24px));
+  width: min(980px, calc(100vw - 24px));
   z-index: 2147483640;
   font-family: var(--sp-font);
   color: var(--sp-fg);
@@ -78,20 +78,42 @@ const SHADOW_BAR_CSS = `
 }
 
 .sb-bar {
-  min-height: 44px;
-  padding: 5px 10px;
+  min-height: 36px;
+  padding: 4px 10px;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px;
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--sp-border-soft);
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow: var(--sp-shadow-bar);
   font-size: 12px;
   line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.sb-bar button:focus-visible,
+.sb-drawer button:focus-visible,
+.sb-drawer input:focus-visible,
+.sb-drawer select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--sp-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 .sb-left {

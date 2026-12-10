@@ -8,7 +8,7 @@
  * 4. Dify 统一问答应用（Chat App API：独立可选，联通后启用工作台 Dify 对话问答）。
  */
 
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
 import {
   createSecretDraft,
   getSecretDisplayValue,
@@ -1802,10 +1802,9 @@ export function renderDifyConfigSection({
   }
 
   function draw() {
-    clearNode(wrap);
     moduleUiRefs = {};
 
-    appendChildren(
+    replaceChildrenStable(
       wrap,
       el(
         'div',
@@ -1929,12 +1928,11 @@ export function renderDifyChatPanel({
   }
 
   function draw() {
-    clearNode(wrap);
     inputEl = el('input', {
       type: 'text',
       className: 'dash-input',
       style: { flex: '1' },
-      placeholder: '问 Dify：例如「发我一下 BCT0212 的发布视频」「有没有 BCT0212 的使用说明」',
+      placeholder: '问知识库：例如「发我一下某型号的发布视频」「有没有该款商品的使用说明」',
       onKeydown: (e) => {
         if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
@@ -1950,14 +1948,14 @@ export function renderDifyChatPanel({
         ? el(
             'div',
             { className: 'dash-muted', style: { padding: '24px 12px', textAlign: 'center' } },
-            el('div', { style: { fontWeight: '600', marginBottom: '8px' } }, '🤖 统一 Dify 资料库问答'),
-            el('div', { style: { fontSize: '12.5px', marginBottom: '12px' } }, '对接 Dify 各品牌知识库，直接返回对应型号的视频、图片点击下载链接与使用说明。'),
+            el('div', { style: { fontWeight: '600', marginBottom: '8px' } }, '品牌资料库智能问答'),
+            el('div', { style: { fontSize: '12.5px', marginBottom: '12px' } }, '基于已同步的品牌资料库，快速查找对应型号的视频、主图素材与使用说明。'),
             el(
               'div',
               { style: { display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' } },
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('发我一下 BCT0212 的发布视频') }, '🎬 查发布视频示例'),
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('有没有 BCT0212 的使用说明') }, '📄 查使用说明示例'),
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, '⚙️ 去配置 Dify 问答与应用'),
+              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('列出最近更新的商品使用说明') }, '查使用说明示例'),
+              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('有哪些商品带有主图或发布视频资料？') }, '查视频资料示例'),
+              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, '去配置知识库问答'),
             ),
           )
         : null,
@@ -1980,7 +1978,7 @@ export function renderDifyChatPanel({
       ),
     );
 
-    appendChildren(
+    replaceChildrenStable(
       wrap,
       el(
         'div',
