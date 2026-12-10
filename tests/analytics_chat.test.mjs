@@ -558,7 +558,8 @@ test('analytics chat panel renders live stream status and collapsible tool_trace
   const txt = collectText(panel);
   assert.match(txt, /正在调用：simulateBusinessScenarios/);
   assert.match(txt, /收起工具调用与数据溯源（1 次）/);
-  assert.match(txt, /🔧 自由经营测算引擎/);
+  assert.match(txt, /自由经营测算引擎/);
+  assert.doesNotMatch(txt, /Dify/i);
   const toggleBtn = findNodes(panel, (n) => n.tagName === 'BUTTON' && collectText(n).includes('工具调用与数据溯源'))[0];
   assert.ok(toggleBtn);
   toggleBtn.listeners.click[0]();

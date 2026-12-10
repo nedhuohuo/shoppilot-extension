@@ -8,6 +8,7 @@
  */
 
 import { el, isImeComposing } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import { formatDifyToolName } from '../../shared/dify_tool_labels.js';
 
 export const QUICK_DATE_PRESETS = Object.freeze([1, 7, 14, 30]);
@@ -370,12 +371,12 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
   const citeOpen = Boolean(expandedCitations?.[idx]);
   const engineLabel =
     msg.engine === 'dify'
-      ? 'Dify 经营分析'
+      ? '后端 AI 经营分析'
       : msg.engine === 'byok'
-        ? '内置 AI 兜底'
+        ? '后端内置 AI'
         : msg.engine === 'blocked_severe_gap'
           ? '完整性拦截（未调用 AI）'
-          : msg.engine || '分析引擎';
+          : msg.engine || '后端分析引擎';
   const rangeText = msg.range?.start
     ? `${msg.range.start} ~ ${msg.range.end}${msg.range_source === 'question' ? '（识别自提问）' : '（页面日期）'}`
     : '';
@@ -392,7 +393,7 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
     el(
       'div',
       { className: 'ana-msg-meta' },
-      el('span', null, `📊 ${engineLabel}`),
+      el('span', null, svgIcon('chart', { size: 13 }), ` ${engineLabel}`),
       msg.streaming
         ? el(
             'span',
@@ -440,7 +441,7 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
                       el(
                         'div',
                         { className: 'ana-trace-head' },
-                        el('span', { className: 'ana-cite-val' }, `🔧 ${formatDifyToolName(tr.tool)}`),
+                        el('span', { className: 'ana-cite-val' }, svgIcon('sliders', { size: 12 }), ` ${formatDifyToolName(tr.tool)}`),
                         tr.tool
                           ? el('code', { className: 'dash-mono dash-muted', style: { minWidth: '0', overflowWrap: 'anywhere' } }, tr.tool)
                           : null,
@@ -612,12 +613,14 @@ export function renderAnalyticsChatPanel({
         el(
           'button',
           { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenProfitPage() },
-          '📊 利润明细表',
+          svgIcon('chart', { size: 14 }),
+          ' 利润明细表',
         ),
         el(
           'button',
           { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings() },
-          '⚙ Dify / 模型设置',
+          svgIcon('sliders', { size: 14 }),
+          ' 模型设置',
         ),
       ),
       el(

@@ -189,7 +189,7 @@ export function renderProductMergeModal({
       el(
         'div',
         { className: 'dash-muted', style: { marginBottom: '12px', lineHeight: '1.5' } },
-        '用于事后将手工新建或重复采集的两条商品合二为一：原件零复制完整保留，不覆盖目标已有发布资料，并自动清理 Dify 重复旧文档。',
+        '用于事后将手工新建或重复采集的两条商品合二为一：原件零复制完整保留，不覆盖目标已有发布资料，并自动清理重复索引文档。',
       ),
       el(
         'div',
@@ -235,7 +235,7 @@ export function renderProductMergeModal({
         },
         el('div', null, '• 目标商品已有标题、型号、品牌、SKU 与主图/详情绝不覆盖（仅自动补空项）'),
         el('div', null, '• 来源图片/视频/说明书自动按文件哈希去重，磁盘原件零删除'),
-        el('div', null, '• 已生成的公开下载直链自动迁移不断链；Dify 自动删除旧重复文档并同步更新目标文档'),
+        el('div', null, '• 已生成的公开下载直链自动迁移不断链；自动清理旧重复索引并同步更新目标档案'),
       ),
       modal.error ? el('div', { className: 'dash-notice err', style: { marginTop: '10px' } }, modal.error) : null,
       el(

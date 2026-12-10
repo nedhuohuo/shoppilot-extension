@@ -216,7 +216,7 @@ export function renderKbQaDrawer({
                       'div',
                       { className: 'kb-qa-status-pill is-verified' },
                       turn.engine === 'dify'
-                        ? `✓ Dify 实时知识库回答${toolTraces.length ? `（已调用 ${toolTraces.length} 次查库工具）` : ''}`
+                        ? `✓ 后端 AI 实时知识库回答${toolTraces.length ? `（已调用 ${toolTraces.length} 次查库工具）` : ''}`
                         : `✓ 引用已核验（${cites.length} 处来源）`,
                     )
                   : el('div', { className: 'kb-qa-status-pill is-nohit' }, '资料不足'),

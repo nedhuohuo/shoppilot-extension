@@ -860,8 +860,8 @@ export function renderKbWorkbench({
         el(
           'span',
           { style: { display: 'flex', alignItems: 'center', gap: '4px' } },
-          p.dify_bound
-            ? el('span', { className: 'kb-dify-bound-dot', title: `已绑定 Dify 知识库 (${p.dify_dataset_id})` }, 'Dify')
+          typeof onUploadDifyBrands === 'function' && p.dify_bound
+            ? el('span', { className: 'kb-dify-bound-dot', title: `已绑定知识库 (${p.dify_dataset_id})` }, '已绑定')
             : null,
           el('span', { className: 'kb-part-count dash-mono' }, String(p.doc_count ?? 0)),
         ),
@@ -1216,10 +1216,10 @@ export function renderKbWorkbench({
                           { className: 'kb-doc-card-meta' },
                           el('span', { className: 'dash-meta-badge' }, doc.category_label || doc.category),
                           el('span', { className: 'dash-muted dash-mono', style: { fontSize: '12px' } }, `r${doc.current_rev}`),
-                          doc.dify_sync?.status === 'synced'
-                            ? el('span', { className: 'kb-idx-badge is-ok', title: doc.dify_sync.reason || '' }, 'Dify ✓')
-                            : doc.dify_sync?.status === 'error'
-                              ? el('span', { className: 'kb-idx-badge is-err', title: doc.dify_sync.reason || '' }, 'Dify 失败')
+                          typeof onUploadDifyBrands === 'function' && doc.dify_sync?.status === 'synced'
+                            ? el('span', { className: 'kb-idx-badge is-ok', title: doc.dify_sync.reason || '' }, '已同步')
+                            : typeof onUploadDifyBrands === 'function' && doc.dify_sync?.status === 'error'
+                              ? el('span', { className: 'kb-idx-badge is-err', title: doc.dify_sync.reason || '' }, '同步失败')
                               : null,
                           doc.index_status === 'failed'
                             ? el('span', { className: 'kb-idx-badge is-err' }, '解析失败')

@@ -6269,7 +6269,9 @@ html, body {
 .dash-user-sub {
   font-size: var(--sp-text-xs);
   color: var(--sp-muted);
-  word-break: break-all;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dash-logout-btn {
   width: 100%;

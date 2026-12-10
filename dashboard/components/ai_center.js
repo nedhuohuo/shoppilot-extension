@@ -10,7 +10,6 @@
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
-import { renderDifyConfigSection } from './dify_panel.js';
 import {
   createSecretDraft,
   getSecretDisplayValue,
@@ -25,7 +24,6 @@ import {
 const AI_CENTER_TABS = Object.freeze([
   { key: 'models', label: '模型接口 (BYOK)' },
   { key: 'skills', label: 'Skill 与平台规范' },
-  { key: 'dify', label: 'Dify 与工具接入' },
 ]);
 
 const DEFAULT_FIXED_SKILLS = [
@@ -121,8 +119,6 @@ export function renderAiCenter({
   fetchModels,
   loadSkills,
   saveRulebook,
-  difySection = null,
-  difyConfig = null,
   initialTab = 'models',
 } = {}) {
   let config = {
@@ -137,7 +133,6 @@ export function renderAiCenter({
   const apiKeyDraft = createSecretDraft(false);
   let apiKeyVisible = false;
   let activeTab = AI_CENTER_TABS.some((t) => t.key === initialTab) ? initialTab : 'models';
-  let cachedDifySection = difySection || null;
   let savedBaseUrl = '';
   let cachedModels = [];
   let modelsMeta = {
@@ -613,31 +608,6 @@ export function renderAiCenter({
     );
   }
 
-  function findSiblingDifySection() {
-    const parent = root.parentNode;
-    if (!parent || !Array.isArray(parent.childNodes)) {
-      const children = parent?.children ? Array.from(parent.children) : [];
-      return children.find((n) => n !== root && n?.getAttribute?.('data-dify-config-section') === '1') || null;
-    }
-    return parent.childNodes.find((n) => n !== root && n?.getAttribute?.('data-dify-config-section') === '1') || null;
-  }
-
-  function syncSiblingDifyVisibility() {
-    if (cachedDifySection || difyConfig) return;
-    const sibling = findSiblingDifySection();
-    if (!sibling || !sibling.style) return;
-    sibling.style.display = activeTab === 'dify' ? '' : 'none';
-    sibling.style.marginTop = '0';
-  }
-
-  function resolveEmbeddedDifySection() {
-    if (!cachedDifySection && difyConfig && typeof difyConfig === 'object') {
-      cachedDifySection = renderDifyConfigSection(difyConfig);
-      if (cachedDifySection?.style) cachedDifySection.style.marginTop = '0';
-    }
-    return cachedDifySection;
-  }
-
   function renderModelsSection({ hasCache, showFilter }) {
     const isSavedSentinel = !apiKeyDraft.touched && apiKeyDraft.hasSaved;
     const effectiveReveal = Boolean(apiKeyVisible && !isSavedSentinel && String(apiKeyDraft.value || '').length > 0);
@@ -1035,34 +1005,15 @@ export function renderAiCenter({
       }),
     );
 
-    const embeddedDify = activeTab === 'dify' ? resolveEmbeddedDifySection() : null;
-    const hasSiblingDify = Boolean(findSiblingDifySection());
-
     replaceChildrenStable(
       root,
       segTabs,
       notice ? el('div', { className: `dash-notice ${notice.tone}` }, notice.text) : null,
       activeTab === 'models' ? renderModelsSection({ hasCache, showFilter }) : null,
       activeTab === 'skills' ? renderSkillsAndRulebookSections() : null,
-      activeTab === 'dify'
-        ? embeddedDify ||
-            (hasSiblingDify
-              ? null
-              : el(
-                  'section',
-                  { className: 'dash-card' },
-                  el('div', { className: 'dash-muted' }, 'Dify 知识库与工具接入面板已就绪。'),
-                ))
-        : null,
     );
-    syncSiblingDifyVisibility();
   }
 
   void init();
-  if (typeof queueMicrotask === 'function') {
-    queueMicrotask(syncSiblingDifyVisibility);
-  } else {
-    void Promise.resolve().then(syncSiblingDifyVisibility);
-  }
   return root;
 }

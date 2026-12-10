@@ -61,7 +61,6 @@ import { renderPlatformPacks } from './components/platform_packs.js';
 import { renderAiCenter } from './components/ai_center.js';
 import { renderAiChat } from './components/ai_chat.js';
 import { renderKbWorkbench } from './components/kb_workbench.js';
-import { renderDifyChatPanel, renderDifyConfigSection } from './components/dify_panel.js';
 import { formatReleaseSize, triggerBase64FileDownload } from '../shared/extension_update.js';
 import {
   chooseDefaultMergeDirection,
@@ -1243,7 +1242,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
       violations: [],
       range: null,
       range_source: 'page',
-      engine: 'dify',
+      engine: 'byok',
       data_version: '',
       streaming: true,
       streamStatus: '正在连接经营分析…',
@@ -1590,7 +1589,7 @@ function renderProfitView() {
             if (seq !== aiSummarySeq) return;
             ps.aiSummaryLoading = false;
             if (!res.ok) {
-              ps.aiSummaryError = `生成 AI 总结失败：${res.error || '请确认已配置 Dify 经营分析 Key 或内置 AI 模型'}`;
+              ps.aiSummaryError = `生成 AI 总结失败：${res.error || '请确认已在「AI 与规范」中配置后端 AI 模型'}`;
             } else {
               ps.aiSummary = res.data;
               if (res.data?.completeness) ps.completeness = res.data.completeness;
@@ -2276,7 +2275,7 @@ async function confirmMergeProducts() {
     }
     state.notice = {
       tone: 'ok',
-      text: `已将「${res?.source_title || removedId}」无损并入「${res?.target_title || targetId}」（移入 ${movedCnt} 项素材${dupCnt > 0 ? `，自动去重跳过 ${dupCnt} 项` : ''}，Dify 重复文档已自动清理并同步更新）。`,
+      text: `已将「${res?.source_title || removedId}」无损并入「${res?.target_title || targetId}」（移入 ${movedCnt} 项素材${dupCnt > 0 ? `，自动去重跳过 ${dupCnt} 项` : ''}，重复索引文档已自动清理并同步更新）。`,
     };
     await Promise.all([loadProducts(), loadBrands()]);
     if (state.view === 'product_detail') {
@@ -2395,7 +2394,10 @@ function renderSidebar() {
             ),
             el(
               'div',
-              { className: 'dash-user-sub dash-mono' },
+              {
+                className: 'dash-user-sub dash-mono',
+                title: `@${user.username} · ${user.tenant_id || 'default'}`,
+              },
               `@${user.username} · ${user.tenant_id || 'default'}`,
             ),
             el(
@@ -3200,7 +3202,7 @@ function renderProductsView() {
                           ),
                           renderProductMetaBadges(prod, {
                             resolvedBrand,
-                            showDifyBadge: hasFeature(state.auth, FEATURE_KEYS.AI_CHAT),
+                            showDifyBadge: false,
                           }),
                         ),
                       ),
@@ -3996,7 +3998,7 @@ function renderProductDetailView() {
           role: 'menuitem',
           className: 'dash-more-item',
           title: canAi
-            ? '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理 Dify 重复文档）'
+            ? '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理重复索引）'
             : '与其他同型号或手工新建档案事后无损合并（保留留档素材）',
           onClick: (e) => {
             e.stopPropagation();
@@ -4119,7 +4121,7 @@ function renderProductDetailView() {
         product.specific_model
           ? el('span', { className: 'dash-tag dash-mono', title: '具体型号' }, product.specific_model)
           : null,
-        hasFeature(state.auth, FEATURE_KEYS.AI_CHAT) ? renderDifyKbStatusBadge(product, { tag: true }) : null,
+        null,
       ),
     ),
     !isPackEditPage
@@ -4288,15 +4290,6 @@ function renderAiView() {
       loadSkills: () => swOrThrow(MSG.AI_SKILLS_LIST),
       saveRulebook: (platform, body) => swOrThrow(MSG.AI_RULEBOOK_SAVE, { platform, ...body }),
     }),
-    renderDifyConfigSection({
-      brands: state.brands,
-      loadConfig: () => swOrThrow(MSG.DIFY_CONFIG_GET),
-      saveConfig: (payload) => swOrThrow(MSG.DIFY_CONFIG_SAVE, payload),
-      testConnection: (payload) => swOrThrow(MSG.DIFY_TEST, payload || {}),
-      syncProducts: (payload) => swOrThrow(MSG.DIFY_SYNC_PRODUCTS, payload || {}),
-      syncBrands: (payload) => swOrThrow(MSG.DIFY_SYNC_BRANDS, payload || {}),
-      bridgeBaseUrl: state.bridgeSettings?.bridgeUrl || DEFAULT_BRIDGE_URL,
-    }),
   );
 }
 
@@ -4310,8 +4303,6 @@ function renderSettingsView() {
   let showConfirmPwd = false;
   let showTotpDisablePwd = false;
   let pwdBusy = false;
-  let difyTokenPlain = '';
-  let confirmRotateDify = false;
   let confirmResetRisk = false;
   let totpSetup = null; // { secret, otpauth_uri }
   let totpVerifyCode = '';
@@ -4472,64 +4463,8 @@ function renderSettingsView() {
                 'div',
                 { className: 'dash-form-actions' },
                 el('button', { type: 'submit', className: 'dash-btn dash-btn-primary', disabled: pwdBusy }, pwdBusy ? '保存中...' : '修改密码'),
-                canAi
-                  ? confirmRotateDify
-                    ? [
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-danger',
-                            onClick: async () => {
-                              confirmRotateDify = false;
-                              try {
-                                const res = await swOrThrow(MSG.AUTH_ROTATE_DIFY_TOKEN);
-                                difyTokenPlain = res?.token || '';
-                                statusMsg = { tone: 'ok', text: '已生成当前租户专属 Dify 回调令牌（仅显示一次，请妥善复制）' };
-                                draw();
-                              } catch (err) {
-                                statusMsg = { tone: 'err', text: err?.message || '生成回调令牌失败' };
-                                draw();
-                              }
-                            },
-                          },
-                          '确认轮换（旧令牌立即失效）',
-                        ),
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn',
-                            onClick: () => {
-                              confirmRotateDify = false;
-                              draw();
-                            },
-                          },
-                          '取消',
-                        ),
-                      ]
-                    : el(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dash-btn',
-                          onClick: () => {
-                            confirmRotateDify = true;
-                            draw();
-                          },
-                        },
-                        '轮换本租户 Dify 回调令牌',
-                      )
-                  : null,
               ),
             ),
-            difyTokenPlain
-              ? el(
-                  'div',
-                  { className: 'dash-notice ok dash-mono', style: 'margin-top:10px;word-break:break-all' },
-                  `本租户 Dify 回调 X-Ext-Token（仅展示一次）：${difyTokenPlain}`,
-                )
-              : null,
           )
         : null,
       user
@@ -5028,22 +4963,26 @@ function renderAiChatView() {
   const canPublish = hasFeature(state.auth, FEATURE_KEYS.PLATFORM_PUBLISH);
   const canLocalAssistant = canCapture || canPublish;
   const canAnalytics = hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
+  const defaultMode = canLocalAssistant ? 'local' : (canAnalytics ? 'analytics' : 'local');
   if (!state.difyChat) {
     state.difyChat = {
-      mode: canLocalAssistant ? 'local' : (canAnalytics ? 'analytics' : 'dify'),
+      mode: defaultMode,
       conversationId: '',
       messages: [],
       sending: false,
       error: '',
     };
   }
+  if (state.difyChat.mode === 'dify') {
+    state.difyChat.mode = defaultMode;
+  }
   if (state.difyChat.mode === 'analytics' && !canAnalytics) {
-    state.difyChat.mode = canLocalAssistant ? 'local' : 'dify';
+    state.difyChat.mode = 'local';
   }
-  if (state.difyChat.mode === 'local' && !canLocalAssistant) {
-    state.difyChat.mode = canAnalytics ? 'analytics' : 'dify';
+  if (state.difyChat.mode === 'local' && !canLocalAssistant && canAnalytics) {
+    state.difyChat.mode = 'analytics';
   }
-  const mode = state.difyChat.mode || (canLocalAssistant ? 'local' : 'dify');
+  const mode = state.difyChat.mode || defaultMode;
 
   return el(
     'div',
@@ -5051,48 +4990,58 @@ function renderAiChatView() {
     el(
       'div',
       { className: 'dash-segmented-bar', style: { display: 'flex', gap: '8px', marginBottom: '12px', alignItems: 'center', flexWrap: 'wrap' } },
-      canLocalAssistant
-        ? el(
-            'button',
-            {
-              type: 'button',
-              className: `dash-btn dash-btn-sm ${mode === 'local' ? 'dash-btn-primary' : ''}`,
-              onClick: () => {
-                state.difyChat.mode = 'local';
-                render();
-              },
-            },
-            svgIcon('sparkles', { size: 14 }),
-            el('span', null, canPublish ? '商品整理与发包提案' : '商品资料整理'),
-          )
-        : null,
       el(
-        'button',
-        {
-          type: 'button',
-          className: `dash-btn dash-btn-sm ${mode === 'dify' ? 'dash-btn-primary' : ''}`,
-          onClick: () => {
-            state.difyChat.mode = 'dify';
-            render();
-          },
-        },
-        svgIcon('book', { size: 14 }),
-        el('span', null, '品牌知识问答'),
+        'div',
+        { className: 'dash-seg-tabs', role: 'tablist', 'aria-label': 'AI 助手模式切换' },
+        canLocalAssistant
+          ? el(
+              'button',
+              {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': mode === 'local' ? 'true' : 'false',
+                className: `dash-seg-tab${mode === 'local' ? ' is-active' : ''}`,
+                onClick: () => {
+                  state.difyChat.mode = 'local';
+                  render();
+                },
+              },
+              svgIcon('sparkles', { size: 14 }),
+              el('span', null, canPublish ? ' 商品整理与发包提案' : ' 商品资料整理'),
+            )
+          : null,
+        canAnalytics
+          ? el(
+              'button',
+              {
+                type: 'button',
+                role: 'tab',
+                'aria-selected': mode === 'analytics' ? 'true' : 'false',
+                className: `dash-seg-tab${mode === 'analytics' ? ' is-active' : ''}`,
+                onClick: () => {
+                  state.difyChat.mode = 'analytics';
+                  void loadAnalyticsContext().then(render);
+                  render();
+                },
+              },
+              svgIcon('chart', { size: 14 }),
+              el('span', null, ' 店铺经营诊断'),
+            )
+          : null,
       ),
-      canAnalytics
+      canCapture
         ? el(
             'button',
             {
               type: 'button',
-              className: `dash-btn dash-btn-sm ${mode === 'analytics' ? 'dash-btn-primary' : ''}`,
+              className: 'dash-btn dash-btn-sm',
               onClick: () => {
-                state.difyChat.mode = 'analytics';
-                void loadAnalyticsContext().then(render);
-                render();
+                state.kbAskOpen = true;
+                navigateTo('#kb');
               },
             },
-            svgIcon('chart', { size: 14 }),
-            el('span', null, '店铺经营诊断'),
+            svgIcon('book', { size: 14 }),
+            el('span', null, ' 品牌知识库问答'),
           )
         : null,
     ),
@@ -5166,17 +5115,6 @@ function renderAiChatView() {
           onFixGap: (gap) => handleFixAnalyticsGap(gap),
           onOpenProfitPage: () => navigateTo('#profit'),
           onOpenAiSettings: () => navigateTo('#ai'),
-        })
-      : mode === 'dify'
-      ? renderDifyChatPanel({
-          chatStore: state.difyChat,
-          onAskDify: (payload) => swOrThrow(MSG.DIFY_CHAT, payload),
-          onAskDifyStream:
-            typeof chrome !== 'undefined' && typeof chrome.runtime?.connect === 'function'
-              ? (payload, handlers) => streamChatViaPort('dify', payload, handlers)
-              : null,
-          onOpenAiSettings: () => navigateTo('#ai'),
-          mediaBaseUrl: state.bridgeSettings?.bridgeUrl || DEFAULT_BRIDGE_URL,
         })
       : renderAiChat({
           products: state.products,
@@ -5368,10 +5306,10 @@ function renderKbView() {
     loadDocFile: (docId, rev) => swOrThrow(MSG.KB_DOCUMENT_FILE_FETCH, { doc_id: docId, rev }),
     loadDocText: (docId, rev) => swOrThrow(MSG.KB_DOCUMENT_TEXT_GET, { doc_id: docId, rev }),
     searchKb: (query) => swOrThrow(MSG.KB_SEARCH, query || {}),
-    askKb: canAi ? (payload) => swOrThrow(MSG.KB_ASK, payload) : null,
+    askKb: canAi ? (payload) => swOrThrow(MSG.KB_ASK, { ...(payload || {}), engine: 'local' }) : null,
     askKbStream:
       canAi && typeof chrome !== 'undefined' && typeof chrome.runtime?.connect === 'function'
-        ? (payload, handlers) => streamChatViaPort('kb', payload, handlers)
+        ? (payload, handlers) => streamChatViaPort('kb', { ...(payload || {}), engine: 'local' }, handlers)
         : null,
     onCreateMarkdown: (payload) => swOrThrow(MSG.KB_DOCUMENT_CREATE, payload),
     onUploadFile: (payload) => swOrThrow(MSG.KB_DOCUMENT_UPLOAD, payload),
@@ -5382,11 +5320,11 @@ function renderKbView() {
     onRestoreDoc: (docId) => swOrThrow(MSG.KB_DOCUMENT_RESTORE, { doc_id: docId }),
     onPurgeDoc: (docId) => swOrThrow(MSG.KB_DOCUMENT_PURGE, { doc_id: docId }),
     onSyncFolder: () => swOrThrow(MSG.KB_SYNC),
-    onPreviewDifyPartition: canAi ? (payload) => swOrThrow(MSG.DIFY_BRANDS_PREVIEW, payload || {}) : null,
-    onOrganizeDifyDoc: canAi ? (payload) => swOrThrow(MSG.DIFY_BRANDS_ORGANIZE, payload || {}) : null,
-    onUploadDifyBrands: canAi ? (payload) => swOrThrow(MSG.DIFY_SYNC_BRANDS, payload || {}) : null,
-    onRemoveDifyBrandDoc: canAi ? (payload) => swOrThrow(MSG.DIFY_BRAND_DOC_REMOVE, payload || {}) : null,
-    onOpenDifySettings: canAi ? () => navigateTo('#ai') : null,
+    onPreviewDifyPartition: null,
+    onOrganizeDifyDoc: null,
+    onUploadDifyBrands: null,
+    onRemoveDifyBrandDoc: null,
+    onOpenDifySettings: null,
     standalonePortalUrl: `${String(state.bridgeSettings?.bridgeUrl || DEFAULT_BRIDGE_URL).replace(/\/+$/, '')}/brands`,
     onOpenBrandManager: () => {
       state.brandManagerOpen = true;

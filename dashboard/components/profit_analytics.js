@@ -374,9 +374,9 @@ function renderOverviewTab(ps, callbacks) {
                     'span',
                     { className: 'dash-muted', style: { marginLeft: '8px', fontSize: '12px' } },
                     ps.aiSummary.engine === 'dify'
-                      ? '来源：Dify 经营分析'
+                      ? '来源：后端 AI 经营分析'
                       : ps.aiSummary.engine === 'byok'
-                        ? '来源：内置 AI 兜底'
+                        ? '来源：后端内置 AI'
                         : '数据缺口拦截',
                   )
                 : null,

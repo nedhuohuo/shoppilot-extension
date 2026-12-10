@@ -839,7 +839,7 @@ export function renderKbReader({
             { className: `kb-idx-badge is-${idxMeta.tone}` },
             doc.index_status === 'indexed' ? `已索引 ${doc.chunk_count ?? 0} 段` : idxMeta.label,
           ),
-          doc.dify_sync
+          onOrganizeDify && doc.dify_sync
             ? el(
                 'span',
                 {
@@ -854,7 +854,7 @@ export function renderKbReader({
                   }`,
                   title: doc.dify_sync.reason || '',
                 },
-                doc.dify_sync.label || 'Dify',
+                doc.dify_sync.label || '同步状态',
               )
             : null,
           ...(Array.isArray(doc.tags) ? doc.tags.map((t) => el('span', { className: 'dash-tag' }, `#${t}`)) : []),
