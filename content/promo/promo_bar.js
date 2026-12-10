@@ -251,11 +251,15 @@
     }
   }
 
+  let collector = null;
   const bar = createShadowBar({
     id: 'pdd-ext-promo-bar',
     title: '推广数据采集',
     drawerTitle: '推广采集引导与明细',
     defaultDrawerSize: 'wide',
+    onDrawerChange: () => {
+      if (collector) render(collector.getState());
+    },
     onOpenSidePanel: () => void sendMessage({ type: MSG.OPEN_SIDE_PANEL }),
   });
 
@@ -272,14 +276,14 @@
     .pb-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .pb-card-title { font-weight: 600; font-size: 12px; color: var(--sp-fg, #1d1d1f); }
     .pb-verdict { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
-    .pb-verdict.tone-success { background: #16a34a; color: #ffffff; }
-    .pb-verdict.tone-warn { background: #d97706; color: #ffffff; }
+    .pb-verdict.tone-success { background: #15803d; color: #ffffff; }
+    .pb-verdict.tone-warn { background: #b45309; color: #ffffff; }
     .pb-verdict.tone-primary { background: #0071e3; color: #ffffff; }
     .pb-verdict.tone-neutral { background: #6e6e73; color: #ffffff; }
     .pb-action-main { font-size: 13px; font-weight: 600; color: var(--sp-fg, #1d1d1f); line-height: 1.4; }
     .pb-date-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.85); border: 1px solid rgba(0, 0, 0, 0.08); }
     .pb-date-val { font-family: var(--sp-mono); font-size: 12px; font-weight: 600; color: var(--sp-fg, #1d1d1f); }
-    .pb-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+    .pb-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
     .pb-pill.tone-neutral { background: #f2f2f7; color: #424245; }
     .pb-pill.tone-success { background: #dcfce7; color: #15803d; }
     .pb-pill.tone-warn { background: #fef3c7; color: #b45309; }
@@ -287,7 +291,7 @@
     .pb-bullets { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #3a3a3c; line-height: 1.5; }
     .pb-bullet { display: flex; align-items: baseline; gap: 5px; flex-wrap: wrap; }
     .pb-bullet-label { font-weight: 600; color: #1d1d1f; flex-shrink: 0; }
-    .pb-hint { font-size: 11.5px; color: var(--sp-muted, #6e6e73); line-height: 1.5; }
+    .pb-hint { font-size: 12px; color: var(--sp-muted, #6e6e73); line-height: 1.5; }
     .pb-ds-list { display: flex; flex-direction: column; gap: 6px; }
     .pb-ds-row { padding: 7px 9px; border-radius: 8px; border: 1px solid var(--sp-border-soft, #e8e8ed); background: var(--sp-surface-warm, #fbfbfd); display: flex; flex-direction: column; gap: 3px; }
     .pb-ds-row.is-clickable { cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease; }
@@ -295,20 +299,21 @@
     .pb-ds-row.is-active { border-color: #93c5fd; background: #f5f9ff; }
     .pb-ds-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
     .pb-ds-name { font-size: 12px; font-weight: 600; color: #1d1d1f; }
-    .pb-ds-line { font-size: 11.5px; color: #424245; line-height: 1.45; }
+    .pb-ds-line { font-size: 12px; color: #424245; line-height: 1.45; }
     .pb-ds-line b { color: #1d1d1f; font-weight: 600; }
-    .pb-ds-gap { font-size: 11.5px; color: #b45309; line-height: 1.45; }
+    .pb-ds-gap { font-size: 12px; color: #b45309; line-height: 1.45; }
     .pb-list { margin: 2px 0 0; padding-left: 18px; color: #424245; font-size: 12px; line-height: 1.6; }
     .pb-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .pb-row-between { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
     .pb-input { height: 26px; padding: 0 8px; border: 1px solid #d2d2d7; border-radius: 6px; font-size: 12px; min-width: 0; flex: 1 1 130px; }
     .pb-kv { font-size: 12px; color: #424245; line-height: 1.55; }
     .pb-kv b { color: #1d1d1f; }
-    .pb-tag { display: inline-block; padding: 0 6px; margin: 1px 3px 1px 0; border-radius: 4px; background: #f2f2f7; font-size: 11px; font-family: var(--sp-mono); }
+    .pb-tag { display: inline-block; padding: 0 6px; margin: 1px 3px 1px 0; border-radius: 4px; background: #f2f2f7; font-size: 12px; font-family: var(--sp-mono); }
     .pb-tag.miss { background: #fef3c7; color: #b45309; }
     .pb-tag.stale { background: #dbeafe; color: #1d4ed8; }
     .pb-tag.ok { background: #dcfce7; color: #15803d; }
-    .pb-drop { border: 1px dashed rgba(0, 113, 227, 0.45); border-radius: 10px; padding: 9px 11px; background: rgba(0, 113, 227, 0.04); display: flex; flex-direction: column; gap: 5px; }
+    .pb-drop { border: 1px dashed rgba(0, 113, 227, 0.45); border-radius: 10px; padding: 9px 11px; background: rgba(0, 113, 227, 0.04); display: flex; flex-direction: column; gap: 5px; transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease; }
+    .pb-drop.is-dragover { border-style: solid; border-color: var(--sp-primary, #0071e3); background: rgba(0, 113, 227, 0.10); box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.16); }
     .pb-result { padding: 8px 10px; border-radius: 9px; border: 1px solid var(--sp-border-soft, #e8e8ed); display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
     .pb-result.tone-success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
     .pb-result.tone-primary { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
@@ -317,23 +322,24 @@
     .pb-fold-body { padding: 7px 10px; border: 1px solid var(--sp-border-soft, #e8e8ed); border-top: none; border-radius: 0 0 8px 8px; background: #ffffff; display: flex; flex-direction: column; gap: 6px; }
     .pb-fold-btn.is-open { border-radius: 8px 8px 0 0; }
     .pb-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 2px; }
-    .pb-flow-step { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid #e5e7eb; background: #f9fafb; color: #6b7280; white-space: nowrap; }
+    .pb-flow-step { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid #e5e7eb; background: #f9fafb; color: #52525b; white-space: nowrap; }
     .pb-flow-step.is-done { background: #ecfdf5; border-color: #bbf7d0; color: #15803d; }
     .pb-flow-step.is-current { background: #0071e3; border-color: #0071e3; color: #ffffff; }
-    .pb-flow-step.is-idle { background: #f3f4f6; color: #9ca3af; }
+    .pb-flow-step.is-idle { background: #f3f4f6; color: #52525b; }
     .pb-flow-arrow { color: #9ca3af; font-size: 12px; padding: 0 2px; }
     .pb-flow-now { font-size: 12px; color: #1d1d1f; line-height: 1.5; }
     .pb-flow-now b { color: #0071e3; }
     .pb-flow-stack { display: flex; flex-direction: column; gap: 3px; }
-    .pb-mini-btn { appearance: none; border: 1px solid var(--sp-border, #d2d2d7); background: #ffffff; color: #1d1d1f; border-radius: 6px; height: 22px; padding: 0 7px; font-size: 11px; font-weight: 600; font-family: var(--sp-font); cursor: pointer; white-space: nowrap; }
+    .pb-mini-btn { appearance: none; border: 1px solid var(--sp-border, #d2d2d7); background: #ffffff; color: #1d1d1f; border-radius: 6px; min-height: 24px; height: 24px; padding: 0 7px; font-size: 12px; font-weight: 600; font-family: var(--sp-font); cursor: pointer; white-space: nowrap; }
     .pb-mini-btn:hover { background: var(--sp-surface, #f5f5f7); }
+    button.sb-badge { min-height: 24px; cursor: pointer; }
     .pb-table-wrap { width: 100%; overflow-x: auto; }
-    .pb-table { border-collapse: collapse; width: 100%; font-size: 11px; }
+    .pb-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     .pb-table th, .pb-table td { border-bottom: 1px solid #eee; padding: 2px 4px; text-align: left; white-space: nowrap; }
   `;
   bar.shadow.append(extraStyle);
 
-  const collector = createPromoCollector({
+  collector = createPromoCollector({
     platform,
     sendMessage,
     readPage: () => ({
@@ -380,19 +386,21 @@
 
   // ---- 渲染 ----
   function renderSpecSelect(state) {
+    const specs = listPromoSpecs(platform);
+    const activeSpec = specs.find((s) => s.id === state.specId);
     return el(
       'select',
       {
         className: 'sb-select',
         'aria-label': '报表类型',
-        title: '当前采集的报表类型（采集时会按表头自动校正）',
+        title: activeSpec ? `${activeSpec.label}（采集时会按表头自动校正）` : '当前采集的报表类型（采集时会按表头自动校正）',
         onChange: (e) => {
           storageSet({ [SPEC_KEY]: e.target.value });
           void collector.setSpec(e.target.value, { manual: true });
         },
       },
-      ...listPromoSpecs(platform).map((s) =>
-        el('option', { value: s.id, selected: s.id === state.specId }, s.label),
+      ...specs.map((s) =>
+        el('option', { value: s.id, title: s.label, selected: s.id === state.specId }, s.label),
       ),
     );
   }
@@ -425,6 +433,7 @@
           {
             className: 'sb-select',
             'aria-label': '切换已有店铺',
+            title: state.shop?.shop_name || state.shop?.shop_id || '切换已有店铺',
             onChange: (e) => {
               const picked = knownShops.find((s) => s.shop_key === e.target.value);
               if (!picked) return;
@@ -587,7 +596,7 @@
     return el(
       'div',
       { className: 'pb-card tone-warn' },
-      el('div', { className: 'pb-card-title' }, '⚠ 检测到新店铺名称，注意避免重复建店'),
+      el('div', { className: 'pb-card-title' }, '提醒：检测到新店铺名称，注意避免重复建店'),
       el(
         'div',
         { className: 'pb-hint' },
@@ -836,12 +845,27 @@
       const v = buildDatasetStatusView(item, { today });
       const isActive = v.datasetId === state.specId;
       const showPerTableNeed = v.need.hasAction && (!platformMeta.importRecommended || datasets.length === 1);
+      const activateRow = () => {
+        if (canSwitch && !isActive) {
+          void collector.setSpec(v.datasetId, { manual: true });
+        }
+      };
       return el(
         'div',
         {
           className: `pb-ds-row${canSwitch ? ' is-clickable' : ''}${canSwitch && isActive ? ' is-active' : ''}`,
+          role: canSwitch ? 'button' : undefined,
+          tabindex: canSwitch ? 0 : undefined,
           title: canSwitch ? '点击切换到该报表' : '',
-          onClick: canSwitch && !isActive ? () => void collector.setSpec(v.datasetId, { manual: true }) : undefined,
+          onClick: canSwitch && !isActive ? activateRow : undefined,
+          onKeydown: canSwitch
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  activateRow();
+                }
+              }
+            : undefined,
         },
         el(
           'div',
@@ -881,7 +905,7 @@
       el(
         'div',
         { className: 'pb-card-head' },
-        el('span', { className: 'pb-verdict tone-warn' }, '🎯 工作台指定补采目标'),
+        el('span', { className: 'pb-verdict tone-warn' }, '工作台指定补采目标'),
         el(
           'button',
           {
@@ -945,13 +969,28 @@
         if (e.target) e.target.value = '';
       },
     });
+    let dragDepth = 0;
     const dropBox = el(
       'div',
       {
         className: 'pb-drop',
-        onDragover: (e) => e.preventDefault(),
+        onDragenter: (e) => {
+          e.preventDefault();
+          dragDepth += 1;
+          dropBox.classList.add('is-dragover');
+        },
+        onDragover: (e) => {
+          e.preventDefault();
+          dropBox.classList.add('is-dragover');
+        },
+        onDragleave: () => {
+          dragDepth = Math.max(0, dragDepth - 1);
+          if (dragDepth === 0) dropBox.classList.remove('is-dragover');
+        },
         onDrop: (e) => {
           e.preventDefault();
+          dragDepth = 0;
+          dropBox.classList.remove('is-dragover');
           const f = e.dataTransfer?.files?.[0];
           if (f) void handlePickReportFile(f);
         },
@@ -965,7 +1004,7 @@
           'button',
           {
             type: 'button',
-            className: 'sb-btn sb-btn-primary',
+            className: pv ? 'sb-btn' : 'sb-btn sb-btn-primary',
             disabled: ui.importLoading,
             onClick: () => fileInput.click(),
           },
@@ -1181,7 +1220,9 @@
                   'tr',
                   null,
                   el('td', null, r.stat_date),
-                  state.spec?.entityKind !== 'account' ? el('td', null, (r.entity_name || r.entity_id || '').slice(0, 18)) : null,
+                  state.spec?.entityKind !== 'account'
+                    ? el('td', { title: r.entity_name || r.entity_id || '' }, (r.entity_name || r.entity_id || '').slice(0, 18))
+                    : null,
                   ...metricKeys.map((k) => el('td', null, r.metrics?.[k] ?? '')),
                 ),
               ),
@@ -1285,6 +1326,7 @@
         {
           type: 'button',
           className: `pb-fold-btn${expanded ? ' is-open' : ''}`,
+          'aria-expanded': expanded ? 'true' : 'false',
           onClick: () => {
             ui.optionsExpanded = !expanded;
             render(state);
@@ -1364,7 +1406,7 @@
         'div',
         { className: 'pb-stack' },
         state.status === PROMO_STATES.BLOCKED
-          ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.error}。请人工完成验证 / 重新登录后，在侧边栏解除熔断。`)
+          ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.error}。请人工完成验证 / 重新登录后，点击顶条「已完成验证，解除熔断」。`)
           : null,
         errorBanner,
         renderShopBar(state),
@@ -1428,21 +1470,25 @@
     }[state.status] || ['', 'neutral'];
     bar.setBadge(badge[0], badge[1]);
 
+    const bufferSummary = state.buffer.length
+      ? `缓冲 ${state.buffer.length} 行 · ${state.captureCount} 次 · ${shortDate(state.bufferDates.first)}~${shortDate(state.bufferDates.last)}`
+      : '';
     bar.setMidContent(
       renderSpecSelect(state),
       renderShopChip(state),
       el('span', { className: `sb-badge tone-${scopeTag.tone}`, title: action.headline || state.plan?.scope?.summary || '' }, scopeTag.text),
-      state.buffer.length
+      bufferSummary
         ? el(
             'span',
-            { className: 'sb-muted sb-text-ellipsis' },
-            `缓冲 ${state.buffer.length} 行 · ${state.captureCount} 次 · ${shortDate(state.bufferDates.first)}~${shortDate(state.bufferDates.last)}`,
+            { className: 'sb-muted sb-text-ellipsis', title: bufferSummary },
+            bufferSummary,
           )
         : null,
     );
 
     const pv = state.preview;
     const impPv = ui.importPreview;
+    const hasPendingConfirm = Boolean(impPv || (state.buffer.length && pv));
     const barFileInput = el('input', {
       type: 'file',
       accept: '.xlsx,.csv',
@@ -1457,7 +1503,7 @@
       'button',
       {
         type: 'button',
-        className: platformMeta.importRecommended ? 'sb-btn sb-btn-primary' : 'sb-btn',
+        className: platformMeta.importRecommended && !hasPendingConfirm ? 'sb-btn sb-btn-primary' : 'sb-btn',
         disabled: busy || blocked,
         title: '导入从「报表下载」导出的 .xlsx / .csv 文件（1 个文件同时入库汇总+商品分日）',
         onClick: () => barFileInput.click(),
@@ -1468,7 +1514,11 @@
       'button',
       {
         type: 'button',
-        className: platformMeta.importRecommended ? 'sb-btn sb-btn-ghost' : 'sb-btn sb-btn-primary',
+        className: platformMeta.importRecommended
+          ? 'sb-btn sb-btn-ghost'
+          : hasPendingConfirm
+            ? 'sb-btn'
+            : 'sb-btn sb-btn-primary',
         disabled: busy || blocked,
         title: '只读读取当前页已显示的报表数据，累积到缓冲区（可翻页后多次点击）',
         onClick: async () => {
@@ -1493,6 +1543,7 @@
         : !impPv && !state.buffer.length
           ? '请先点击「采集当前页」或导入报表'
           : '确认后才写入资料库（按店铺 / 报表分别存放）';
+    const drawerOpen = bar.isDrawerOpen();
 
     bar.setActions(
       barFileInput,
@@ -1502,7 +1553,7 @@
         'button',
         {
           type: 'button',
-          className: 'sb-btn sb-btn-success',
+          className: confirmDisabled ? 'sb-btn' : 'sb-btn sb-btn-success',
           disabled: confirmDisabled,
           title: confirmTitle,
           onClick: () => {
@@ -1532,10 +1583,15 @@
           )
         : null,
       blocked
-        ? el('button', { type: 'button', className: 'sb-btn sb-btn-danger', onClick: () => collector.resetBlocked() }, '已人工处理')
+        ? el('button', { type: 'button', className: 'sb-btn sb-btn-danger', onClick: () => collector.resetBlocked() }, '已完成验证，解除熔断')
         : el(
             'button',
-            { type: 'button', className: 'sb-btn sb-btn-ghost', onClick: () => bar.toggleDrawer(undefined, { userInitiated: true }) },
+            {
+              type: 'button',
+              className: `sb-btn ${drawerOpen ? 'is-active' : 'sb-btn-ghost'}`,
+              'aria-expanded': drawerOpen ? 'true' : 'false',
+              onClick: () => bar.toggleDrawer(undefined, { userInitiated: true }),
+            },
             '引导/明细',
           ),
     );
@@ -1650,7 +1706,9 @@
           if (next) {
             ui.targetHint = next;
             const switched = applyTargetHintShop(next, collector.getState().plan?.shops || []);
-            bar.toggleDrawer(true, { userInitiated: true });
+            if (document.visibilityState === 'visible') {
+              bar.toggleDrawer(true, { userInitiated: true });
+            }
             if (!switched) render(collector.getState());
           }
         }

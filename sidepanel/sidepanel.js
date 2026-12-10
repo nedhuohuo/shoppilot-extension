@@ -20,6 +20,7 @@ import {
   getFirstAllowedDashboardHash,
 } from '../shared/feature_gate.js';
 import { clearNode, el, replaceChildrenStable } from '../shared/dom_primitives.js';
+import { svgIcon } from '../shared/icons.js';
 import { PLATFORM_LABELS } from '../shared/redparse/url.js';
 import { buildDownloadFilename, sanitizeFilenamePart } from '../shared/redparse/filename.js';
 import {
@@ -87,7 +88,7 @@ const state = {
     features: {},
     must_change_password: false,
   },
-  loginDraft: { username: '', password: '', busy: false, error: '' },
+  loginDraft: { username: '', password: '', showPassword: false, busy: false, error: '' },
   health: null,
   healthError: '',
   tabContext: null,
@@ -95,6 +96,8 @@ const state = {
   products: [],
   allProducts: [],
   searchQuery: '',
+  refreshing: false,
+  searching: false,
   compilingPlatform: null,
   actionNotice: null, // { tone: 'ok' | 'err', text: string }
   riskBreaks: {},
@@ -317,7 +320,7 @@ export function buildSocialVideoImportPayload(socialState) {
   if (targetMode === 'existing') {
     const targetCoreId = String(socialState.targetCoreId || '').trim();
     if (!targetCoreId) {
-      return { error: '请选择一个已有产品文件夹，或切换到「新建产品文件夹并存入」' };
+      return { error: '请选择一个已有产品文件夹，或切换到「新建产品存入」' };
     }
     payload.target_core_id = targetCoreId;
   } else {
@@ -338,103 +341,113 @@ export function buildSocialVideoImportPayload(socialState) {
   return { payload, filename };
 }
 
+let refreshInFlight = 0;
+
 async function refreshAll({ fromTabEvent = false } = {}) {
   if (fromTabEvent && state.socialVideo.importing) {
     return;
   }
 
-  const [healthRes, cfgRes, tabRes, riskRes, authRes] = await Promise.all([
-    sendSw(MSG.HEALTH_CHECK),
-    sendSw(MSG.GET_BRIDGE_SETTINGS),
-    sendSw(MSG.GET_ACTIVE_TAB_CONTEXT),
-    sendSw(MSG.RISK_GET_STATE),
-    sendSw(MSG.AUTH_REFRESH_ME),
-  ]);
+  refreshInFlight += 1;
+  state.refreshing = true;
+  if (!fromTabEvent) render();
 
-  if (cfgRes.ok && cfgRes.data?.bridgeUrl) {
-    state.bridgeUrl = cfgRes.data.bridgeUrl;
-  }
+  try {
+    const [healthRes, cfgRes, tabRes, riskRes, authRes] = await Promise.all([
+      sendSw(MSG.HEALTH_CHECK),
+      sendSw(MSG.GET_BRIDGE_SETTINGS),
+      sendSw(MSG.GET_ACTIVE_TAB_CONTEXT),
+      sendSw(MSG.RISK_GET_STATE),
+      sendSw(MSG.AUTH_REFRESH_ME),
+    ]);
 
-  if (healthRes.ok) {
-    state.health = healthRes.data;
-    state.healthError = '';
-  } else {
-    state.health = null;
-    state.healthError = healthRes.error || '后端核心服务未启动';
-  }
-
-  if (authRes.ok && authRes.data) {
-    state.auth = { checking: false, ...authRes.data };
-  } else {
-    state.auth = {
-      checking: false,
-      authenticated: false,
-      user: null,
-      tenant: null,
-      features: {},
-      must_change_password: false,
-    };
-  }
-
-  const prevCtx = state.tabContext;
-  state.tabContext = tabRes.ok ? tabRes.data : null;
-  state.riskBreaks = riskRes.ok ? riskRes.data?.breaks || {} : {};
-
-  const authedReady = Boolean(state.health && state.auth.authenticated && !state.auth.must_change_password);
-  const canCapture = authedReady && hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
-  const canAnalytics = authedReady && hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
-
-  if (authedReady) {
-    const isDsTab = state.tabContext?.kind === 'promo_page' || state.tabContext?.kind === 'datasource_page';
-    if (canAnalytics && isDsTab && state.tabContext.platform && state.tabContext.platform !== state.datasourceHub.platform) {
-      state.datasourceHub = createDatasourceHubState({
-        platform: state.tabContext.platform,
-        importSourceId: state.tabContext.sourceId || `${state.tabContext.platform}.promo`,
-      });
-    } else if (canAnalytics && isDsTab && !state.datasourceHub.importFile) {
-      const targetId = state.tabContext.sourceId || `${state.tabContext.platform}.promo`;
-      if (getDatasource(targetId)) state.datasourceHub.importSourceId = targetId;
+    if (cfgRes.ok && cfgRes.data?.bridgeUrl) {
+      state.bridgeUrl = cfgRes.data.bridgeUrl;
     }
-    const jobs = [];
-    if (canCapture) {
-      jobs.push(loadProducts(), loadAllProducts(), loadActiveTabProduct());
+
+    if (healthRes.ok) {
+      state.health = healthRes.data;
+      state.healthError = '';
+    } else {
+      state.health = null;
+      state.healthError = healthRes.error || '后端核心服务未启动';
+    }
+
+    if (authRes.ok && authRes.data) {
+      state.auth = { checking: false, ...authRes.data };
+    } else {
+      state.auth = {
+        checking: false,
+        authenticated: false,
+        user: null,
+        tenant: null,
+        features: {},
+        must_change_password: false,
+      };
+    }
+
+    const prevCtx = state.tabContext;
+    state.tabContext = tabRes.ok ? tabRes.data : null;
+    state.riskBreaks = riskRes.ok ? riskRes.data?.breaks || {} : {};
+
+    const authedReady = Boolean(state.health && state.auth.authenticated && !state.auth.must_change_password);
+    const canCapture = authedReady && hasFeature(state.auth, FEATURE_KEYS.DATA_CAPTURE);
+    const canAnalytics = authedReady && hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
+
+    if (authedReady) {
+      const isDsTab = state.tabContext?.kind === 'promo_page' || state.tabContext?.kind === 'datasource_page';
+      if (canAnalytics && isDsTab && state.tabContext.platform && state.tabContext.platform !== state.datasourceHub.platform) {
+        state.datasourceHub = createDatasourceHubState({
+          platform: state.tabContext.platform,
+          importSourceId: state.tabContext.sourceId || `${state.tabContext.platform}.promo`,
+        });
+      } else if (canAnalytics && isDsTab && !state.datasourceHub.importFile) {
+        const targetId = state.tabContext.sourceId || `${state.tabContext.platform}.promo`;
+        if (getDatasource(targetId)) state.datasourceHub.importSourceId = targetId;
+      }
+      const jobs = [];
+      if (canCapture) {
+        jobs.push(loadProducts(), loadAllProducts(), loadActiveTabProduct());
+      } else {
+        state.products = [];
+        state.allProducts = [];
+        state.activeProduct = null;
+      }
+      if (canAnalytics) {
+        jobs.push(loadDatasourceHub());
+      }
+      if (jobs.length > 0) await Promise.all(jobs);
+      if (!fromTabEvent) {
+        void checkExtensionUpdate();
+      }
     } else {
       state.products = [];
       state.allProducts = [];
       state.activeProduct = null;
     }
-    if (canAnalytics) {
-      jobs.push(loadDatasourceHub());
-    }
-    if (jobs.length > 0) await Promise.all(jobs);
-    if (!fromTabEvent) {
-      void checkExtensionUpdate();
-    }
-  } else {
-    state.products = [];
-    state.allProducts = [];
-    state.activeProduct = null;
-  }
 
-  const ctx = state.tabContext;
-  if (canCapture && ctx?.kind === 'social_video') {
-    const sameSocialTarget =
-      state.socialVideo.tabId === ctx.tabId &&
-      state.socialVideo.pageUrl === ctx.url &&
-      (state.socialVideo.parsed !== null || state.socialVideo.inspecting);
+    const ctx = state.tabContext;
+    if (canCapture && ctx?.kind === 'social_video') {
+      const sameSocialTarget =
+        state.socialVideo.tabId === ctx.tabId &&
+        state.socialVideo.pageUrl === ctx.url &&
+        (state.socialVideo.parsed !== null || state.socialVideo.inspecting);
 
-    if (!sameSocialTarget || !fromTabEvent) {
-      if (!state.socialVideo.importing) {
-        void inspectSocialVideo(ctx);
+      if (!sameSocialTarget || !fromTabEvent) {
+        if (!state.socialVideo.importing) {
+          void inspectSocialVideo(ctx);
+        }
+      } else if (state.allProducts.length > 0 && !state.socialVideo.targetCoreId) {
+        state.socialVideo.targetCoreId = String(state.allProducts[0]?.core_id || state.allProducts[0]?.id || '');
       }
-    } else if (state.allProducts.length > 0 && !state.socialVideo.targetCoreId) {
-      state.socialVideo.targetCoreId = String(state.allProducts[0]?.core_id || state.allProducts[0]?.id || '');
+    } else if (prevCtx?.kind === 'social_video' && !state.socialVideo.importing) {
+      state.socialVideo = createSocialVideoState();
     }
-  } else if (prevCtx?.kind === 'social_video' && !state.socialVideo.importing) {
-    state.socialVideo = createSocialVideoState();
+  } finally {
+    refreshInFlight = Math.max(0, refreshInFlight - 1);
+    state.refreshing = refreshInFlight > 0;
+    render();
   }
-
-  render();
 }
 
 function readFileAsBase64(file) {
@@ -713,7 +726,12 @@ function renderDatasourceHub() {
       state.datasourceHub.expandedSourceId = sourceId;
       render();
     },
-    onRefresh: () => void loadDatasourceHub().then(render),
+    onRefresh: () => {
+      if (state.datasourceHub.loading) return;
+      const p = loadDatasourceHub();
+      render();
+      void p.then(render);
+    },
     onImportSourceChange: (sourceId) => {
       const h = state.datasourceHub;
       h.importSourceId = sourceId;
@@ -760,6 +778,18 @@ async function loadProducts() {
   if (res.ok) {
     const raw = res.data;
     state.products = Array.isArray(raw) ? raw : raw?.items || raw?.products || [];
+  }
+}
+
+async function handleSearchProducts() {
+  if (state.searching) return;
+  state.searching = true;
+  render();
+  try {
+    await loadProducts();
+  } finally {
+    state.searching = false;
+    render();
   }
 }
 
@@ -912,7 +942,7 @@ function formatBridgeHost(url) {
   }
 }
 
-function renderHeader() {
+function renderHeader(tabsEl = null) {
   const connected = Boolean(state.health);
   const isRemote =
     state.health?.deployment_mode === 'remote' || !isLoopbackBridgeUrl(state.bridgeUrl);
@@ -946,9 +976,10 @@ function renderHeader() {
           {
             type: 'button',
             className: 'sp-btn sp-btn-sm',
+            disabled: Boolean(state.refreshing),
             onClick: () => void refreshAll(),
           },
-          '刷新',
+          state.refreshing ? '刷新中…' : '刷新',
         ),
         el(
           'button',
@@ -967,8 +998,9 @@ function renderHeader() {
       ),
     ),
     connected
-      ? el('div', { className: 'sp-muted' }, `已连接 · ${libHint}`)
+      ? el('div', { className: 'sp-muted sp-lib-hint', title: `已连接 · ${libHint}` }, `已连接 · ${libHint}`)
       : null,
+    tabsEl,
   );
 }
 
@@ -1057,7 +1089,7 @@ export function renderSocialVideoCard({
       'section',
       { className: 'sp-card sp-social-card' },
       headerRow,
-      el('div', { className: 'sp-notice err' }, socialState.inspectError),
+      el('div', { className: 'sp-notice err', role: 'alert' }, socialState.inspectError),
     );
   }
 
@@ -1100,7 +1132,7 @@ export function renderSocialVideoCard({
       'section',
       { className: 'sp-card sp-social-card' },
       headerRow,
-      el('div', { className: 'sp-notice' }, hintText),
+      el('div', { className: 'sp-notice', role: 'status' }, hintText),
     );
   }
 
@@ -1300,7 +1332,7 @@ export function renderSocialVideoCard({
   const resultNotice = socialState.importResult
     ? el(
         'div',
-        { className: 'sp-notice ok sp-social-result-box' },
+        { className: 'sp-notice ok sp-social-result-box', role: 'status' },
         el(
           'div',
           null,
@@ -1326,6 +1358,8 @@ export function renderSocialVideoCard({
       )
     : null;
 
+  const safeSocialTitle = displayTitle || '未命名视频';
+
   return el(
     'section',
     { className: 'sp-card sp-social-card' },
@@ -1333,7 +1367,7 @@ export function renderSocialVideoCard({
     el(
       'div',
       { className: 'sp-social-meta' },
-      el('div', { className: 'sp-social-title' }, displayTitle || '未命名视频'),
+      el('div', { className: 'sp-social-title', title: safeSocialTitle }, safeSocialTitle),
       metaParts.length ? el('div', { className: 'sp-muted' }, metaParts.join(' · ')) : null,
     ),
     el(
@@ -1364,7 +1398,7 @@ export function renderSocialVideoCard({
             disabled: Boolean(socialState.importing),
             onClick: () => onTargetModeChange('existing'),
           },
-          '存入已有产品文件夹',
+          '存入已有产品',
         ),
         el(
           'button',
@@ -1375,7 +1409,7 @@ export function renderSocialVideoCard({
             disabled: Boolean(socialState.importing),
             onClick: () => onTargetModeChange('new'),
           },
-          '新建产品文件夹并存入',
+          '新建产品存入',
         ),
       ),
       socialState.targetMode === 'new' ? newFolderPanel : existingFolderPanel,
@@ -1387,10 +1421,10 @@ export function renderSocialVideoCard({
       roleSelect,
     ),
     !connected
-      ? el('div', { className: 'sp-notice err' }, '请先启动本地 Python 伴随服务后再导入视频。')
+      ? el('div', { className: 'sp-notice err', role: 'alert' }, '请先启动本地 Python 伴随服务后再导入视频。')
       : null,
     socialState.importError
-      ? el('div', { className: 'sp-notice err' }, socialState.importError)
+      ? el('div', { className: 'sp-notice err', role: 'alert' }, socialState.importError)
       : null,
     resultNotice,
     el(
@@ -1409,8 +1443,42 @@ export function renderSocialVideoCard({
 function renderActiveTabCard() {
   const ctx = state.tabContext;
   if (ctx?.kind === 'promo_page' || ctx?.kind === 'datasource_page') {
-    // 推广 / 订单 / 售后报表页由「数据采集中心」卡片承载
-    return null;
+    const canAnalytics = hasFeature(state.auth, FEATURE_KEYS.DATA_ANALYTICS);
+    return el(
+      'section',
+      { className: 'sp-card' },
+      el(
+        'div',
+        { className: 'sp-card-title-row' },
+        el('span', { className: 'sp-card-title' }, '经营数据报表页'),
+        el('span', { className: 'sp-pill ok' }, '已识别'),
+      ),
+      el(
+        'div',
+        { className: 'sp-muted' },
+        canAnalytics
+          ? '当前为经营数据报表页，请在「数据采集」标签页执行一键采集或导入。'
+          : '当前为经营数据报表页，当前账号暂未开通数据采集功能。',
+      ),
+      canAnalytics
+        ? el(
+            'div',
+            { className: 'sp-ai-row' },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'sp-btn sp-btn-primary sp-btn-sm',
+                onClick: () => {
+                  state.activePanelTab = 'datasource';
+                  render();
+                },
+              },
+              '前往「数据采集」',
+            ),
+          )
+        : null,
+    );
   }
   if (!ctx || ctx.kind === 'other') {
     return el(
@@ -1473,6 +1541,8 @@ function renderActiveTabCard() {
     const product = state.activeProduct;
     const coreId = product?.core_id || product?.id || null;
     const stats = product?.stats || {};
+    const tbTitle = product?.title || ctx.title || '当前商品';
+    const tbMeta = [product?.source_shop_name, product?.specific_model].filter(Boolean).join(' · ');
 
     return el(
       'section',
@@ -1486,13 +1556,9 @@ function renderActiveTabCard() {
       el(
         'div',
         null,
-        el('div', { className: 'sp-item-title' }, product?.title || ctx.title || '当前商品'),
-        product?.source_shop_name || product?.specific_model
-          ? el(
-              'div',
-              { className: 'sp-muted' },
-              [product?.source_shop_name, product?.specific_model].filter(Boolean).join(' · '),
-            )
+        el('div', { className: 'sp-item-title', title: tbTitle }, tbTitle),
+        tbMeta
+          ? el('div', { className: 'sp-muted sp-ellipsis', title: tbMeta }, tbMeta)
           : null,
       ),
       coreId
@@ -1542,7 +1608,14 @@ function renderActiveTabCard() {
           )
         : null,
       state.actionNotice
-        ? el('div', { className: `sp-notice ${state.actionNotice.tone}` }, state.actionNotice.text)
+        ? el(
+            'div',
+            {
+              className: `sp-notice ${state.actionNotice.tone}`,
+              role: state.actionNotice.tone === 'err' ? 'alert' : 'status',
+            },
+            state.actionNotice.text,
+          )
         : null,
       coreId
         ? el(
@@ -1565,7 +1638,8 @@ function renderActiveTabCard() {
                     className: 'sp-btn sp-btn-sm',
                     onClick: () => openDashboard(`#product/${encodeURIComponent(coreId)}/packs/pdd`),
                   },
-                  '✨ AI 规范预整理',
+                  svgIcon('sparkles', { size: 14 }),
+                  'AI 规范预整理',
                 )
               : null,
           )
@@ -1628,7 +1702,12 @@ function renderAiShortcutCard() {
     el(
       'div',
       { className: 'sp-card-title-row' },
-      el('span', { className: 'sp-card-title' }, canPublish ? '✨ AI 固定技能快捷入口' : '✨ AI 助手快捷入口'),
+      el(
+        'span',
+        { className: 'sp-card-title', style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+        svgIcon('sparkles', { size: 14 }),
+        canPublish ? 'AI 固定技能快捷入口' : 'AI 助手快捷入口',
+      ),
       el('span', { className: 'sp-pill' }, canPublish ? '人工卡片确认' : '智能问答'),
     ),
     el(
@@ -1728,22 +1807,29 @@ export function renderLibraryProductItem(
   const pBadge = showPackBadges ? getPackBadgeStatus(prod, 'pdd') : null;
   const tBadge = showPackBadges ? getPackBadgeStatus(prod, 'tb') : null;
   const jBadge = showPackBadges ? getPackBadgeStatus(prod, 'jd') : null;
+  const openItem = () => onOpen(`#product/${encodeURIComponent(coreId)}`);
+  const itemTitle = prod.title || coreId;
+  const itemMeta = `${prod.source_shop_name || '其他'}${prod.specific_model ? ` · ${prod.specific_model}` : ''}`;
   return el(
     'div',
     {
       className: 'sp-item',
-      onClick: () => onOpen(`#product/${encodeURIComponent(coreId)}`),
+      role: 'button',
+      tabindex: 0,
+      onClick: openItem,
+      onKeydown: (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openItem();
+        }
+      },
     },
     renderProductThumb(prod, { thumbLoader }),
     el(
       'div',
       { className: 'sp-item-info' },
-      el('div', { className: 'sp-item-title' }, prod.title || coreId),
-      el(
-        'div',
-        { className: 'sp-muted' },
-        `${prod.source_shop_name || '其他'}${prod.specific_model ? ` · ${prod.specific_model}` : ''}`,
-      ),
+      el('div', { className: 'sp-item-title', title: itemTitle }, itemTitle),
+      el('div', { className: 'sp-muted sp-ellipsis', title: itemMeta }, itemMeta),
     ),
     showPackBadges
       ? el(
@@ -1768,7 +1854,7 @@ function renderLibrarySearchCard() {
     },
     onKeydown: (e) => {
       if (e.key === 'Enter') {
-        void loadProducts().then(render);
+        void handleSearchProducts();
       }
     },
   });
@@ -1791,9 +1877,10 @@ function renderLibrarySearchCard() {
         {
           type: 'button',
           className: 'sp-btn sp-btn-sm',
-          onClick: () => void loadProducts().then(render),
+          disabled: Boolean(state.searching),
+          onClick: () => void handleSearchProducts(),
         },
-        '搜索',
+        state.searching ? '搜索中…' : '搜索',
       ),
     ),
     state.products.length === 0
@@ -1822,7 +1909,7 @@ function renderFooter() {
       { className: 'sp-footer is-broken' },
       el(
         'div',
-        { style: { minWidth: '0', flex: '1' } },
+        { style: { minWidth: '0', flex: '1 1 180px' } },
         el('strong', null, `风控暂停 (${activeBreaks.length} 店)`),
         el(
           'div',
@@ -1984,7 +2071,12 @@ function renderSidepanelAuthCard() {
     return el(
       'section',
       { className: 'sp-card' },
-      el('div', { className: 'sp-card-title' }, '🔐 请先修改初始密码'),
+      el(
+        'div',
+        { className: 'sp-card-title', style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+        svgIcon('lock', { size: 14 }),
+        '请先修改初始密码',
+      ),
       el(
         'div',
         { className: 'sp-muted', style: { margin: '6px 0 10px' } },
@@ -2003,7 +2095,7 @@ function renderSidepanelAuthCard() {
     'section',
     { className: 'sp-card' },
     el('div', { className: 'sp-card-title' }, '登录 ShopPilot 商翼工作台'),
-    ld.error ? el('div', { className: 'sp-notice err', style: { marginBottom: '8px' } }, ld.error) : null,
+    ld.error ? el('div', { className: 'sp-notice err', role: 'alert', style: { marginBottom: '8px' } }, ld.error) : null,
     el(
       'form',
       {
@@ -2030,24 +2122,57 @@ function renderSidepanelAuthCard() {
             return;
           }
           ld.password = '';
+          ld.showPassword = false;
           state.auth = { checking: false, ...res.data };
           await refreshAll();
         },
       },
-      el('input', {
-        type: 'text',
-        className: 'sp-input',
-        placeholder: '用户名或邮箱账号',
-        value: ld.username,
-        onInput: (e) => { ld.username = e.target.value; },
-      }),
-      el('input', {
-        type: 'password',
-        className: 'sp-input',
-        placeholder: '登录密码',
-        value: ld.password,
-        onInput: (e) => { ld.password = e.target.value; },
-      }),
+      el(
+        'div',
+        { className: 'sp-field' },
+        el('label', { className: 'sp-field-label', for: 'sp-login-username' }, '账号'),
+        el('input', {
+          id: 'sp-login-username',
+          type: 'text',
+          className: 'sp-input',
+          autocomplete: 'username',
+          placeholder: '用户名或邮箱账号',
+          value: ld.username,
+          onInput: (e) => { ld.username = e.target.value; },
+        }),
+      ),
+      el(
+        'div',
+        { className: 'sp-field' },
+        el('label', { className: 'sp-field-label', for: 'sp-login-password' }, '密码'),
+        el(
+          'div',
+          { className: 'sp-pwd-wrap' },
+          el('input', {
+            id: 'sp-login-password',
+            type: ld.showPassword ? 'text' : 'password',
+            className: 'sp-input',
+            autocomplete: 'current-password',
+            placeholder: '登录密码',
+            value: ld.password,
+            onInput: (e) => { ld.password = e.target.value; },
+          }),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'sp-pwd-toggle',
+              'aria-label': ld.showPassword ? '隐藏密码' : '显示密码',
+              'aria-pressed': ld.showPassword ? 'true' : 'false',
+              onClick: () => {
+                ld.showPassword = !ld.showPassword;
+                render();
+              },
+            },
+            ld.showPassword ? '隐藏' : '显示',
+          ),
+        ),
+      ),
       el(
         'button',
         { type: 'submit', className: 'sp-btn sp-btn-primary', disabled: ld.busy },
@@ -2079,6 +2204,8 @@ function render() {
     (ctxKind === 'social_video' && canCapture) ||
     (ctxKind === 'tb_item' && canCapture) ||
     ((ctxKind === 'material_space' || ctxKind === 'publish_page') && canPublish) ||
+    ctxKind === 'promo_page' ||
+    ctxKind === 'datasource_page' ||
     (!ctxKind || ctxKind === 'other');
 
   const onDatasourcePage =
@@ -2096,36 +2223,38 @@ function render() {
   }
   const currentTab = state.activePanelTab;
 
+  const tabsNav =
+    authedReady && spTabs.length > 1
+      ? el(
+          'nav',
+          { className: 'sp-tabs', 'aria-label': '侧边栏功能切换' },
+          ...spTabs.map((t) =>
+            el(
+              'button',
+              {
+                type: 'button',
+                className: `sp-tab-btn ${currentTab === t.key ? 'is-active' : ''}`,
+                dataset: { spTab: t.key },
+                onClick: () => {
+                  state.activePanelTab = t.key;
+                  render();
+                },
+              },
+              t.label,
+            ),
+          ),
+        )
+      : null;
+
   replaceChildrenStable(
     rootEl,
-    renderHeader(),
+    renderHeader(tabsNav),
     el(
       'main',
       { className: 'sp-main' },
       !state.health ? renderDisconnectedGuide() : null,
       !authedReady ? renderSidepanelAuthCard() : null,
       authedReady ? renderUpdateBanner() : null,
-      authedReady && spTabs.length > 1
-        ? el(
-            'nav',
-            { className: 'sp-tabs', 'aria-label': '侧边栏功能切换' },
-            ...spTabs.map((t) =>
-              el(
-                'button',
-                {
-                  type: 'button',
-                  className: `sp-tab-btn ${currentTab === t.key ? 'is-active' : ''}`,
-                  dataset: { spTab: t.key },
-                  onClick: () => {
-                    state.activePanelTab = t.key;
-                    render();
-                  },
-                },
-                t.label,
-              ),
-            ),
-          )
-        : null,
       authedReady && currentTab === 'active' && activeCardAllowed ? renderActiveTabCard() : null,
       authedReady && currentTab === 'active' && canAi ? renderAiShortcutCard() : null,
       authedReady && currentTab === 'datasource' && canAnalytics ? renderDatasourceHub() : null,

@@ -315,19 +315,25 @@ export function createBridgeClient({
     return payload;
   }
 
-  async function subscribeSse(path, { onEvent, onError, onClose, signal } = {}) {
+  async function subscribeSse(path, { method = 'GET', body = null, onEvent, onError, onClose, signal } = {}) {
     const { bridgeUrl, bridgeToken, sessionToken } = await resolveConfig();
     const url = `${bridgeUrl}${path}`;
+    const hasBody = body !== undefined && body !== null && method !== 'GET';
     const headers = buildBridgeHeaders({
       token: bridgeToken,
       sessionToken,
-      contentType: '',
+      contentType: hasBody ? 'application/json' : '',
       accept: 'text/event-stream',
     });
 
+    const fetchInit = { method, headers, signal };
+    if (hasBody) {
+      fetchInit.body = typeof body === 'string' ? body : JSON.stringify(body);
+    }
+
     let response;
     try {
-      response = await fetchImpl(url, { method: 'GET', headers, signal });
+      response = await fetchImpl(url, fetchInit);
     } catch (error) {
       if (signal?.aborted) return;
       onError?.(error);
@@ -335,7 +341,17 @@ export function createBridgeClient({
     }
 
     if (!response.ok || !response.body) {
-      const err = new BridgeError(`SSE 订阅失败 (HTTP ${response.status})`, {
+      let detail = `SSE 订阅失败 (HTTP ${response.status})`;
+      try {
+        const rawErr = await response.text();
+        if (rawErr) {
+          const parsed = JSON.parse(rawErr);
+          if (parsed?.error || parsed?.message) detail = String(parsed.error || parsed.message);
+        }
+      } catch {
+        // ignore
+      }
+      const err = new BridgeError(detail, {
         status: response.status,
         code: `HTTP_${response.status}`,
       });

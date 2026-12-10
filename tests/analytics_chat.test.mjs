@@ -522,4 +522,48 @@ test('profit analytics view renders duplicate-shop merge panel when same platfor
   assert.equal(panelPatch.mergeOpen, false);
 });
 
+test('analytics chat panel renders live stream status and collapsible tool_traces provenance', () => {
+  let toggledIdx = -1;
+  const st = createAnalyticsChatState({
+    shopKey: 'pdd:1',
+    sending: true,
+    streamStatus: '正在调用：simulateBusinessScenarios',
+    expandedCitations: { 1: true },
+    messages: [
+      { role: 'user', text: 'BCT0212 目标净利 5000 要怎么调？', scene: 'free', sceneLabel: '自由提问' },
+      {
+        role: 'assistant',
+        engine: 'dify',
+        streaming: true,
+        streamStatus: '正在调用：simulateBusinessScenarios',
+        answer_md: '目标反推完成：退货率上限 **24.5%**。',
+        citations: [],
+        tool_traces: [
+          {
+            tool: 'simulateBusinessScenarios',
+            tool_input: '{"mode":"goal_seek","target_profit":5000}',
+            observation_preview: '{"achievable":true,"max_post_ship_return_rate_pct":24.5}',
+          },
+        ],
+      },
+    ],
+  });
+  const panel = renderAnalyticsChatPanel({
+    analyticsState: st,
+    shops: [{ shop_key: 'pdd:1', platform: 'pdd', shop_name: '测试店' }],
+    onToggleCitations: (idx) => {
+      toggledIdx = idx;
+    },
+  });
+  const txt = collectText(panel);
+  assert.match(txt, /正在调用：simulateBusinessScenarios/);
+  assert.match(txt, /收起工具调用与数据溯源（1 次）/);
+  assert.match(txt, /🔧 自由经营测算引擎/);
+  const toggleBtn = findNodes(panel, (n) => n.tagName === 'BUTTON' && collectText(n).includes('工具调用与数据溯源'))[0];
+  assert.ok(toggleBtn);
+  toggleBtn.listeners.click[0]();
+  assert.equal(toggledIdx, 1);
+});
+
+
 

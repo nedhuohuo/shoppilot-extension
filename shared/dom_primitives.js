@@ -213,3 +213,10 @@ export async function waitForSelector(selector, { root = document, timeoutMs = 6
   }
   return null;
 }
+
+/**
+ * 判断键盘事件是否处于中文/日文等 IME 组合输入态，避免按 Enter 选词误触发表单提交。
+ */
+export function isImeComposing(e) {
+  return Boolean(e && (e.isComposing || e.keyCode === 229 || e.which === 229));
+}

@@ -10,6 +10,7 @@
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
+import { renderDifyConfigSection } from './dify_panel.js';
 import {
   createSecretDraft,
   getSecretDisplayValue,
@@ -20,6 +21,12 @@ import {
   resolveSecretForTest,
   syncSecretDraftSaved,
 } from '../../shared/secret_input.js';
+
+const AI_CENTER_TABS = Object.freeze([
+  { key: 'models', label: '模型接口 (BYOK)' },
+  { key: 'skills', label: 'Skill 与平台规范' },
+  { key: 'dify', label: 'Dify 与工具接入' },
+]);
 
 const DEFAULT_FIXED_SKILLS = [
   {
@@ -114,6 +121,9 @@ export function renderAiCenter({
   fetchModels,
   loadSkills,
   saveRulebook,
+  difySection = null,
+  difyConfig = null,
+  initialTab = 'models',
 } = {}) {
   let config = {
     protocol: 'openai_compatible',
@@ -125,6 +135,9 @@ export function renderAiCenter({
     timeout_seconds: 180,
   };
   const apiKeyDraft = createSecretDraft(false);
+  let apiKeyVisible = false;
+  let activeTab = AI_CENTER_TABS.some((t) => t.key === initialTab) ? initialTab : 'models';
+  let cachedDifySection = difySection || null;
   let savedBaseUrl = '';
   let cachedModels = [];
   let modelsMeta = {
@@ -399,6 +412,7 @@ export function renderAiCenter({
       }
       savedBaseUrl = String(config.base_url || '').trim();
       syncSecretDraftSaved(apiKeyDraft, config.has_api_key);
+      apiKeyVisible = false;
       notice = { tone: 'ok', text: 'AI 配置已加密保存至本地后端 data/local-secrets/（不会进入 Git）' };
     } catch (err) {
       notice = { tone: 'err', text: `保存 AI 配置失败：${err?.message || err}` };
@@ -599,225 +613,276 @@ export function renderAiCenter({
     );
   }
 
-  function render() {
-    textSelectRef = null;
-    visionSelectRef = null;
-    filterCountRef = null;
-
-    const hasCache = cachedModels.length > 0;
-    const showFilter = hasCache && (inputMode.text === 'select' || inputMode.vision === 'select');
-    const filteredCount = filterModelEntries(cachedModels, modelFilter).length;
-
-    if (showFilter) {
-      filterCountRef = el(
-        'span',
-        { className: 'dash-muted dash-mono ai-model-filter-count' },
-        modelFilter.trim()
-          ? `匹配 ${filteredCount} / ${cachedModels.length}`
-          : `共 ${cachedModels.length} 个模型`,
-      );
+  function findSiblingDifySection() {
+    const parent = root.parentNode;
+    if (!parent || !Array.isArray(parent.childNodes)) {
+      const children = parent?.children ? Array.from(parent.children) : [];
+      return children.find((n) => n !== root && n?.getAttribute?.('data-dify-config-section') === '1') || null;
     }
+    return parent.childNodes.find((n) => n !== root && n?.getAttribute?.('data-dify-config-section') === '1') || null;
+  }
 
-    replaceChildrenStable(
-      root,
-      notice ? el('div', { className: `dash-notice ${notice.tone}` }, notice.text) : null,
+  function syncSiblingDifyVisibility() {
+    if (cachedDifySection || difyConfig) return;
+    const sibling = findSiblingDifySection();
+    if (!sibling || !sibling.style) return;
+    sibling.style.display = activeTab === 'dify' ? '' : 'none';
+    sibling.style.marginTop = '0';
+  }
 
-      // 1. OpenAI 兼容模型 BYOK 配置
+  function resolveEmbeddedDifySection() {
+    if (!cachedDifySection && difyConfig && typeof difyConfig === 'object') {
+      cachedDifySection = renderDifyConfigSection(difyConfig);
+      if (cachedDifySection?.style) cachedDifySection.style.marginTop = '0';
+    }
+    return cachedDifySection;
+  }
+
+  function renderModelsSection({ hasCache, showFilter }) {
+    const isSavedSentinel = !apiKeyDraft.touched && apiKeyDraft.hasSaved;
+    const effectiveReveal = Boolean(apiKeyVisible && !isSavedSentinel && String(apiKeyDraft.value || '').length > 0);
+    const apiKeyInput = el('input', {
+      type: effectiveReveal ? 'text' : 'password',
+      className: 'dash-input dash-mono',
+      dataset: { field: 'api_key' },
+      autocomplete: 'new-password',
+      placeholder: config.has_api_key
+        ? '已清空（测试将按空密钥试连；直接保存保留原密钥）'
+        : 'sk-...',
+      value: getSecretDisplayValue(apiKeyDraft),
+      onFocus: (e) => {
+        handleSecretFocus(apiKeyDraft, e.target);
+      },
+      onInput: (e) => {
+        handleSecretInput(apiKeyDraft, e.target.value, e.target);
+        if (!apiKeyDraft.value) {
+          apiKeyVisible = false;
+          apiKeyInput.type = 'password';
+          apiKeyInput.setAttribute('type', 'password');
+          apiKeyToggleBtn.textContent = '显示';
+          apiKeyToggleBtn.setAttribute('aria-pressed', 'false');
+        }
+      },
+    });
+    const apiKeyToggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sp-pwd-toggle',
+        'aria-pressed': effectiveReveal ? 'true' : 'false',
+        'aria-label': effectiveReveal ? '隐藏 API Key' : '显示 API Key',
+        title: isSavedSentinel ? '已加密保存的密钥不支持明文回显，输入新密钥后可切换显示' : '切换密钥显示/隐藏',
+        onClick: (e) => {
+          e.preventDefault?.();
+          e.stopPropagation?.();
+          if (!apiKeyDraft.touched && apiKeyDraft.hasSaved) {
+            apiKeyVisible = false;
+            notice = {
+              tone: 'warn',
+              text: '已加密保存的 API Key 不支持明文回显，如需更换请直接输入新密钥后再切换显隐。',
+            };
+            render();
+            return;
+          }
+          if (!String(apiKeyDraft.value || '')) {
+            apiKeyVisible = false;
+            return;
+          }
+          apiKeyVisible = !apiKeyVisible;
+          apiKeyInput.type = apiKeyVisible ? 'text' : 'password';
+          apiKeyInput.setAttribute('type', apiKeyVisible ? 'text' : 'password');
+          apiKeyToggleBtn.textContent = apiKeyVisible ? '隐藏' : '显示';
+          apiKeyToggleBtn.setAttribute('aria-pressed', apiKeyVisible ? 'true' : 'false');
+          apiKeyToggleBtn.setAttribute('aria-label', apiKeyVisible ? '隐藏 API Key' : '显示 API Key');
+        },
+      },
+      effectiveReveal ? '隐藏' : '显示',
+    );
+
+    return el(
+      'section',
+      { className: 'dash-card' },
       el(
-        'section',
-        { className: 'dash-card' },
+        'div',
+        { className: 'dash-card-head-row' },
+        el('h2', { className: 'dash-card-heading' }, '自定义模型接口（OpenAI 兼容协议 · BYOK）'),
+        el('span', { className: 'dash-tag tag-ok' }, 'Fernet 本地加密存储'),
+      ),
+      el(
+        'div',
+        { className: 'dash-muted' },
+        '支持任意 OpenAI 兼容服务（OpenAI / DeepSeek / 通义千问 / 硅基流动 / 本地 Ollama 等）。API Key 仅由本地 Python 后端加密落盘，绝不写进仓库或网页脚本。',
+      ),
+      el(
+        'div',
+        { className: 'dash-form-grid' },
         el(
-          'div',
-          { className: 'dash-card-head-row' },
-          el('h3', { className: 'dash-card-heading' }, '1. 自定义模型接口（OpenAI 兼容协议 · BYOK）'),
-          el('span', { className: 'dash-tag tag-ok' }, 'Fernet 本地加密存储'),
+          'label',
+          { className: 'dash-field dash-field-full' },
+          el('span', { className: 'dash-field-label' }, 'Base URL'),
+          el('input', {
+            type: 'url',
+            className: 'dash-input dash-mono',
+            dataset: { field: 'base_url' },
+            placeholder: 'https://api.openai.com/v1',
+            value: config.base_url,
+            onInput: (e) => {
+              config.base_url = e.target.value;
+            },
+            onChange: () => {
+              void handleBaseUrlChange();
+            },
+          }),
         ),
         el(
-          'div',
-          { className: 'dash-muted' },
-          '支持任意 OpenAI 兼容服务（OpenAI / DeepSeek / 通义千问 / 硅基流动 / 本地 Ollama 等）。API Key 仅由本地 Python 后端加密落盘，绝不写进仓库或网页脚本。',
+          'label',
+          { className: 'dash-field dash-field-full' },
+          el(
+            'span',
+            { className: 'dash-field-label' },
+            `API Key${config.has_api_key ? `（已加密保存：${config.api_key_masked || 'sk-***'}，未改动时显示加密符号并可直接测试）` : ''}`,
+          ),
+          el('div', { className: 'sp-pwd-wrap' }, apiKeyInput, apiKeyToggleBtn),
         ),
+        // 模型列表拉取与本地缓存状态条
         el(
           'div',
-          { className: 'dash-form-grid' },
-          el(
-            'label',
-            { className: 'dash-field dash-field-full' },
-            el('span', { className: 'dash-field-label' }, 'Base URL'),
-            el('input', {
-              type: 'url',
-              className: 'dash-input dash-mono',
-              dataset: { field: 'base_url' },
-              placeholder: 'https://api.openai.com/v1',
-              value: config.base_url,
-              onInput: (e) => {
-                config.base_url = e.target.value;
-              },
-              onChange: () => {
-                void handleBaseUrlChange();
-              },
-            }),
-          ),
-          el(
-            'label',
-            { className: 'dash-field dash-field-full' },
-            el(
-              'span',
-              { className: 'dash-field-label' },
-              `API Key${config.has_api_key ? `（已加密保存：${config.api_key_masked || 'sk-***'}，未改动时显示加密符号并可直接测试）` : ''}`,
-            ),
-            el('input', {
-              type: 'password',
-              className: 'dash-input dash-mono',
-              dataset: { field: 'api_key' },
-              placeholder: config.has_api_key
-                ? '已清空（测试将按空密钥试连；直接保存保留原密钥）'
-                : 'sk-...',
-              value: getSecretDisplayValue(apiKeyDraft),
-              onFocus: (e) => {
-                handleSecretFocus(apiKeyDraft, e.target);
-              },
-              onInput: (e) => {
-                handleSecretInput(apiKeyDraft, e.target.value, e.target);
-              },
-            }),
-          ),
-          // 模型列表拉取与本地缓存状态条
+          { className: 'dash-field dash-field-full ai-model-bar' },
           el(
             'div',
-            { className: 'dash-field dash-field-full ai-model-bar' },
+            { className: 'ai-model-bar-top' },
             el(
               'div',
-              { className: 'ai-model-bar-top' },
+              { className: 'ai-model-bar-meta' },
+              hasCache
+                ? el(
+                    'span',
+                    { className: `dash-tag ${modelsMeta.stale ? 'tag-warn' : 'tag-ok'}` },
+                    `已缓存 ${cachedModels.length} 个模型`,
+                  )
+                : el('span', { className: 'dash-tag tag-neutral' }, '未拉取模型列表'),
               el(
-                'div',
-                { className: 'ai-model-bar-meta' },
-                hasCache
-                  ? el(
-                      'span',
-                      { className: `dash-tag ${modelsMeta.stale ? 'tag-warn' : 'tag-ok'}` },
-                      `已缓存 ${cachedModels.length} 个模型`,
-                    )
-                  : el('span', { className: 'dash-tag tag-neutral' }, '未拉取模型列表'),
-                el(
-                  'span',
-                  { className: 'dash-muted' },
-                  fetchingModels
-                    ? '正在请求 /models 拉取可用模型...'
-                    : hasCache
-                      ? `${modelsMeta.from_cache ? '本地缓存命中' : '已实时同步'}${modelsMeta.fetched_at ? ` · 更新于 ${formatCacheTimestamp(modelsMeta.fetched_at)}` : ''}${modelsMeta.stale ? '（建议刷新）' : ''}`
-                      : '点击右侧按钮从接口拉取并缓存模型列表，或直接在下方手动输入模型名',
-                ),
-              ),
-              el(
-                'div',
-                { className: 'ai-model-bar-actions' },
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-sm dash-btn-ai',
-                    dataset: { action: 'fetch_models' },
-                    disabled: fetchingModels,
-                    onClick: () => void handleFetchModels({ forceRefresh: hasCache }),
-                  },
-                  fetchingModels
-                    ? '正在拉取模型...'
-                    : hasCache
-                      ? '刷新模型缓存'
-                      : '拉取可用模型',
-                ),
+                'span',
+                { className: 'dash-muted' },
+                fetchingModels
+                  ? '正在请求 /models 拉取可用模型...'
+                  : hasCache
+                    ? `${modelsMeta.from_cache ? '本地缓存命中' : '已实时同步'}${modelsMeta.fetched_at ? ` · 更新于 ${formatCacheTimestamp(modelsMeta.fetched_at)}` : ''}${modelsMeta.stale ? '（建议刷新）' : ''}`
+                    : '点击右侧按钮从接口拉取并缓存模型列表，或直接在下方手动输入模型名',
               ),
             ),
-            showFilter
-              ? el(
-                  'div',
-                  { className: 'ai-model-filter-row' },
-                  el('input', {
-                    type: 'search',
-                    className: 'dash-input dash-mono ai-model-filter-input',
-                    dataset: { field: 'model_filter' },
-                    placeholder: '关键词筛选已缓存模型（例如 gpt / deepseek / qwen / vl）',
-                    value: modelFilter,
-                    onInput: (e) => {
-                      modelFilter = e.target.value;
-                      updateFilteredSelectsInPlace();
-                    },
-                  }),
-                  filterCountRef,
-                )
-              : null,
-            modelsError
-              ? el('div', { className: 'dash-notice err ai-model-error' }, modelsError)
-              : null,
+            el(
+              'div',
+              { className: 'ai-model-bar-actions' },
+              el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm dash-btn-ai',
+                  dataset: { action: 'fetch_models' },
+                  disabled: fetchingModels,
+                  onClick: () => void handleFetchModels({ forceRefresh: hasCache }),
+                },
+                fetchingModels
+                  ? '正在拉取模型...'
+                  : hasCache
+                    ? '刷新模型缓存'
+                    : '拉取可用模型',
+              ),
+            ),
           ),
-          renderModelField({
-            field: 'text',
-            labelText: '文本规则整理模型 (text_model)',
-            placeholder: 'gpt-4o-mini / deepseek-chat / qwen-plus',
-          }),
-          renderModelField({
-            field: 'vision',
-            labelText: '视觉审图模型 (vision_model，可选)',
-            placeholder: '留空自动降级为纯元数据+规则模式',
-          }),
-          el(
-            'label',
-            { className: 'dash-field' },
-            el('span', { className: 'dash-field-label' }, '单次请求超时（秒，推理模型建议 120~300）'),
-            el('input', {
-              type: 'number',
-              min: '10',
-              max: '600',
-              step: '10',
-              className: 'dash-input dash-mono',
-              dataset: { field: 'timeout_seconds' },
-              value: String(config.timeout_seconds ?? 180),
-              onInput: (e) => {
-                config.timeout_seconds = Number(e.target.value) || 180;
-              },
-            }),
-          ),
+          showFilter
+            ? el(
+                'div',
+                { className: 'ai-model-filter-row' },
+                el('input', {
+                  type: 'search',
+                  className: 'dash-input dash-mono ai-model-filter-input',
+                  dataset: { field: 'model_filter' },
+                  placeholder: '关键词筛选已缓存模型（例如 gpt / deepseek / qwen / vl）',
+                  value: modelFilter,
+                  onInput: (e) => {
+                    modelFilter = e.target.value;
+                    updateFilteredSelectsInPlace();
+                  },
+                }),
+                filterCountRef,
+              )
+            : null,
+          modelsError
+            ? el('div', { className: 'dash-notice err ai-model-error' }, modelsError)
+            : null,
         ),
-        testResult
-          ? el('div', { className: `dash-notice ${testResult.ok ? 'ok' : 'err'}` }, testResult.text)
-          : null,
+        renderModelField({
+          field: 'text',
+          labelText: '文本规则整理模型 (text_model)',
+          placeholder: 'gpt-4o-mini / deepseek-chat / qwen-plus',
+        }),
+        renderModelField({
+          field: 'vision',
+          labelText: '视觉审图模型 (vision_model，可选)',
+          placeholder: '留空自动降级为纯元数据+规则模式',
+        }),
         el(
-          'div',
-          { className: 'dash-form-actions' },
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn',
-              dataset: { action: 'test_conn' },
-              disabled: testing,
-              onClick: () => void handleTestConn(),
+          'label',
+          { className: 'dash-field' },
+          el('span', { className: 'dash-field-label' }, '单次请求超时（秒，推理模型建议 120~300）'),
+          el('input', {
+            type: 'number',
+            min: '10',
+            max: '600',
+            step: '10',
+            className: 'dash-input dash-mono',
+            dataset: { field: 'timeout_seconds' },
+            value: String(config.timeout_seconds ?? 180),
+            onInput: (e) => {
+              config.timeout_seconds = Number(e.target.value) || 180;
             },
-            testing ? '正在探测连通性...' : '测试连通性',
-          ),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn dash-btn-primary',
-              dataset: { action: 'save_config' },
-              disabled: savingCfg,
-              onClick: () => void handleSaveConfig(),
-            },
-            savingCfg ? '正在加密保存...' : '保存配置',
-          ),
+          }),
         ),
       ),
+      testResult
+        ? el('div', { className: `dash-notice ${testResult.ok ? 'ok' : 'err'}` }, testResult.text)
+        : null,
+      el(
+        'div',
+        { className: 'dash-form-actions' },
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn',
+            dataset: { action: 'test_conn' },
+            disabled: testing,
+            onClick: () => void handleTestConn(),
+          },
+          testing ? '正在探测连通性...' : '测试连通性',
+        ),
+        el(
+          'button',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-primary',
+            dataset: { action: 'save_config' },
+            disabled: savingCfg,
+            onClick: () => void handleSaveConfig(),
+          },
+          savingCfg ? '正在加密保存...' : '保存配置',
+        ),
+      ),
+    );
+  }
 
-      // 2. 固定 Skill 规范库（锁定边界）
+  function renderSkillsAndRulebookSections() {
+    return [
+      // 固定 Skill 规范库（锁定边界）
       el(
         'section',
         { className: 'dash-card' },
         el(
           'div',
           { className: 'dash-card-head-row' },
-          el('h3', { className: 'dash-card-heading' }, '2. 固定 Skill 规范库（边界已代码级锁定）'),
+          el('h2', { className: 'dash-card-heading' }, '固定 Skill 规范库（边界已代码级锁定）'),
           el('span', { className: 'dash-tag' }, '确定性硬校验 + 卡片确认'),
         ),
         el(
@@ -863,11 +928,11 @@ export function renderAiCenter({
         ),
       ),
 
-      // 3. 三平台整理规范模板（Rulebook）
+      // 三平台整理规范模板（Rulebook）
       el(
         'section',
         { className: 'dash-card' },
-        el('h3', { className: 'dash-card-heading' }, '3. 三平台资料包整理规范模板（Rulebook）'),
+        el('h2', { className: 'dash-card-heading' }, '三平台资料包整理规范模板（Rulebook）'),
         el(
           'div',
           { className: 'dam-role-tabs' },
@@ -925,9 +990,79 @@ export function renderAiCenter({
           ),
         ),
       ),
+    ];
+  }
+
+  function render() {
+    textSelectRef = null;
+    visionSelectRef = null;
+    filterCountRef = null;
+
+    const hasCache = cachedModels.length > 0;
+    const showFilter = hasCache && (inputMode.text === 'select' || inputMode.vision === 'select');
+    const filteredCount = filterModelEntries(cachedModels, modelFilter).length;
+
+    if (showFilter) {
+      filterCountRef = el(
+        'span',
+        { className: 'dash-muted dash-mono ai-model-filter-count' },
+        modelFilter.trim()
+          ? `匹配 ${filteredCount} / ${cachedModels.length}`
+          : `共 ${cachedModels.length} 个模型`,
+      );
+    }
+
+    const segTabs = el(
+      'div',
+      { className: 'dash-seg-tabs', role: 'tablist', 'aria-label': 'AI 能力与规范分区' },
+      ...AI_CENTER_TABS.map((t) => {
+        const active = activeTab === t.key;
+        return el(
+          'button',
+          {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': active ? 'true' : 'false',
+            className: `dash-seg-tab${active ? ' is-active' : ''}`,
+            dataset: { aiTab: t.key },
+            onClick: () => {
+              activeTab = t.key;
+              render();
+            },
+          },
+          t.label,
+        );
+      }),
     );
+
+    const embeddedDify = activeTab === 'dify' ? resolveEmbeddedDifySection() : null;
+    const hasSiblingDify = Boolean(findSiblingDifySection());
+
+    replaceChildrenStable(
+      root,
+      segTabs,
+      notice ? el('div', { className: `dash-notice ${notice.tone}` }, notice.text) : null,
+      activeTab === 'models' ? renderModelsSection({ hasCache, showFilter }) : null,
+      activeTab === 'skills' ? renderSkillsAndRulebookSections() : null,
+      activeTab === 'dify'
+        ? embeddedDify ||
+            (hasSiblingDify
+              ? null
+              : el(
+                  'section',
+                  { className: 'dash-card' },
+                  el('div', { className: 'dash-muted' }, 'Dify 知识库与工具接入面板已就绪。'),
+                ))
+        : null,
+    );
+    syncSiblingDifyVisibility();
   }
 
   void init();
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(syncSiblingDifyVisibility);
+  } else {
+    void Promise.resolve().then(syncSiblingDifyVisibility);
+  }
   return root;
 }

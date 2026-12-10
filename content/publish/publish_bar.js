@@ -201,10 +201,7 @@
         }
         if (latest.shopName && latest.shopName !== ctx.shopName && (!FALLBACK_SHOP_IDS.has(latest.shopName) || FALLBACK_SHOP_IDS.has(ctx.shopName))) {
           ctx.shopName = latest.shopName;
-          const titleEl = bar?.barEl?.querySelector?.('.sp-title');
-          if (titleEl) {
-            titleEl.textContent = `${platformInfo.label} · ${ctx.shopName}`;
-          }
+          bar?.setTitle?.(`${platformInfo.label} · ${ctx.shopName}`);
           changed = true;
         }
         if (latest.goodsId !== ctx.goodsId) {
@@ -267,6 +264,8 @@
       waitingSkipLabel: '',
       riskBroken: false,
       riskReason: '',
+      recordingReceipt: false,
+      resettingRisk: false,
       activeTab: 'log', // 'log' | 'diff'
       logFilter: 'all', // 'all' | 'alerts'
       logs: [],
@@ -343,43 +342,43 @@
         `
         .sp-pub-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
         .sp-pub-select { height: 28px; min-width: 140px; max-width: 195px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
-        .sp-pub-btn { height: 28px; border-radius: 6px; border: 1px solid var(--sp-border); background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 11.5px; font-weight: 500; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+        .sp-pub-btn { height: 28px; border-radius: 6px; border: 1px solid var(--sp-border); background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
         .sp-pub-btn:hover:not(:disabled) { background: var(--sp-surface); }
         .sp-pub-btn:disabled { opacity: 0.4; cursor: not-allowed; }
         .sp-pub-btn.primary { background: var(--sp-primary); border-color: var(--sp-primary); color: #fff; }
         .sp-pub-btn.primary:hover:not(:disabled) { background: var(--sp-primary-hover); }
-        .sp-pub-btn.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-pub-btn.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
         .sp-pub-btn.danger { background: var(--sp-danger); border-color: var(--sp-danger); color: #fff; }
         .sp-pub-btn.tab-active,
         .sp-pub-btn.tab-active:hover:not(:disabled) { background: var(--sp-fg); color: #fff; border-color: var(--sp-fg); }
-        .sp-pub-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-family: var(--sp-mono); border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); white-space: nowrap; }
-        .sp-pub-pill.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
-        .sp-pub-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); cursor: pointer; }
+        .sp-pub-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 7px; border-radius: 999px; font-size: 12px; font-family: var(--sp-mono); border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); white-space: nowrap; }
+        .sp-pub-pill.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: #15803d; }
+        .sp-pub-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; cursor: pointer; }
         .sp-pub-pill.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; }
         button.sp-pub-pill.danger { cursor: pointer; }
         .sp-pub-lock-banner { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border-radius: 8px; background: var(--sp-danger-bg); border: 1px solid var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; font-size: 12px; }
-        .sp-pub-drawer { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--sp-fg); }
+        .sp-pub-drawer { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sp-fg); }
         .sp-pub-tabs { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-        .sp-pub-filter-btn { height: 22px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 11px; cursor: pointer; }
+        .sp-pub-filter-btn { min-height: 24px; height: 24px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 12px; cursor: pointer; }
         .sp-pub-filter-btn.active { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
         .sp-pub-log-list { max-height: 225px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
         .sp-pub-log-item { display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border-radius: 6px; background: var(--sp-surface-warm); border: 1px solid var(--sp-border-soft); line-height: 1.4; }
-        .sp-pub-log-head { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 11px; }
+        .sp-pub-log-head { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 12px; }
         .sp-pub-log-time { font-family: var(--sp-mono); opacity: 0.68; flex-shrink: 0; }
         .sp-pub-log-step { font-weight: 600; flex-shrink: 0; }
         .sp-pub-log-elapsed { margin-left: auto; font-family: var(--sp-mono); opacity: 0.65; flex-shrink: 0; }
-        .sp-pub-log-msg { width: 100%; font-size: 11.5px; word-break: break-word; overflow-wrap: anywhere; }
-        .sp-pub-log-item.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
-        .sp-pub-log-item.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-pub-log-msg { width: 100%; font-size: 12px; word-break: break-word; overflow-wrap: anywhere; }
+        .sp-pub-log-item.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: #15803d; }
+        .sp-pub-log-item.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
         .sp-pub-log-item.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
         .sp-pub-diff-wrap { max-height: 46vh; overflow-y: auto; border: 1px solid var(--sp-border-soft); border-radius: 8px; }
-        .sp-pub-diff-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+        .sp-pub-diff-table { width: 100%; border-collapse: collapse; font-size: 12px; }
         .sp-pub-diff-table th, .sp-pub-diff-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--sp-border-soft); }
         .sp-pub-diff-table th { background: var(--sp-surface); color: var(--sp-fg-secondary); font-weight: 600; position: sticky; top: 0; }
-        .sp-pub-diff-match { color: var(--sp-success); font-weight: 600; }
+        .sp-pub-diff-match { color: #15803d; font-weight: 600; }
         .sp-pub-diff-mismatch { color: var(--sp-danger); font-weight: 600; }
-        .sp-pub-diff-missing { color: var(--sp-warn); font-weight: 600; }
-        .sp-pub-footer { padding: 5px 8px; border-radius: 6px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 11px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+        .sp-pub-diff-missing { color: #b45309; font-weight: 600; }
+        .sp-pub-footer { padding: 5px 8px; border-radius: 6px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 12px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
         `,
       ),
     );
@@ -987,49 +986,64 @@
     }
 
     async function handleRecordReceipt() {
+      if (state.recordingReceipt) return;
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates.receipt) return;
-      refreshShopContext();
-      const receipt = adapter.extractReceipt(document, location.href);
-      const targetMode = platform === 'tb' ? 'warehouse' : platform === 'jd' ? 'not_onsale' : 'draft';
-      const resp = await sendSwMessage({
-        type: MSG.PUBLICATION_RECEIPT_SAVE,
-        platform,
-        core_id: state.pack.coreId,
-        pack_id: state.pack.packId || '',
-        core_revision: state.pack.coreRevision || 0,
-        pack_manifest_sha256: state.pack.manifestSha256 || '',
-        shop_id: receipt.shopId || ctx.shopId || '',
-        shop_name: ctx.shopName || '',
-        folder_name: normalizeFolderPath(state.pack.folderName || ''),
-        ...(platform === 'tb' && state.pack.videoFolderName
-          ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
-          : {}),
-        target_mode: targetMode,
-        remote_goods_id: String(receipt.goodsId || receipt.draftId || ''),
-        page_url: receipt.pageUrl || location.href,
-        diff_summary: state.diffReport?.summary || {},
-      });
-      state.lastReceipt = receipt;
-      pushLog({
-        tier: '被动回执',
-        step: '记录草稿回执',
-        message:
-          resp?.ok === false
-            ? `回执上报失败: ${resp.error || 'unknown'}`
-            : `已归档草稿回执（draftId=${receipt.draftId || '-'} · goodsId=${receipt.goodsId || '-'}）`,
-        tone: resp?.ok === false ? 'warn' : 'ok',
-      });
+      state.recordingReceipt = true;
+      renderBar();
+      try {
+        refreshShopContext();
+        const receipt = adapter.extractReceipt(document, location.href);
+        const targetMode = platform === 'tb' ? 'warehouse' : platform === 'jd' ? 'not_onsale' : 'draft';
+        const resp = await sendSwMessage({
+          type: MSG.PUBLICATION_RECEIPT_SAVE,
+          platform,
+          core_id: state.pack.coreId,
+          pack_id: state.pack.packId || '',
+          core_revision: state.pack.coreRevision || 0,
+          pack_manifest_sha256: state.pack.manifestSha256 || '',
+          shop_id: receipt.shopId || ctx.shopId || '',
+          shop_name: ctx.shopName || '',
+          folder_name: normalizeFolderPath(state.pack.folderName || ''),
+          ...(platform === 'tb' && state.pack.videoFolderName
+            ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
+            : {}),
+          target_mode: targetMode,
+          remote_goods_id: String(receipt.goodsId || receipt.draftId || ''),
+          page_url: receipt.pageUrl || location.href,
+          diff_summary: state.diffReport?.summary || {},
+        });
+        state.lastReceipt = receipt;
+        pushLog({
+          tier: '被动回执',
+          step: '记录草稿回执',
+          message:
+            resp?.ok === false
+              ? `回执上报失败: ${resp.error || 'unknown'}`
+              : `已归档草稿回执（draftId=${receipt.draftId || '-'} · goodsId=${receipt.goodsId || '-'}）`,
+          tone: resp?.ok === false ? 'warn' : 'ok',
+        });
+      } finally {
+        state.recordingReceipt = false;
+        renderBar();
+      }
     }
 
     async function handleManualRiskReset() {
-      await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
-      gate.resetBreakerManual(shopKey);
-      sentinel.reset();
-      state.riskBroken = false;
-      state.riskReason = '';
-      pushLog({ tier: '人工恢复', step: '解除熔断', message: '已由人工确认解除风控熔断', tone: 'ok' });
+      if (state.resettingRisk) return;
+      state.resettingRisk = true;
       renderBar();
+      try {
+        await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
+        gate.resetBreakerManual(shopKey);
+        sentinel.reset();
+        state.riskBroken = false;
+        state.riskReason = '';
+        pushLog({ tier: '人工恢复', step: '解除熔断', message: '已由人工确认解除风控熔断', tone: 'ok' });
+      } finally {
+        state.resettingRisk = false;
+        renderBar();
+      }
     }
 
     function renderLogTab(metrics) {
@@ -1118,7 +1132,10 @@
           ),
           el(
             'span',
-            { className: `sp-pub-pill ${metrics.broken ? 'danger' : 'ok'}` },
+            {
+              className: `sp-pub-pill ${metrics.broken ? 'danger' : 'ok'}`,
+              title: metrics.broken ? `熔断：${metrics.breakReason}` : '被动风控哨兵实时监控中',
+            },
             metrics.broken
               ? `熔断：${metrics.breakReason}`
               : '哨兵监控中',
@@ -1277,13 +1294,23 @@
 
       // 状态 1：风控熔断态（最高阻断）
       if (readiness.riskBroken) {
+        const riskBannerText = '检测到风控/验证信号，已立即停止全部填充，严禁自动刷新或重试';
+        const drawerOpen = bar.isDrawerOpen();
         bar.setBadge(topBadge.text, topBadge.tone);
         bar.setMidContent(
-          el('div', { className: 'sp-pub-lock-banner' }, '检测到风控/验证信号，已立即停止全部填充，严禁自动刷新或重试'),
+          el('div', { className: 'sp-pub-lock-banner', title: riskBannerText }, riskBannerText),
         );
         bar.setActions(
-          el('button', { className: 'sp-pub-btn danger', onClick: handleManualRiskReset }, '人工处理完成后点击解除'),
-          el('button', { className: 'sp-pub-btn', onClick: () => bar.toggleDrawer() }, '日志'),
+          el('button', { className: 'sp-pub-btn danger', disabled: state.resettingRisk, onClick: handleManualRiskReset }, state.resettingRisk ? '解除中...' : '已完成验证，解除熔断'),
+          el(
+            'button',
+            {
+              className: `sp-pub-btn ${drawerOpen ? 'tab-active' : ''}`,
+              'aria-expanded': drawerOpen ? 'true' : 'false',
+              onClick: () => bar.toggleDrawer(undefined, { userInitiated: true }),
+            },
+            '日志',
+          ),
         );
         renderDrawer();
         return;
@@ -1291,13 +1318,10 @@
 
       // 状态 2：在售/审核中只读保护锁（禁止一切写入）
       if (readiness.readOnlyLocked) {
+        const lockText = state.lockReason || '检测到当前为在售/审核中商品，已锁定只读防止误改';
         bar.setBadge(topBadge.text, topBadge.tone);
         bar.setMidContent(
-          el(
-            'div',
-            { className: 'sp-pub-lock-banner' },
-            state.lockReason || '检测到当前为在售/审核中商品，已锁定只读防止误改',
-          ),
+          el('div', { className: 'sp-pub-lock-banner', title: lockText }, lockText),
         );
         bar.setActions(
           el('button', { className: 'sp-pub-btn', 'data-action': 'basic', disabled: actionStates.basic }, '① 基础信息'),
@@ -1314,10 +1338,18 @@
       // 正常作业态（新建 / 草稿）
       bar.setBadge(topBadge.text, topBadge.tone);
 
+      const selectedProd = state.products.find(
+        (p) => String(p.core_id ?? p.coreId ?? '') === state.selectedCoreId,
+      );
+      const selectedProdTitle = selectedProd
+        ? `${selectedProd.model_code || selectedProd.model || state.selectedCoreId} · ${selectedProd.title || state.selectedCoreId}`
+        : '选择商品资料包';
       const selectEl = el(
         'select',
         {
           className: 'sp-pub-select',
+          'aria-label': '选择商品资料包',
+          title: selectedProdTitle,
           disabled: state.running,
           onChange: (ev) => loadSelectedPack(ev.target.value),
         },
@@ -1325,8 +1357,9 @@
         ...state.products.map((p) => {
           const cid = String(p.core_id ?? p.coreId ?? '');
           const missingPackHint = p.packs && p.packs[platform] == null ? ` (未生成${platformInfo.label}包)` : '';
+          const fullTitle = `${p.model_code || p.model || cid} · ${String(p.title || cid)}${missingPackHint}`;
           const label = `${p.model_code || p.model || cid} · ${String(p.title || cid).slice(0, 16)}${missingPackHint}`;
-          return el('option', { value: cid, selected: cid === state.selectedCoreId }, label);
+          return el('option', { value: cid, title: fullTitle, selected: cid === state.selectedCoreId }, label);
         }),
       );
 
@@ -1385,13 +1418,15 @@
       }
 
       const unreadAlerts = bar.getAlertCount();
+      const drawerOpen = bar.isDrawerOpen();
       actionNodes.push(
         el('button', { className: 'sp-pub-btn', 'data-action': 'readback_diff', disabled: actionStates.diff, onClick: handleReadbackDiff }, '回读核对 Diff'),
-        el('button', { className: 'sp-pub-btn', 'data-action': 'record_receipt', disabled: actionStates.receipt, onClick: handleRecordReceipt }, '记录草稿回执'),
+        el('button', { className: 'sp-pub-btn', 'data-action': 'record_receipt', disabled: actionStates.receipt || state.recordingReceipt, onClick: handleRecordReceipt }, state.recordingReceipt ? '记录中...' : '记录草稿回执'),
         el(
           'button',
           {
-            className: `sp-pub-btn ${bar.isDrawerOpen() ? 'tab-active' : ''}`,
+            className: `sp-pub-btn ${drawerOpen ? 'tab-active' : ''}`,
+            'aria-expanded': drawerOpen ? 'true' : 'false',
             onClick: () => {
               bar.setDrawerSize(state.activeTab === 'diff' ? 'wide' : 'compact');
               bar.toggleDrawer(undefined, { userInitiated: true });

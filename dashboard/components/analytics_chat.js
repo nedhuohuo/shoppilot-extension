@@ -7,7 +7,8 @@
  * - 严重缺失（核心数据源覆盖 < 80%）时后端不调用 AI，直接提示按顶部缺口清单补齐数据。
  */
 
-import { el } from '../../shared/dom_primitives.js';
+import { el, isImeComposing } from '../../shared/dom_primitives.js';
+import { formatDifyToolName } from '../../shared/dify_tool_labels.js';
 
 export const QUICK_DATE_PRESETS = Object.freeze([1, 7, 14, 30]);
 
@@ -56,24 +57,29 @@ export const ANALYTICS_QUICK_PROMPTS = Object.freeze([
     question: '请用简洁要点总结本期全店利润、发货前秒退率、发货后真实退货率和主要亏钱单品，并给出优先人工调整建议。',
   },
   {
-    label: '生成本周经营周报',
-    scene: 'brief',
-    question: '生成本周经营周报',
+    label: '按天走势定位异常日',
+    scene: 'free',
+    question: '帮我拉取本期按天走势，找出哪几天退货率或推广费比出现明显异常，并拆解原因。',
   },
   {
-    label: '高退货单品与原因拆解',
+    label: '目标利润反推（保本/达标）',
+    scene: 'item',
+    question: '针对本期亏损最严重的主力单品，用测算引擎反推保本和做到 10% 净利率分别需要达到多少推广 ROI、最高退货率上限和最低涨价幅度？',
+  },
+  {
+    label: '预算重分配推演',
+    scene: 'promo',
+    question: '如果把本期亏损最严重单品的推广预算砍半，挪给利润率最高的盈利单品，推演全店净利和全站费比会怎么变化？',
+  },
+  {
+    label: '高退货地区与单品归因',
     scene: 'refund',
-    question: '拆解本期发货前秒退与发货后真实退货率，找出退货最高的单品和主要原因。',
+    question: '拆解本期高退货省份与高退货单品、SKU 规格及主要退款原因，看看是否需要结合商品规格说明优化。',
   },
   {
     label: '推广 ROI 与保本线诊断',
     scene: 'promo',
     question: '对比各单品推广 ROI 与保本 ROI、全站费比，哪些推广在亏钱、哪些值得放量？',
-  },
-  {
-    label: '近 30 天单品盈亏排行',
-    scene: 'item',
-    question: '近30天哪些单品最赚钱、哪些单品在亏损？分别是什么原因导致的？',
   },
 ]);
 
@@ -92,6 +98,7 @@ export function createAnalyticsChatState(overrides = {}) {
     completenessError: '',
     draft: '',
     sending: false,
+    streamStatus: '',
     error: '',
     messages: [],
     expandedCitations: {}, // msgIdx -> boolean
@@ -114,7 +121,9 @@ function renderInlineMarkdown(text) {
     if (tok.startsWith('**') && tok.endsWith('**')) {
       nodes.push(el('strong', null, tok.slice(2, -2)));
     } else if (tok.startsWith('`') && tok.endsWith('`')) {
-      nodes.push(el('code', { className: 'dash-mono ana-code' }, tok.slice(1, -1)));
+      nodes.push(
+        el('code', { className: 'dash-mono ana-code', style: { minWidth: '0', overflowWrap: 'anywhere' } }, tok.slice(1, -1)),
+      );
     }
     last = m.index + tok.length;
   }
@@ -308,7 +317,7 @@ export function renderCompletenessBanner(
             'button',
             {
               type: 'button',
-              className: 'dash-btn dash-btn-primary dash-btn-sm',
+              className: 'dash-btn dash-btn-sm',
               onClick: () => onApplyOverlapRange(overlap),
             },
             `改看已齐区间 ${shortSpan}（${overlap.days || ''}天）`,
@@ -347,11 +356,17 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
       'div',
       { className: 'ana-msg is-user' },
       el('div', { className: 'ana-msg-meta' }, `你 · ${msg.sceneLabel || ''}`),
-      el('div', { className: 'ana-msg-bubble is-user' }, msg.text || ''),
+      el(
+        'div',
+        { className: 'ana-msg-bubble is-user', style: { minWidth: '0', overflowWrap: 'anywhere' } },
+        msg.text || '',
+      ),
     );
   }
 
   const citations = Array.isArray(msg.citations) ? msg.citations : [];
+  const toolTraces = Array.isArray(msg.tool_traces) ? msg.tool_traces : [];
+  const hasProvenance = citations.length > 0 || toolTraces.length > 0;
   const citeOpen = Boolean(expandedCitations?.[idx]);
   const engineLabel =
     msg.engine === 'dify'
@@ -364,6 +379,12 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
   const rangeText = msg.range?.start
     ? `${msg.range.start} ~ ${msg.range.end}${msg.range_source === 'question' ? '（识别自提问）' : '（页面日期）'}`
     : '';
+  const provenanceLabel =
+    toolTraces.length > 0 && citations.length > 0
+      ? `工具调用（${toolTraces.length}）与指标溯源（${citations.length}）`
+      : toolTraces.length > 0
+        ? `工具调用与数据溯源（${toolTraces.length} 次）`
+        : `指标溯源（${citations.length} 项）`;
 
   return el(
     'div',
@@ -372,15 +393,30 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
       'div',
       { className: 'ana-msg-meta' },
       el('span', null, `📊 ${engineLabel}`),
+      msg.streaming
+        ? el(
+            'span',
+            { className: 'ana-stream-pill' },
+            el('span', { className: 'ana-stream-dot' }),
+            el('span', null, msg.streamStatus || '流式生成中…'),
+          )
+        : null,
       rangeText ? el('span', { className: 'dash-muted dash-mono' }, ` · ${rangeText}`) : null,
       msg.data_version ? el('span', { className: 'dash-muted' }, ` · 数据版本 ${String(msg.data_version).slice(0, 16).replace('T', ' ')}`) : null,
     ),
     // 顶部横幅已固定展示最新数据完整性状态，消息气泡内禁止再渲染警告横幅或警示条
     el(
       'div',
-      { className: 'ana-msg-bubble is-assistant' },
-      renderMarkdownBlocks(msg.answer_md || msg.text || ''),
-      citations.length > 0
+      { className: 'ana-msg-bubble is-assistant', style: { minWidth: '0', overflowWrap: 'anywhere' } },
+      msg.answer_md || msg.text
+        ? renderMarkdownBlocks(msg.answer_md || msg.text || '')
+        : el(
+            'div',
+            { className: 'ana-stream-pill' },
+            el('span', { className: 'ana-stream-dot' }),
+            el('span', null, msg.streamStatus || '正在调用后端数据与测算工具…'),
+          ),
+      hasProvenance
         ? el(
             'div',
             { className: 'ana-cite-box' },
@@ -391,19 +427,43 @@ function renderMessageCard(msg, idx, { expandedCitations, onToggleCitations }) {
                 className: 'dash-btn dash-btn-sm',
                 onClick: () => onToggleCitations(idx),
               },
-              citeOpen ? `收起指标溯源（${citations.length} 项）` : `查看指标溯源（${citations.length} 项）`,
+              citeOpen ? `收起${provenanceLabel}` : `查看${provenanceLabel}`,
             ),
             citeOpen
               ? el(
                   'div',
                   { className: 'ana-cite-list' },
+                  ...toolTraces.map((tr) =>
+                    el(
+                      'div',
+                      { className: 'ana-trace-card' },
+                      el(
+                        'div',
+                        { className: 'ana-trace-head' },
+                        el('span', { className: 'ana-cite-val' }, `🔧 ${formatDifyToolName(tr.tool)}`),
+                        tr.tool
+                          ? el('code', { className: 'dash-mono dash-muted', style: { minWidth: '0', overflowWrap: 'anywhere' } }, tr.tool)
+                          : null,
+                      ),
+                      tr.tool_input
+                        ? el(
+                            'code',
+                            { className: 'dash-mono dash-muted ana-trace-code', style: { minWidth: '0', overflowWrap: 'anywhere' } },
+                            `入参：${String(tr.tool_input).slice(0, 180)}`,
+                          )
+                        : null,
+                      tr.observation_preview
+                        ? el('div', { className: 'dash-muted ana-trace-obs' }, `返回摘要：${String(tr.observation_preview).slice(0, 220)}`)
+                        : null,
+                    ),
+                  ),
                   ...citations.map((c) =>
                     el(
                       'div',
                       { className: 'ana-cite-row' },
                       el('span', { className: 'ana-cite-val' }, c.formatted),
                       el('span', { className: 'ana-cite-label' }, c.label || c.id),
-                      el('code', { className: 'dash-mono dash-muted' }, c.id),
+                      el('code', { className: 'dash-mono dash-muted', style: { minWidth: '0', overflowWrap: 'anywhere' } }, c.id),
                       c.description ? el('span', { className: 'dash-muted' }, `· ${c.description}`) : null,
                     ),
                   ),
@@ -426,6 +486,7 @@ export function renderAnalyticsChatPanel({
   onApplyOverlapRange = null,
   onDraftChange = () => {},
   onSend = () => {},
+  onStopStream = null,
   onQuickPrompt = () => {},
   onResetConversation = () => {},
   onToggleCitations = () => {},
@@ -562,17 +623,19 @@ export function renderAnalyticsChatPanel({
       el(
         'div',
         { className: 'ana-scene-row' },
-        ...ANALYTICS_SCENES.map((sc) =>
-          el(
+        ...ANALYTICS_SCENES.map((sc) => {
+          const isActive = st.scene === sc.key;
+          return el(
             'button',
             {
               type: 'button',
-              className: `dash-btn dash-btn-sm ${st.scene === sc.key ? 'dash-btn-primary' : ''}`,
+              className: `dash-btn dash-btn-sm ana-scene-btn${isActive ? ' is-active' : ''}`,
+              'aria-pressed': isActive ? 'true' : 'false',
               onClick: () => onSceneChange(sc.key),
             },
             sc.label,
-          ),
-        ),
+          );
+        }),
       ),
     ),
     // 完整性状态横幅（始终可见）
@@ -605,11 +668,11 @@ export function renderAnalyticsChatPanel({
         ? el(
             'div',
             { className: 'dash-card ana-empty' },
-            el('div', { className: 'ana-empty-title' }, '📊 AI 店铺经营分析已就绪'),
+            el('div', { className: 'ana-empty-title' }, '📊 AI 店铺经营分析 & 自由测算已就绪'),
             el(
               'div',
               { className: 'dash-muted' },
-              '历史实际指标由代码计算核验，支持基于当前数据进行假设情景与保本 ROI 测算；数据缺口仅在顶部横幅明示。',
+              '支持按天趋势、省市区分析、SKU 规格拆解、知识库联动，以及自由情景模拟 / 目标净利反推 / 预算重分配 / 敏感度矩阵（实时流式输出）；数据缺口仅在顶部横幅明示。',
             ),
           )
         : null,
@@ -619,7 +682,9 @@ export function renderAnalyticsChatPanel({
           onToggleCitations,
         }),
       ),
-      st.sending ? el('div', { className: 'ana-loading' }, '正在计算事实包并生成经营分析…') : null,
+      st.sending && !st.messages.some((m) => m.streaming)
+        ? el('div', { className: 'ana-loading' }, st.streamStatus || '正在连接经营分析并流式生成…')
+        : null,
       st.error ? el('div', { className: 'dash-notice err' }, st.error) : null,
     ),
     // 输入区
@@ -630,7 +695,7 @@ export function renderAnalyticsChatPanel({
         className: 'dash-input ana-textarea',
         rows: '2',
         placeholder: st.shopKey
-          ? '输入经营问题（如：总结近30天利润和退货率 / 为什么车前包亏钱 / 上周全站费比变化）…'
+          ? '输入经营或测算问题（如：按天看退货异常 / 目标月赚1万要涨价多少 / 把亏损品预算砍半挪给盈利品净利怎么变）…'
           : '请先选择店铺或导入订单与推广数据…',
         value: st.draft || '',
         disabled: Boolean(st.sending || !st.shopKey),
@@ -640,7 +705,7 @@ export function renderAnalyticsChatPanel({
           sendBtn.disabled = Boolean(st.sending || !st.shopKey || !String(val || '').trim());
         },
         onKeydown: (e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
             e.preventDefault();
             if (!st.sending && st.shopKey && String(e.target?.value ?? st.draft ?? '').trim()) {
               onSend();
@@ -648,6 +713,17 @@ export function renderAnalyticsChatPanel({
           }
         },
       }),
+      st.sending && typeof onStopStream === 'function'
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn',
+              onClick: () => onStopStream(),
+            },
+            '⏹ 停止',
+          )
+        : null,
       sendBtn,
     ),
   );

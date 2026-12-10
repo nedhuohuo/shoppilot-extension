@@ -11,6 +11,7 @@
 import {
   API_BASE_URL,
   API_ENDPOINTS,
+  CHAT_STREAM_PORT,
   DEFAULT_BRIDGE_URL,
   MSG,
 } from '../shared/protocol.js';
@@ -1705,6 +1706,95 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
         });
       });
     return true;
+  });
+}
+
+if (typeof chrome !== 'undefined' && chrome.runtime?.onConnect) {
+  chrome.runtime.onConnect.addListener((port) => {
+    if (port.name !== CHAT_STREAM_PORT) return;
+    const extPrefix = chrome.runtime.getURL('');
+    const senderUrl = String(port.sender?.url || '');
+    const tabUrl = String(port.sender?.tab?.url || '');
+    const isFirstParty = Boolean(
+      extPrefix && senderUrl.startsWith(extPrefix) && (!tabUrl || tabUrl.startsWith(extPrefix)),
+    );
+    if (!isFirstParty) {
+      try {
+        port.postMessage({ type: 'error', message: '仅允许扩展工作台使用流式问答通道' });
+        port.disconnect();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    let controller = null;
+    let disconnected = false;
+    const safePost = (msg) => {
+      if (disconnected) return;
+      try {
+        port.postMessage(msg);
+      } catch {
+        disconnected = true;
+      }
+    };
+
+    port.onDisconnect.addListener(() => {
+      disconnected = true;
+      if (controller) {
+        try {
+          controller.abort();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    port.onMessage.addListener((req) => {
+      const channel = String(req?.channel || '').trim();
+      const payload = req?.payload && typeof req.payload === 'object' ? req.payload : {};
+      let endpoint = '';
+      if (channel === 'analytics') endpoint = API_ENDPOINTS.analyticsChatStream;
+      else if (channel === 'dify') endpoint = API_ENDPOINTS.difyChatStream;
+      else if (channel === 'kb') endpoint = API_ENDPOINTS.kbAskStream;
+      else {
+        safePost({ type: 'error', message: `不支持的流式通道: ${channel}` });
+        return;
+      }
+
+      if (controller) {
+        try {
+          controller.abort();
+        } catch {
+          // ignore
+        }
+      }
+      controller = new AbortController();
+      bridge
+        .subscribeSse(endpoint, {
+          method: 'POST',
+          body: payload,
+          signal: controller.signal,
+          onEvent: (evt) => {
+            if (evt?.data && typeof evt.data === 'object') {
+              safePost(evt.data);
+            }
+          },
+          onError: (err) => {
+            safePost({
+              type: 'error',
+              message: err?.message || '流式连接中断',
+              status: err?.status || 0,
+            });
+          },
+          onClose: () => {
+            safePost({ type: 'stream_closed' });
+          },
+        })
+        .catch(() => {
+          // onError already notified port
+        });
+    });
   });
 }
 

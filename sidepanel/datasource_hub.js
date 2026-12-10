@@ -8,6 +8,7 @@
  */
 
 import { el } from '../shared/dom_primitives.js';
+import { svgIcon } from '../shared/icons.js';
 import { getDatasource, listDatasources } from '../shared/datasources/registry.js';
 import { buildDatasetStatusView } from '../shared/promo/scope_view.js';
 
@@ -139,6 +140,19 @@ function buildViewForSource(spec, sourceData, today) {
   return buildDatasetStatusView(datasetItem, { today });
 }
 
+function setElementClassFlag(node, cls, active) {
+  if (!node) return;
+  if (node.classList) {
+    node.classList.toggle(cls, Boolean(active));
+    return;
+  }
+  const parts = String(node.className || '').split(/\s+/).filter(Boolean);
+  const idx = parts.indexOf(cls);
+  if (active && idx < 0) parts.push(cls);
+  if (!active && idx >= 0) parts.splice(idx, 1);
+  node.className = parts.join(' ');
+}
+
 function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onToggleSteps }) {
   const v = buildViewForSource(spec, sourceData, today);
   const badge = deriveBinarySourceBadge(v);
@@ -148,6 +162,7 @@ function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onTogg
     v.availableLagDays > 1 && v.latestAvailableDate
       ? `平台延迟：最新可采至 ${v.latestAvailableDate}，更近日期暂采不到属正常`
       : '';
+  const rowTitle = sourceData?.label || spec.label;
 
   return el(
     'div',
@@ -155,7 +170,7 @@ function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onTogg
     el(
       'div',
       { className: 'sp-card-title-row' },
-      el('span', { className: 'sp-item-title' }, sourceData?.label || spec.label),
+      el('span', { className: 'sp-item-title', title: rowTitle }, rowTitle),
       el('span', { className: `sp-pill ${badge.pillClass}` }, badge.text),
     ),
     el('div', { className: 'sp-promo-meta' }, `已有：${v.have.headline}`),
@@ -181,6 +196,7 @@ function renderSourceRow(spec, sourceData, { hubState, today, onOpenPage, onTogg
         {
           type: 'button',
           className: 'sp-btn sp-btn-sm',
+          'aria-expanded': expanded ? 'true' : 'false',
           onClick: () => onToggleSteps(expanded ? '' : spec.id),
         },
         expanded ? '收起流程' : '采集流程',
@@ -231,6 +247,7 @@ function renderUnifiedImportBox(
     {
       className: 'sp-select sp-ds-source-select',
       'aria-label': '导入目标数据源',
+      title: activeSource?.label || '导入目标数据源',
       disabled: busy,
       onChange: (e) => onImportSourceChange(e.target.value),
     },
@@ -239,13 +256,28 @@ function renderUnifiedImportBox(
     ),
   );
 
+  let dragDepth = 0;
   const dropZone = el(
     'div',
     {
       className: 'sp-promo-import-zone',
-      onDragover: (e) => e.preventDefault?.(),
+      onDragenter: (e) => {
+        e.preventDefault?.();
+        dragDepth += 1;
+        setElementClassFlag(dropZone, 'is-dragover', true);
+      },
+      onDragover: (e) => {
+        e.preventDefault?.();
+        setElementClassFlag(dropZone, 'is-dragover', true);
+      },
+      onDragleave: () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) setElementClassFlag(dropZone, 'is-dragover', false);
+      },
       onDrop: (e) => {
         e.preventDefault?.();
+        dragDepth = 0;
+        setElementClassFlag(dropZone, 'is-dragover', false);
         const f = e.dataTransfer?.files?.[0];
         if (f) onPickFile(f);
       },
@@ -254,7 +286,7 @@ function renderUnifiedImportBox(
     el(
       'div',
       { className: 'sp-card-title-row' },
-      el('span', { className: 'sp-item-title' }, '导入官方报表 (.xlsx / .csv)'),
+      el('span', { className: 'sp-item-title', title: '导入官方报表 (.xlsx / .csv)' }, '导入官方报表 (.xlsx / .csv)'),
       el(
         'button',
         {
@@ -278,10 +310,17 @@ function renderUnifiedImportBox(
 
   const statusNodes = [];
   if (hubState.filenameWarning) {
-    statusNodes.push(el('div', { className: 'sp-notice warn' }, `⚠ ${hubState.filenameWarning}`));
+    statusNodes.push(
+      el(
+        'div',
+        { className: 'sp-notice warn', role: 'status', style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+        svgIcon('alert', { size: 14 }),
+        el('span', null, hubState.filenameWarning),
+      ),
+    );
   }
   if (hubState.importError) {
-    statusNodes.push(el('div', { className: 'sp-notice err' }, hubState.importError));
+    statusNodes.push(el('div', { className: 'sp-notice err', role: 'alert' }, hubState.importError));
   }
 
   if (res) {
@@ -291,7 +330,7 @@ function renderUnifiedImportBox(
       statusNodes.push(
         el(
           'div',
-          { className: 'sp-notice ok' },
+          { className: 'sp-notice ok', role: 'status' },
           el('div', null, `入库完成${resShop ? `（${resShop}）` : ''}：新增 ${t.inserted ?? 0} 行 · 更新 ${t.updated ?? 0} 行`),
           ...(res.sheets || []).map((s) => {
             const cov =
@@ -310,7 +349,7 @@ function renderUnifiedImportBox(
       statusNodes.push(
         el(
           'div',
-          { className: 'sp-notice ok' },
+          { className: 'sp-notice ok', role: 'status' },
           el(
             'div',
             null,
@@ -329,6 +368,7 @@ function renderUnifiedImportBox(
   } else if (pv) {
     const t = pv.totals || {};
     const pvShop = pv.shop?.shop_name || pv.shop?.shop_id || '';
+    const pvTitle = `试算结果${pv.filename ? ` · ${pv.filename}` : ''}${pvShop ? `（${pvShop}）` : ''}`;
     if (isFinance) {
       const totalRows = t.received ?? (t.would_insert ?? 0) + (t.would_update ?? 0);
       const canConfirm = totalRows > 0 || Boolean(hubState.coverageStart && hubState.coverageEnd);
@@ -336,11 +376,7 @@ function renderUnifiedImportBox(
         el(
           'div',
           { className: 'sp-promo-preview' },
-          el(
-            'div',
-            { className: 'sp-item-title' },
-            `试算结果${pv.filename ? ` · ${pv.filename}` : ''}${pvShop ? `（${pvShop}）` : ''}`,
-          ),
+          el('div', { className: 'sp-item-title', title: pvTitle }, pvTitle),
           ...(pv.sheets || []).map((s) => {
             const minD = s.rows_date_min || s.date_start || '';
             const maxD = s.rows_date_max || s.date_end || '';
@@ -366,7 +402,7 @@ function renderUnifiedImportBox(
                 disabled: busy,
                 onChange: (e) => onCoverageChange('coverageStart', e.target.value),
               }),
-              el('span', { className: 'sp-muted' }, '~'),
+              el('span', { className: 'sp-muted sp-ds-date-sep' }, '~'),
               el('input', {
                 type: 'date',
                 className: 'sp-input sp-ds-date-input',
@@ -409,11 +445,7 @@ function renderUnifiedImportBox(
         el(
           'div',
           { className: 'sp-promo-preview' },
-          el(
-            'div',
-            { className: 'sp-item-title' },
-            `试算结果${pv.filename ? ` · ${pv.filename}` : ''}${pvShop ? `（${pvShop}）` : ''}`,
-          ),
+          el('div', { className: 'sp-item-title', title: pvTitle }, pvTitle),
           ...(pv.sheets || []).map((s) =>
             el(
               'div',
@@ -436,7 +468,7 @@ function renderUnifiedImportBox(
                 disabled: busy,
                 onChange: (e) => onCoverageChange('coverageStart', e.target.value),
               }),
-              el('span', { className: 'sp-muted' }, '~'),
+              el('span', { className: 'sp-muted sp-ds-date-sep' }, '~'),
               el('input', {
                 type: 'date',
                 className: 'sp-input sp-ds-date-input',
@@ -553,11 +585,14 @@ export function renderDatasourceHubCard({
     el('option', { value: MANUAL_SHOP_OPTION, selected: selectedValue === MANUAL_SHOP_OPTION }, '+ 手动输入店铺名称…'),
   );
 
+  const shopSelectTitle =
+    shopSelection?.shop_name || shopSelection?.shop_id || shopSelection?.shop_key || '选择采集店铺';
   const shopSelect = el(
     'select',
     {
       className: 'sp-select',
       'aria-label': '采集店铺',
+      title: shopSelectTitle,
       onChange: (e) => onShopChange(e.target.value),
     },
     ...options,
@@ -601,12 +636,12 @@ export function renderDatasourceHubCard({
   } else if (hubState.loading && !data) {
     body = el('div', { className: 'sp-muted' }, '正在读取各数据源覆盖情况…');
   } else if (hubState.error) {
-    body = el('div', { className: 'sp-notice err' }, hubState.error);
+    body = el('div', { className: 'sp-notice err', role: 'alert' }, hubState.error);
   } else {
     body = el(
       'div',
       { className: 'sp-list' },
-      hubState.fallbackNote ? el('div', { className: 'sp-notice warn' }, hubState.fallbackNote) : null,
+      hubState.fallbackNote ? el('div', { className: 'sp-notice warn', role: 'status' }, hubState.fallbackNote) : null,
       ...platformSources.map((spec) =>
         renderSourceRow(spec, sourceMap.get(spec.id) || null, {
           hubState,
@@ -624,7 +659,7 @@ export function renderDatasourceHubCard({
     el(
       'div',
       { className: 'sp-card-title-row' },
-      el('span', { className: 'sp-card-title' }, '📥 数据采集中心'),
+      el('span', { className: 'sp-card-title' }, svgIcon('download', { size: 14 }), ' 数据采集中心'),
       el('span', { className: `sp-pill ${headerPill.cls}` }, headerPill.text),
     ),
     el(
@@ -646,7 +681,16 @@ export function renderDatasourceHubCard({
       'div',
       { className: 'sp-search-row' },
       shopSelect,
-      el('button', { type: 'button', className: 'sp-btn sp-btn-sm', onClick: () => onRefresh() }, '刷新'),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'sp-btn sp-btn-sm',
+          disabled: Boolean(hubState.loading),
+          onClick: () => onRefresh(),
+        },
+        hubState.loading ? '刷新中…' : '刷新',
+      ),
     ),
     manualRow,
     body,

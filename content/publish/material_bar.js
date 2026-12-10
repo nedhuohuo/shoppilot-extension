@@ -205,10 +205,7 @@
         if (nextId && !FALLBACK_SHOP_IDS.has(nextId)) {
           ctx.shopId = nextId;
           if (latest?.shopName) ctx.shopName = latest.shopName;
-          const titleEl = bar?.barEl?.querySelector?.('.sb-title');
-          if (titleEl) {
-            titleEl.textContent = `${platformInfo.label} ${spaceLabel} · ${ctx.shopName}`;
-          }
+          bar?.setTitle?.(`${platformInfo.label} ${spaceLabel} · ${ctx.shopName}`);
         }
       } catch {
         // 忽略 SPA 瞬时 DOM 探测异常
@@ -230,6 +227,8 @@
       lockedFolder: '',
       otherSpacePendingCount: 0,
       locking: false,
+      ensuringFolder: false,
+      resettingRisk: false,
       batchSize: 5,
       mappingsBySha: new Map(),
       folderCheck: {
@@ -324,7 +323,7 @@
         null,
         `
         .sp-mat-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: nowrap; font-size: 12px; min-width: 0; }
-        .sp-mat-wrap-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11.5px; }
+        .sp-mat-wrap-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
         .sp-mat-select { height: 28px; max-width: 175px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; flex-shrink: 0; }
         .sp-mat-input { height: 28px; width: 150px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; }
         .sp-mat-input:focus { outline: none; border-color: var(--sp-primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
@@ -333,52 +332,52 @@
         .sp-mat-btn:disabled { opacity: 0.45; cursor: not-allowed; }
         .sp-mat-btn.primary { background: var(--sp-primary); border-color: var(--sp-primary); color: #fff; }
         .sp-mat-btn.primary:hover:not(:disabled) { background: var(--sp-primary-hover); }
-        .sp-mat-btn.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-mat-btn.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
         .sp-mat-btn.danger { background: var(--sp-danger); border-color: var(--sp-danger); color: #fff; }
         .sp-mat-btn.active { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
-        .sp-mat-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-family: var(--sp-mono); border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+        .sp-mat-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 12px; font-family: var(--sp-mono); border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); white-space: nowrap; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
         .sp-mat-pill.primary { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
-        .sp-mat-pill.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
-        .sp-mat-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
+        .sp-mat-pill.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: #15803d; }
+        .sp-mat-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
         .sp-mat-pill.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
         .sp-mat-pill.dark { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
-        .sp-mat-drawer { display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--sp-fg); }
+        .sp-mat-drawer { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--sp-fg); }
         .sp-mat-drawer-tabs { display: flex; align-items: center; justify-content: space-between; gap: 6px; border-bottom: 1px solid var(--sp-border-soft); padding-bottom: 6px; }
         .sp-mat-tab-group { display: inline-flex; align-items: center; gap: 4px; }
-        .sp-mat-tab-btn { height: 26px; border-radius: 7px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+        .sp-mat-tab-btn { height: 26px; border-radius: 7px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 10px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
         .sp-mat-tab-btn.active { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
         .sp-mat-drawer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-        .sp-mat-filter-btn { height: 23px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+        .sp-mat-filter-btn { min-height: 24px; height: 24px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
         .sp-mat-filter-btn:hover:not(:disabled) { background: var(--sp-border-soft); color: var(--sp-fg); }
         .sp-mat-filter-btn:disabled { opacity: 0.45; cursor: not-allowed; }
         .sp-mat-filter-btn.active { background: var(--sp-fg); border-color: var(--sp-fg); color: #fff; }
         .sp-mat-filter-btn.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
-        .sp-mat-warn-banner { padding: 6px 8px; border-radius: 7px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 11px; line-height: 1.45; }
+        .sp-mat-warn-banner { padding: 6px 8px; border-radius: 7px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 12px; line-height: 1.45; }
         .sp-mat-file-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; padding-right: 2px; }
         .sp-mat-group { border: 1px solid var(--sp-border-soft); border-radius: 8px; background: var(--sp-surface-warm); overflow: hidden; }
-        .sp-mat-group-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; background: var(--sp-surface); border-bottom: 1px solid var(--sp-border-soft); font-weight: 600; font-size: 11.5px; }
+        .sp-mat-group-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; background: var(--sp-surface); border-bottom: 1px solid var(--sp-border-soft); font-weight: 600; font-size: 12px; }
         .sp-mat-group-label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-width: 0; }
-        .sp-mat-group-count { font-family: var(--sp-mono); font-size: 11px; color: var(--sp-muted); flex-shrink: 0; }
+        .sp-mat-group-count { font-family: var(--sp-mono); font-size: 12px; color: var(--sp-muted); flex-shrink: 0; }
         .sp-mat-group-items { display: flex; flex-direction: column; }
         .sp-mat-file-row { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid rgba(0, 0, 0, 0.04); cursor: pointer; }
         .sp-mat-file-row:last-child { border-bottom: none; }
         .sp-mat-file-row:hover { background: rgba(0, 113, 227, 0.04); }
         .sp-mat-file-row input[type="checkbox"], .sp-mat-group-head input[type="checkbox"] { margin: 0; cursor: pointer; flex-shrink: 0; }
-        .sp-mat-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--sp-mono); font-size: 11px; color: var(--sp-fg); }
-        .sp-mat-status-tag { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
+        .sp-mat-file-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--sp-mono); font-size: 12px; color: var(--sp-fg); }
+        .sp-mat-status-tag { flex-shrink: 0; padding: 1px 6px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid transparent; white-space: nowrap; }
         .sp-mat-status-tag.primary { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
         .sp-mat-status-tag.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
         .sp-mat-status-tag.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
-        .sp-mat-status-tag.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
+        .sp-mat-status-tag.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: #15803d; }
         .sp-mat-status-tag.neutral { background: var(--sp-surface); border-color: var(--sp-border-soft); color: var(--sp-muted); }
         .sp-mat-log-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
         .sp-mat-log-item { display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border-radius: 6px; background: var(--sp-surface-warm); border: 1px solid var(--sp-border-soft); line-height: 1.4; }
-        .sp-mat-log-head { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 11px; }
+        .sp-mat-log-head { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 12px; }
         .sp-mat-log-time { font-family: var(--sp-mono); opacity: 0.68; flex-shrink: 0; }
         .sp-mat-log-item.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); }
-        .sp-mat-log-item.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: var(--sp-warn); }
-        .sp-mat-log-item.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: var(--sp-success); }
-        .sp-mat-log-msg { width: 100%; font-size: 11.5px; word-break: break-word; overflow-wrap: anywhere; }
+        .sp-mat-log-item.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; }
+        .sp-mat-log-item.ok { background: var(--sp-success-bg); border-color: var(--sp-success-border); color: #15803d; }
+        .sp-mat-log-msg { width: 100%; font-size: 12px; word-break: break-word; overflow-wrap: anywhere; }
         `,
       ),
     );
@@ -922,12 +921,14 @@
     }
 
     async function handleEnsureFolder() {
-      if (state.riskBroken || !state.pack) return;
+      if (state.riskBroken || !state.pack || state.ensuringFolder) return;
       const target = getEffectiveTargetFolder();
       if (!target) {
         pushLog('目标目录', '请先在输入框填写目标文件夹名称（严禁根目录）', 'warn');
         return;
       }
+      state.ensuringFolder = true;
+      renderBar();
       pushLog('目标目录', `正在进入/创建目标文件夹「${target}」...`, 'neutral');
       try {
         const res = await adapter.ensureMaterialFolder(document, target, gate, shopKey);
@@ -945,8 +946,10 @@
         } else {
           pushLog('异常', String(err?.message || err), 'danger');
         }
+      } finally {
+        state.ensuringFolder = false;
+        renderBar();
       }
-      renderBar();
     }
 
     function buildUploadBatches(items, maxImageBatchSize = 5) {
@@ -1275,13 +1278,20 @@
     }
 
     async function handleManualRiskReset() {
-      await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
-      gate.resetBreakerManual(shopKey);
-      sentinel.reset();
-      state.riskBroken = false;
-      state.riskReason = '';
-      pushLog('人工恢复', '已由人工确认解除风控熔断状态', 'ok');
+      if (state.resettingRisk) return;
+      state.resettingRisk = true;
       renderBar();
+      try {
+        await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
+        gate.resetBreakerManual(shopKey);
+        sentinel.reset();
+        state.riskBroken = false;
+        state.riskReason = '';
+        pushLog('人工恢复', '已由人工确认解除风控熔断状态', 'ok');
+      } finally {
+        state.resettingRisk = false;
+        renderBar();
+      }
     }
 
     function openPublishPage() {
@@ -1655,12 +1665,13 @@
       const selectedCount = getSelectedEntries().length;
 
       if (state.riskBroken || metrics.broken) {
+        const riskStopHint = '已立即停止所有上传与扫描，严禁自动重试或刷新';
         bar.setBadge(`风控熔断：${state.riskReason || metrics.breakReason}`, 'danger');
         bar.setMidContent(
-          el('span', { className: 'sp-mat-pill danger' }, '已立即停止所有上传与扫描，严禁自动重试或刷新'),
+          el('span', { className: 'sp-mat-pill danger', title: riskStopHint }, riskStopHint),
         );
         bar.setActions(
-          el('button', { className: 'sp-mat-btn danger', onClick: handleManualRiskReset }, '人工处理完成后点击解除'),
+          el('button', { className: 'sp-mat-btn danger', disabled: state.resettingRisk, onClick: handleManualRiskReset }, state.resettingRisk ? '解除中...' : '已完成验证，解除熔断'),
         );
         renderDrawer();
         return;
@@ -1688,23 +1699,32 @@
         bar.setBadge(state.folderCheck.isRoot ? '当前在根目录，禁止直传' : '目录未匹配专属文件夹', 'warn');
       }
 
+      const selectedProd = state.products.find(
+        (p) => String(p.core_id ?? p.coreId ?? '') === state.selectedCoreId,
+      );
+      const selectedProdTitle = selectedProd
+        ? `${selectedProd.model_code || selectedProd.model || state.selectedCoreId} · ${selectedProd.title || state.selectedCoreId}`
+        : '选择商品资料包';
       const selectEl = el(
         'select',
         {
           className: 'sp-mat-select',
+          'aria-label': '选择商品资料包',
+          title: selectedProdTitle,
           disabled: state.uploading || state.scanning,
           onChange: (ev) => loadSelectedPack(ev.target.value),
         },
         el('option', { value: '' }, state.products.length ? '选择已整理资料包...' : '暂无可用商品资料'),
         ...state.products.map((p) => {
           const cid = String(p.core_id ?? p.coreId ?? '');
+          const fullTitle = `${p.model_code || p.model || cid} · ${String(p.title || cid)}`;
           const label = `${p.model_code || p.model || cid} · ${String(p.title || cid).slice(0, 18)}`;
-          return el('option', { value: cid, selected: cid === state.selectedCoreId }, label);
+          return el('option', { value: cid, title: fullTitle, selected: cid === state.selectedCoreId }, label);
         }),
       );
 
       const folderPillText = folderLocked
-        ? `🔒 ${state.lockedFolder}`
+        ? `已锁定: ${state.lockedFolder}`
         : state.folderCheck.ok && detectedFolder
           ? `目录: ${detectedFolder}`
           : (state.folderCheck.isRoot ? '根目录禁传' : `当前: ${state.folderCheck.currentFolder || '未知'}`);
@@ -1787,8 +1807,8 @@
           actionNodes.push(
             el(
               'button',
-              { className: 'sp-mat-btn warn', disabled: state.uploading, onClick: handleEnsureFolder },
-              '进/建夹',
+              { className: 'sp-mat-btn warn', disabled: state.uploading || state.ensuringFolder, onClick: handleEnsureFolder },
+              state.ensuringFolder ? '处理中...' : '进/建夹',
             ),
           );
         }
@@ -1845,6 +1865,7 @@
                 'select',
                 {
                   className: 'sp-mat-select',
+                  'aria-label': '单批上传图片数量',
                   style: { maxWidth: '88px' },
                   title: '单批上传图片数量（视频自动单独 1 个/批）',
                   value: String(state.batchSize),
@@ -1871,11 +1892,13 @@
               '扫描差异',
             ),
           );
+          const filesDrawerActive = bar.isDrawerOpen() && state.drawerTab === 'files';
           actionNodes.push(
             el(
               'button',
               {
-                className: `sp-mat-btn ${bar.isDrawerOpen() && state.drawerTab === 'files' ? 'active' : ''}`,
+                className: `sp-mat-btn ${filesDrawerActive ? 'active' : ''}`,
+                'aria-expanded': filesDrawerActive ? 'true' : 'false',
                 title: '展开文件清单查看差异状态并勾选要上传/重传的素材',
                 onClick: () => openDrawerTab('files', { toggleIfSame: true }),
               },
@@ -1901,11 +1924,13 @@
       }
 
       if (state.pack && !folderLocked && !state.uploading && !state.scanning) {
+        const filesDrawerActive = bar.isDrawerOpen() && state.drawerTab === 'files';
         actionNodes.push(
           el(
             'button',
             {
-              className: `sp-mat-btn ${bar.isDrawerOpen() && state.drawerTab === 'files' ? 'active' : ''}`,
+              className: `sp-mat-btn ${filesDrawerActive ? 'active' : ''}`,
+              'aria-expanded': filesDrawerActive ? 'true' : 'false',
               title: '查看资料包素材清单并预先勾选',
               onClick: () => openDrawerTab('files', { toggleIfSame: true }),
             },
@@ -1949,11 +1974,13 @@
       }
 
       const unreadAlerts = bar.getAlertCount();
+      const logsDrawerActive = bar.isDrawerOpen() && state.drawerTab === 'logs';
       actionNodes.push(
         el(
           'button',
           {
-            className: `sp-mat-btn ${bar.isDrawerOpen() && state.drawerTab === 'logs' ? 'active' : ''}`,
+            className: `sp-mat-btn ${logsDrawerActive ? 'active' : ''}`,
+            'aria-expanded': logsDrawerActive ? 'true' : 'false',
             onClick: () => openDrawerTab('logs', { toggleIfSame: true }),
           },
           '日志',

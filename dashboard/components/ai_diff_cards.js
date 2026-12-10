@@ -12,6 +12,7 @@
  */
 
 import { clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 
 export const CARD_KINDS = Object.freeze({
   ADD: 'ADD',
@@ -952,11 +953,11 @@ export function renderAiDiffCards({
     ).length;
 
     const filterDefs = [
-      { key: 'ALL', label: `全部 (${displayItems.length})` },
-      { key: CARD_KINDS.ADD, label: `🟢 新增` },
-      { key: CARD_KINDS.REPLACE, label: `🔵 替换` },
-      { key: CARD_KINDS.EXCLUDE, label: `🔴 排除` },
-      { key: 'WARNINGS', label: `⚠ 人工/拦截 (${visibleWarningCount})` },
+      { key: 'ALL', content: [`全部 (${displayItems.length})`] },
+      { key: CARD_KINDS.ADD, content: [el('span', { className: 'sp-status-dot is-ok', 'aria-hidden': 'true' }), ' 新增'] },
+      { key: CARD_KINDS.REPLACE, content: [el('span', { className: 'sp-status-dot is-primary', 'aria-hidden': 'true' }), ' 替换'] },
+      { key: CARD_KINDS.EXCLUDE, content: [el('span', { className: 'sp-status-dot is-err', 'aria-hidden': 'true' }), ' 排除'] },
+      { key: 'WARNINGS', content: [svgIcon('alert', { size: 13 }), ` 人工/拦截 (${visibleWarningCount})`] },
     ];
 
     const filteredItems = displayItems.filter((item) => {
@@ -976,7 +977,8 @@ export function renderAiDiffCards({
         el(
           'div',
           { className: 'ai-diff-title' },
-          `✨ AI 规范整理提案确认`,
+          svgIcon('sparkles', { size: 15 }),
+          ' AI 规范整理提案确认',
           proposal?.platform
             ? el('span', { className: 'ai-plat-tag' }, String(proposal.platform).toUpperCase())
             : null,
@@ -1017,7 +1019,7 @@ export function renderAiDiffCards({
                 renderView();
               },
             },
-            f.label,
+            ...f.content,
           ),
         ),
       ),
@@ -1101,7 +1103,9 @@ export function renderAiDiffCards({
                 el(
                   'div',
                   { className: 'ai-card-head-left' },
-                  el('span', { className: `ai-card-pill ${meta.pillClass}` }, meta.pillText),
+                  kind === CARD_KINDS.RULE_BLOCKED
+                    ? el('span', { className: `ai-card-pill ${meta.pillClass}` }, svgIcon('ban', { size: 12 }), ' 规则拦截')
+                    : el('span', { className: `ai-card-pill ${meta.pillClass}` }, meta.pillText),
                   el('span', { className: 'ai-card-title' }, cardTitle),
                   targetPath && targetPath !== cardTitle
                     ? el('span', { className: 'ai-card-path ai-mono' }, targetPath)
@@ -1130,7 +1134,8 @@ export function renderAiDiffCards({
         ? el(
             'div',
             { className: 'ai-bottom-yellow-hint' },
-            `⚠ 图片提示：${imageReviewItems
+            svgIcon('alert', { size: 14 }),
+            ` 图片提示：${imageReviewItems
               .map((item) => item.card?.title || '图片画面可按需在素材库中人工目检')
               .join('；')}（主图默认沿用原始顺序，如需排除水印/买家秀可随时在素材库处理）`,
           )

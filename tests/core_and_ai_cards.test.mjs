@@ -3584,7 +3584,7 @@ test('kb_reader: safe Markdown renderer supports tables/headings/code/lists and 
     ].join('\n');
 
     const rendered = renderSafeMarkdown(md);
-    assert.equal(rendered.findAll((n) => n.tagName === 'H1').length, 1);
+    assert.equal(rendered.findAll((n) => n.tagName === 'H3').length, 1);
     assert.equal(rendered.findAll((n) => n.tagName === 'TABLE').length, 1);
     assert.equal(rendered.findAll((n) => n.tagName === 'LI').length, 2);
     assert.equal(rendered.findAll((n) => n.tagName === 'PRE').length, 1);

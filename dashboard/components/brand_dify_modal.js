@@ -9,6 +9,7 @@
  */
 
 import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import { renderSafeMarkdown } from './kb_reader.js';
 
 function statusTagMeta(syncObj) {
@@ -36,9 +37,10 @@ export function renderBrandDifyModal({
   const backdrop = el('div', {
     className: 'dash-modal-backdrop',
     'data-brand-dify-modal': '1',
+    onKeydown: (e) => handleEscapeKeydown(e),
     onClick: (e) => {
       if (e.target === e.currentTarget && !busy) {
-        onClose?.();
+        requestClose();
       }
     },
   });
@@ -50,6 +52,7 @@ export function renderBrandDifyModal({
   let busy = false;
   let busyLabel = '';
   let notice = null;
+  let confirmRemove = false;
 
   // Partition mode state
   let partitionData = null;
@@ -62,9 +65,51 @@ export function renderBrandDifyModal({
   let docData = null;
   let docNameDraft = '';
   let markdownDraft = '';
+  let cleanDocName = '';
+  let cleanMarkdown = '';
   let aiInstruction = '';
   let showCompare = false;
   let editorTab = 'edit'; // 'edit' | 'preview'
+
+  function hasUnsavedSingleDocEdits() {
+    if (curMode !== 'doc' || !docData) return false;
+    return docNameDraft !== cleanDocName || markdownDraft !== cleanMarkdown;
+  }
+
+  let escapeBound = false;
+  function handleEscapeKeydown(e) {
+    if (!e || e.key !== 'Escape' || e.__brandDifyEscHandled) return;
+    e.__brandDifyEscHandled = true;
+    e.preventDefault?.();
+    requestClose();
+  }
+  function cleanupEscapeListener() {
+    if (escapeBound && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', handleEscapeKeydown);
+      escapeBound = false;
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', handleEscapeKeydown);
+    escapeBound = true;
+  }
+
+  function requestClose() {
+    if (busy) return;
+    if (hasUnsavedSingleDocEdits()) {
+      const confirmFn =
+        typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm.bind(window)
+          : typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function'
+            ? globalThis.confirm.bind(globalThis)
+            : null;
+      if (confirmFn && !confirmFn('当前单篇文档整理稿存在未保存或未上传的改动，确定放弃并关闭吗？')) {
+        return;
+      }
+    }
+    cleanupEscapeListener();
+    onClose?.();
+  }
 
   async function loadPartition() {
     if (typeof onPreviewPartition !== 'function') return;
@@ -90,6 +135,7 @@ export function renderBrandDifyModal({
   async function loadSingleDoc(targetDocId, { useAi = false } = {}) {
     if (typeof onOrganizeDoc !== 'function') return;
     curDocId = targetDocId;
+    confirmRemove = false;
     busy = true;
     busyLabel = useAi ? '正在调用 AI 润色整理品牌文档（不改原件）...' : '正在按 Dify 规范整理文档...';
     notice = null;
@@ -104,6 +150,10 @@ export function renderBrandDifyModal({
       const staged = !useAi ? stagedOverrides.get(targetDocId) : null;
       docNameDraft = staged?.doc_name || res?.doc_name || '';
       markdownDraft = staged?.markdown || res?.organized_markdown || res?.deterministic_markdown || '';
+      if (!useAi) {
+        cleanDocName = docNameDraft;
+        cleanMarkdown = markdownDraft;
+      }
       showCompare = Boolean(useAi && res?.ai?.used_ai);
       if (useAi && res?.ai?.used_ai) {
         notice = {
@@ -274,11 +324,13 @@ export function renderBrandDifyModal({
               type: 'button',
               className: 'dash-btn dash-btn-sm',
               onClick: () => {
+                cleanupEscapeListener();
                 onClose?.();
                 onOpenDifySettings();
               },
             },
-            '⚙️ 去配置 Dify 知识库映射',
+            svgIcon('settings', { size: 14 }),
+            ' 去配置 Dify 知识库映射',
           )
         : null,
     );
@@ -354,7 +406,8 @@ export function renderBrandDifyModal({
                 'data-brand-dify-action': 'ai_polish',
                 onClick: () => void loadSingleDoc(docData.doc_id, { useAi: true }),
               },
-              '✨ AI 润色整理',
+              svgIcon('sparkles', { size: 14 }),
+              ' AI 润色整理',
             ),
           ),
         ),
@@ -366,7 +419,7 @@ export function renderBrandDifyModal({
             el(
               'div',
               { className: 'brand-dify-ai-banner-head' },
-              el('strong', null, `✨ AI 润色建议摘要（模型：${ai.model_used || '已配置模型'}）`),
+              el('strong', null, svgIcon('sparkles', { size: 14 }), ` AI 润色建议摘要（模型：${ai.model_used || '已配置模型'}）`),
               el(
                 'div',
                 { style: { display: 'flex', gap: '6px' } },
@@ -443,7 +496,8 @@ export function renderBrandDifyModal({
                 draw();
               },
             },
-            '📝 编辑最终上传稿',
+            svgIcon('sliders', { size: 13 }),
+            ' 编辑最终上传稿',
           ),
           el(
             'button',
@@ -455,15 +509,17 @@ export function renderBrandDifyModal({
                 draw();
               },
             },
-            '👁 渲染预览',
+            svgIcon('book', { size: 13 }),
+            ' 渲染预览',
           ),
         ),
-        el('span', { className: 'dash-muted', style: { fontSize: '11.5px' } }, '独占一行的 --- 为 Dify 自动分段边界'),
+        el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '独占一行的 --- 为 Dify 自动分段边界'),
       ),
       editorTab === 'edit'
         ? el('textarea', {
             className: 'dash-input kb-md-textarea brand-dify-textarea',
             rows: 14,
+            'aria-label': '最终上传 Markdown 内容',
             'data-brand-dify-input': 'markdown',
             value: markdownDraft,
             onInput: (e) => {
@@ -557,11 +613,19 @@ export function renderBrandDifyModal({
                     el('span', { className: 'dash-meta-badge' }, item.category_label || item.category),
                     el('span', { className: `dash-tag ${tag.cls}` }, tag.label),
                     item.changed_since_sync ? el('span', { className: 'dash-tag tag-warn' }, '内容已更新') : null,
-                    staged ? el('span', { className: 'dash-tag tag-ok' }, staged.usedAi ? '✨ 已 AI 润色待传' : '📝 已手动微调') : null,
+                    staged
+                      ? el(
+                          'span',
+                          { className: 'dash-tag tag-ok' },
+                          staged.usedAi
+                            ? [svgIcon('sparkles', { size: 12 }), ' 已 AI 润色待传']
+                            : [svgIcon('check', { size: 12 }), ' 已手动微调'],
+                        )
+                      : null,
                   ),
                   el(
                     'div',
-                    { className: 'dash-muted dash-mono', style: { fontSize: '11.5px', marginTop: '2px' } },
+                    { className: 'dash-muted dash-mono', style: { fontSize: '12px', marginTop: '2px' } },
                     `${staged?.doc_name || item.doc_name} · ${item.chunk_count} 段 · ${item.char_count} 字`,
                   ),
                 ),
@@ -607,7 +671,7 @@ export function renderBrandDifyModal({
             mediaIdx.requires_public_base_url
               ? el(
                   'div',
-                  { className: 'dash-muted', style: { fontSize: '11.5px', marginTop: '4px', color: '#b45309' } },
+                  { className: 'dash-muted', style: { fontSize: '12px', marginTop: '4px', color: 'var(--sp-warn)' } },
                   '需先在「Dify 配置 → 1. 对外媒体直链域名」保存外链域名后方可同步图片/视频直链索引。',
                 )
               : null,
@@ -617,7 +681,8 @@ export function renderBrandDifyModal({
         ? el(
             'div',
             { className: 'dash-notice info', style: { marginTop: '10px', fontSize: '12px' } },
-            `🔒 已自动隔离 ${denied.length} 篇「仅人工阅读（禁止 AI 访问）」文档，绝不上传 Dify：${denied.map((d) => d.title).join('、')}`,
+            svgIcon('lock', { size: 13 }),
+            ` 已自动隔离 ${denied.length} 篇「仅人工阅读（禁止 AI 访问）」文档，绝不上传 Dify：${denied.map((d) => d.title).join('、')}`,
           )
         : null,
     );
@@ -641,7 +706,13 @@ export function renderBrandDifyModal({
       backdrop,
       el(
         'div',
-        { className: 'dash-modal dash-modal-xl' },
+        {
+          className: 'dash-modal dash-modal-xl',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': titleText,
+          tabindex: '-1',
+        },
         el(
           'div',
           { className: 'dash-modal-header' },
@@ -658,7 +729,7 @@ export function renderBrandDifyModal({
               className: 'dash-modal-close-btn',
               'aria-label': '关闭弹窗',
               disabled: busy,
-              onClick: () => onClose?.(),
+              onClick: () => requestClose(),
             },
             '×',
           ),
@@ -691,6 +762,7 @@ export function renderBrandDifyModal({
                           usedAi: Boolean(docData.ai?.used_ai),
                         });
                       }
+                      confirmRemove = false;
                       curMode = 'partition';
                       notice = { tone: 'info', text: '已暂存本篇整理稿到批量上传清单。' };
                       draw();
@@ -700,17 +772,53 @@ export function renderBrandDifyModal({
                 )
               : null,
             curMode === 'doc' && docData?.dify_sync?.status === 'synced' && typeof onRemoveBrandDoc === 'function'
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-danger dash-btn-sm',
-                    disabled: busy,
-                    'data-brand-dify-action': 'remove',
-                    onClick: () => void handleRemoveSingleDoc(),
-                  },
-                  '从 Dify 移出',
-                )
+              ? confirmRemove
+                ? el(
+                    'div',
+                    { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } },
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-danger dash-btn-sm',
+                        disabled: busy,
+                        'data-brand-dify-action': 'remove_confirm',
+                        onClick: () => {
+                          confirmRemove = false;
+                          void handleRemoveSingleDoc();
+                        },
+                      },
+                      '确认从 Dify 移出？',
+                    ),
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-sm',
+                        disabled: busy,
+                        'data-brand-dify-action': 'remove_cancel',
+                        onClick: () => {
+                          confirmRemove = false;
+                          draw();
+                        },
+                      },
+                      '取消',
+                    ),
+                  )
+                : el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-danger dash-btn-sm',
+                      disabled: busy,
+                      'data-brand-dify-action': 'remove',
+                      onClick: () => {
+                        confirmRemove = true;
+                        draw();
+                      },
+                    },
+                    '从 Dify 移出',
+                  )
               : null,
           ),
           el(
@@ -722,7 +830,7 @@ export function renderBrandDifyModal({
                 type: 'button',
                 className: 'dash-btn',
                 disabled: busy,
-                onClick: () => onClose?.(),
+                onClick: () => requestClose(),
               },
               '关闭',
             ),
@@ -736,7 +844,7 @@ export function renderBrandDifyModal({
                     'data-brand-dify-action': 'upload_single',
                     onClick: () => void handleUploadSingleDoc(),
                   },
-                  busy ? '处理中...' : '⬆ 确认上传至对应 Dify 知识库',
+                  busy ? '处理中...' : [svgIcon('send', { size: 14 }), ' 确认上传至对应 Dify 知识库'],
                 )
               : el(
                   'button',
@@ -747,7 +855,7 @@ export function renderBrandDifyModal({
                     'data-brand-dify-action': 'upload_batch',
                     onClick: () => void handleUploadPartitionBatch(),
                   },
-                  busy ? '上传中...' : '⬆ 上传选中文档至对应 Dify 知识库',
+                  busy ? '上传中...' : [svgIcon('send', { size: 14 }), ' 上传选中文档至对应 Dify 知识库'],
                 ),
           ),
         ),

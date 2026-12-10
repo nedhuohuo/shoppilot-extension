@@ -671,3 +671,120 @@ test('bridge_client: requestJson honors per-call overrides for connectivity test
   });
   assert.deepEqual(seen[2], { url: 'http://127.0.0.1:8000/api/ext/v1/health', token: undefined });
 });
+
+test('bridge_client: subscribeSse supports POST JSON body and incremental SSE events', async () => {
+  const seenReq = [];
+  const encoder = new TextEncoder();
+  const chunks = [
+    encoder.encode('data: {"type":"status","label":"正在调用：searchKnowledgeBase"}\n\n'),
+    encoder.encode('data: {"type":"delta","text":"BCT0212 "}\n\n'),
+    encoder.encode('data: {"type":"done","answer":"BCT0212 国内专供"}\n\n'),
+  ];
+  let idx = 0;
+  const client = createBridgeClient({
+    getConfig: async () => ({ bridgeUrl: 'http://127.0.0.1:8000', bridgeToken: 'tok-sse' }),
+    fetchImpl: async (url, init) => {
+      seenReq.push({ url, method: init.method, headers: init.headers, body: init.body });
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader: () => ({
+            read: async () => (idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true, value: undefined }),
+            releaseLock: () => {},
+          }),
+        },
+      };
+    },
+  });
+  const received = [];
+  await client.subscribeSse('/api/ext/v1/dify/chat/stream', {
+    method: 'POST',
+    body: { query: 'BCT0212' },
+    onEvent: (evt) => received.push(evt.data),
+  });
+  assert.equal(seenReq[0].method, 'POST');
+  assert.equal(seenReq[0].headers['Content-Type'], 'application/json');
+  assert.equal(seenReq[0].headers.Accept, 'text/event-stream');
+  assert.deepEqual(JSON.parse(seenReq[0].body), { query: 'BCT0212' });
+  assert.equal(received.length, 3);
+  assert.equal(received[2].answer, 'BCT0212 国内专供');
+});
+
+test('dify_chat_panel: streams tokens and tool traces via onAskDifyStream', async () => {
+  const dom = installDomShim();
+  try {
+    const store = { conversationId: '', messages: [], sending: false, error: '' };
+    const chatEl = renderDifyChatPanel({
+      chatStore: store,
+      onAskDifyStream: async (payload, { onEvent }) => {
+        assert.equal(payload.query, '查 BCT0212 规格');
+        onEvent({ type: 'status', label: '正在调用：searchKnowledgeBase' });
+        onEvent({ type: 'tool_trace', tool: 'searchKnowledgeBase' });
+        onEvent({ type: 'delta', text: '尺寸 20×6.5×11cm' });
+        onEvent({ type: 'done', conversation_id: 'conv-stream-1', answer: '尺寸 20×6.5×11cm，国内专供。' });
+      },
+    });
+    const input = chatEl.findAll((n) => n.tagName === 'TEXTAREA' || n.tagName === 'INPUT')[0];
+    input.value = '查 BCT0212 规格';
+    const sendBtn = chatEl.findAll((n) => n.tagName === 'BUTTON' && n.textContent === '发送')[0];
+    sendBtn.click();
+    await flushMicrotasks();
+    assert.equal(store.conversationId, 'conv-stream-1');
+    assert.equal(store.messages.length, 2);
+    assert.equal(store.messages[1].content, '尺寸 20×6.5×11cm，国内专供。');
+    assert.match(chatEl.textContent, /品牌知识库实时检索/);
+  } finally {
+    dom.restore();
+  }
+});
+
+test('dify_panel: module 5 saves analytics_mode independently and module 1 exposes scoped OpenAPI & MCP copy buttons', async () => {
+  const dom = installDomShim();
+  const savedPayloads = [];
+  let serverCfg = {
+    base_url: 'https://dify.example.com',
+    public_base_url: 'https://media.example.com',
+    has_dataset_api_key: false,
+    brand_dataset_map: {},
+    global_dataset_id: '',
+    has_chat_app_api_key: false,
+    has_analytics_app_api_key: true,
+    analytics_app_api_key_masked: 'app-...9999',
+    analytics_mode: 'v2_fact_pack',
+    auto_sync_enabled: true,
+  };
+  try {
+    const root = renderDifyConfigSection({
+      brands: [],
+      loadConfig: async () => ({ ...serverCfg }),
+      saveConfig: async (patch) => {
+        savedPayloads.push(patch);
+        serverCfg = { ...serverCfg, ...patch };
+        return { ...serverCfg };
+      },
+      testConnection: async () => ({ ok: true }),
+      syncProducts: async () => ({ synced: 0 }),
+    });
+    await flushMicrotasks();
+
+    // 模块 1 同时暴露 MCP / OpenAPI 全量 / 仅经营 / 仅知识库 4 个快捷复制按钮
+    assert.ok(findOne(root, 'data-dify-action', 'copy_mcp'));
+    assert.ok(findOne(root, 'data-dify-action', 'copy_openapi'));
+    assert.ok(findOne(root, 'data-dify-action', 'copy_openapi_analytics'));
+    assert.ok(findOne(root, 'data-dify-action', 'copy_openapi_kb'));
+
+    // 模块 5 切换 analytics_mode -> v3_agent 无需重填 Key 即可独立保存
+    const modeSel = findOne(root, 'data-dify-input', 'analytics_mode');
+    modeSel.value = 'v3_agent';
+    modeSel.dispatchEvent({ type: 'change' });
+    findOne(root, 'data-dify-save', 'analytics').click();
+    await flushMicrotasks();
+
+    assert.equal(savedPayloads.length, 1);
+    assert.deepEqual(savedPayloads[0], { analytics_mode: 'v3_agent' });
+    assert.match(findOne(root, 'data-dify-module', 'analytics').textContent, /v3 Agent/);
+  } finally {
+    dom.restore();
+  }
+});

@@ -146,6 +146,11 @@ function filterAnalysisItems(items, filterKey) {
   return list;
 }
 
+function ariaSortValue(colKey, activeKey, sortDir = 'desc') {
+  if (activeKey !== colKey) return 'none';
+  return sortDir === 'asc' ? 'ascending' : 'descending';
+}
+
 function kpiCard(title, value, sub, tone = '', badge = '') {
   return el(
     'div',
@@ -413,7 +418,7 @@ function renderOverviewTab(ps, callbacks) {
                 Array.isArray(ps.aiSummary.citations) && ps.aiSummary.citations.length > 0
                   ? el(
                       'div',
-                      { className: 'dash-muted', style: { fontSize: '11.5px' } },
+                      { className: 'dash-muted', style: { fontSize: '12px' } },
                       `已核验 ${ps.aiSummary.citations.length} 项指标（所有数字均由代码计算校验，非模型编造）。`,
                     )
                   : null,
@@ -599,12 +604,12 @@ function renderOverviewTab(ps, callbacks) {
                   'tr',
                   null,
                   el('th', null, '商品 / 编码'),
-                  el('th', { className: 'num' }, '有效实付'),
+                  el('th', { className: 'num', 'aria-sort': ariaSortValue('gross_gmv', ps.sortBy, ps.sortDir) }, '有效实付'),
                   el('th', { className: 'num' }, '净实收'),
-                  el('th', { className: 'num' }, '真实退货率 / 退货额'),
-                  el('th', { className: 'num' }, '推广费 / 费比'),
+                  el('th', { className: 'num', 'aria-sort': ariaSortValue('post_ship_return_rate', ps.sortBy, ps.sortDir) }, '真实退货率 / 退货额'),
+                  el('th', { className: 'num', 'aria-sort': ariaSortValue('promo_cost', ps.sortBy, ps.sortDir) }, '推广费 / 费比'),
                   el('th', { className: 'num' }, '采购 / 运费 / 扣点'),
-                  el('th', { className: 'num' }, '估算净利 / 保本ROI'),
+                  el('th', { className: 'num', 'aria-sort': ariaSortValue('estimated_profit', ps.sortBy, ps.sortDir) }, '估算净利 / 保本ROI'),
                   el('th', null, '操作'),
                 ),
               ),
@@ -658,6 +663,11 @@ function renderSalesTab(ps, callbacks) {
           subTab,
           (k) => callbacks.onSubTabChange?.('sales', k),
           '销售情况二级视角',
+        ),
+        el(
+          'span',
+          { className: 'dash-muted' },
+          '只读载入本地推广日报快照，定位花费异常与调整建议',
         ),
       ),
       renderPromoDiagnosticsTab(ps, callbacks),
@@ -768,10 +778,10 @@ function renderSalesTab(ps, callbacks) {
                 'tr',
                 null,
                 el('th', null, '商品 / 编码'),
-                el('th', { className: 'num' }, '有效实付 / 单量'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('gross_gmv', salesSortBy, ps.sortDir) }, '有效实付 / 单量'),
                 el('th', { className: 'num' }, '净实收 / 净件数'),
-                el('th', { className: 'num' }, '推广费 / ROI / 费比'),
-                el('th', { className: 'num' }, '估算净利 / 保本ROI'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('promo_cost', salesSortBy, ps.sortDir) }, '推广费 / ROI / 费比'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('estimated_profit', salesSortBy, ps.sortDir) }, '估算净利 / 保本ROI'),
                 el('th', null, '操作'),
               ),
             ),
@@ -845,6 +855,41 @@ function renderSalesTab(ps, callbacks) {
       : el('div', { className: 'dash-muted profit-empty' }, '该日期区间内暂无商品销售数据'),
   );
 
+  const salesSubBar = el(
+    'div',
+    { className: 'profit-sub-bar' },
+    renderSubSegmentedNav(
+      [
+        ['items', '按商品销售'],
+        ['region', '按省市区分布'],
+        ['promo', '推广日报诊断'],
+      ],
+      subTab,
+      (k) => callbacks.onSubTabChange?.('sales', k),
+      '销售情况二级视角',
+    ),
+    el(
+      'span',
+      { className: 'dash-muted' },
+      subTab === 'region' ? '省 → 市 → 区销售分布下钻与热销主品排行' : '聚焦有效成交、推广费比与单品 ROI',
+    ),
+  );
+
+  if (subTab === 'region') {
+    return el(
+      'div',
+      { className: 'profit-section-stack', 'data-panel': 'sales-tab' },
+      ps.completeness
+        ? renderCompletenessBanner(ps.completeness, {
+            onFixGap: callbacks.onFixGap || ((g) => callbacks.onTabChange(g.action_source_id === 'costs' ? 'costs' : 'import')),
+            onApplyOverlapRange: callbacks.onApplyOverlapRange || null,
+          })
+        : null,
+      salesSubBar,
+      renderRegionAnalyticsTab(ps, callbacks, { focusMode: 'sales' }),
+    );
+  }
+
   return el(
     'div',
     { className: 'profit-section-stack', 'data-panel': 'sales-tab' },
@@ -855,26 +900,8 @@ function renderSalesTab(ps, callbacks) {
         })
       : null,
     kpiStrip,
-    el(
-      'div',
-      { className: 'profit-sub-bar' },
-      renderSubSegmentedNav(
-        [
-          ['items', '按商品销售'],
-          ['region', '按省市区分布'],
-          ['promo', '推广日报诊断'],
-        ],
-        subTab,
-        (k) => callbacks.onSubTabChange?.('sales', k),
-        '销售情况二级视角',
-      ),
-      el(
-        'span',
-        { className: 'dash-muted' },
-        subTab === 'region' ? '省 → 市 → 区销售分布下钻与热销主品排行' : '聚焦有效成交、推广费比与单品 ROI',
-      ),
-    ),
-    subTab === 'region' ? renderRegionAnalyticsTab(ps, callbacks, { focusMode: 'sales' }) : salesItemsCard,
+    salesSubBar,
+    salesItemsCard,
   );
 }
 
@@ -1057,10 +1084,10 @@ function renderAftersalesTab(ps, callbacks) {
                 'tr',
                 null,
                 el('th', null, '商品 / 编码'),
-                el('th', { className: 'num' }, '发货后真实退货'),
-                el('th', { className: 'num' }, '退货金额'),
-                el('th', { className: 'num' }, '发货前秒退'),
-                el('th', { className: 'num' }, '有效单 / 实付'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('post_ship_return_rate', curSortBy, curSortDir) }, '发货后真实退货'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('post_ship_return_amount', curSortBy, curSortDir) }, '退货金额'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('pre_ship_refund_rate', curSortBy, curSortDir) }, '发货前秒退'),
+                el('th', { className: 'num', 'aria-sort': ariaSortValue('gross_gmv', curSortBy, curSortDir) }, '有效单 / 实付'),
                 el('th', { className: 'num' }, '退货运费损 / 净利'),
               ),
             ),
@@ -1125,6 +1152,53 @@ function renderAftersalesTab(ps, callbacks) {
       : el('div', { className: 'dash-muted profit-empty' }, '当前筛选条件下无匹配商品'),
   );
 
+  const aftersalesSubBar = el(
+    'div',
+    { className: 'profit-sub-bar' },
+    renderSubSegmentedNav(
+      [
+        ['items', '按商品退货'],
+        ['region', '按省市区退货'],
+      ],
+      subTab,
+      (k) => callbacks.onSubTabChange?.('aftersales', k),
+      '售后情况二级视角',
+    ),
+    el(
+      'span',
+      { className: 'dash-muted' },
+      subTab === 'region' ? '省 → 市 → 区退货率预警、秒退率与高频原因下钻' : '聚焦发货后真实退货、秒退异常与货损治理',
+    ),
+  );
+
+  if (subTab === 'region') {
+    const compactReasonsStrip = topReasons.length
+      ? el(
+          'div',
+          { className: 'dash-card profit-reasons-card' },
+          el('span', { className: 'profit-reasons-label' }, '主要退货原因分布：'),
+          ...topReasons.slice(0, 6).map((r) => {
+            const share = totalReasonCount > 0 ? Number(r.count || 0) / totalReasonCount : 0;
+            return el('span', { className: 'profit-reason-chip' }, `${r.reason} (${r.count} · ${fmtPct(share)})`);
+          }),
+        )
+      : null;
+
+    return el(
+      'div',
+      { className: 'profit-section-stack', 'data-panel': 'aftersales-tab' },
+      ps.completeness
+        ? renderCompletenessBanner(ps.completeness, {
+            onFixGap: callbacks.onFixGap || ((g) => callbacks.onTabChange(g.action_source_id === 'costs' ? 'costs' : 'import')),
+            onApplyOverlapRange: callbacks.onApplyOverlapRange || null,
+          })
+        : null,
+      aftersalesSubBar,
+      compactReasonsStrip,
+      renderRegionAnalyticsTab(ps, callbacks, { focusMode: 'aftersales' }),
+    );
+  }
+
   return el(
     'div',
     { className: 'profit-section-stack', 'data-panel': 'aftersales-tab' },
@@ -1136,25 +1210,8 @@ function renderAftersalesTab(ps, callbacks) {
       : null,
     kpiStrip,
     reasonsCard,
-    el(
-      'div',
-      { className: 'profit-sub-bar' },
-      renderSubSegmentedNav(
-        [
-          ['items', '按商品退货'],
-          ['region', '按省市区退货'],
-        ],
-        subTab,
-        (k) => callbacks.onSubTabChange?.('aftersales', k),
-        '售后情况二级视角',
-      ),
-      el(
-        'span',
-        { className: 'dash-muted' },
-        subTab === 'region' ? '省 → 市 → 区退货率预警、秒退率与高频原因下钻' : '聚焦发货后真实退货、秒退异常与货损治理',
-      ),
-    ),
-    subTab === 'region' ? renderRegionAnalyticsTab(ps, callbacks, { focusMode: 'aftersales' }) : aftersalesItemsCard,
+    aftersalesSubBar,
+    aftersalesItemsCard,
   );
 }
 
@@ -1216,6 +1273,7 @@ function renderImportTab(ps, callbacks) {
           ? el('input', {
               type: 'text',
               className: 'dash-input',
+              'aria-label': '新建或归属店铺名称',
               placeholder: '输入店铺名（与推广采集店铺名保持一致）',
               value: ps.importShopName || '',
               onInput: (e) => callbacks.onImportFieldChange({ importShopName: e.target.value }),
@@ -1340,33 +1398,37 @@ function renderImportTab(ps, callbacks) {
       el('div', { className: 'profit-card-title' }, '最近导入记录'),
       imports.length
         ? el(
-            'table',
-            { className: 'dash-table profit-table' },
+            'div',
+            { className: 'profit-table-wrap' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table profit-table' },
               el(
-                'tr',
+                'thead',
                 null,
-                el('th', null, '时间'),
-                el('th', null, '类型'),
-                el('th', null, '文件名'),
-                el('th', null, '日期区间'),
-                el('th', { className: 'num' }, '新增 / 更新'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...imports.map((imp) =>
                 el(
                   'tr',
                   null,
-                  el('td', { className: 'dash-mono' }, String(imp.imported_at || '').slice(0, 16).replace('T', ' ')),
-                  el('td', null, imp.kind === 'orders' ? '订单明细' : '售后退款'),
-                  el('td', null, imp.filename || '-'),
-                  el('td', { className: 'dash-mono' }, imp.date_start ? `${imp.date_start} ~ ${imp.date_end}` : '-'),
-                  el('td', { className: 'num' }, `+${imp.inserted} / 更新 ${imp.updated}`),
+                  el('th', null, '时间'),
+                  el('th', null, '类型'),
+                  el('th', null, '文件名'),
+                  el('th', null, '日期区间'),
+                  el('th', { className: 'num' }, '新增 / 更新'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...imports.map((imp) =>
+                  el(
+                    'tr',
+                    null,
+                    el('td', { className: 'dash-mono' }, String(imp.imported_at || '').slice(0, 16).replace('T', ' ')),
+                    el('td', null, imp.kind === 'orders' ? '订单明细' : '售后退款'),
+                    el('td', null, imp.filename || '-'),
+                    el('td', { className: 'dash-mono' }, imp.date_start ? `${imp.date_start} ~ ${imp.date_end}` : '-'),
+                    el('td', { className: 'num' }, `+${imp.inserted} / 更新 ${imp.updated}`),
+                  ),
                 ),
               ),
             ),
@@ -2043,49 +2105,53 @@ function renderCostsTab(ps, callbacks) {
       el('div', { className: 'profit-card-title' }, `已配置的商品 / SKU 成本（${costs.length} 项）`),
       costs.length
         ? el(
-            'table',
-            { className: 'dash-table profit-table' },
+            'div',
+            { className: 'profit-table-wrap' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table profit-table' },
               el(
-                'tr',
+                'thead',
                 null,
-                el('th', null, '成本键'),
-                el('th', null, '名称'),
-                el('th', { className: 'num' }, '采购成本'),
-                el('th', { className: 'num' }, '快递覆写'),
-                el('th', { className: 'num' }, '扣点覆写'),
-                el('th', null, '操作'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...costs.map((c) =>
                 el(
                   'tr',
                   null,
-                  el('td', { className: 'dash-mono' }, c.cost_key),
-                  el('td', null, c.label || '-'),
-                  el('td', { className: 'num' }, fmtMoney(c.unit_cost)),
-                  el('td', { className: 'num' }, c.shipping_cost !== null && c.shipping_cost !== undefined ? fmtMoney(c.shipping_cost) : '继承默认'),
-                  el('td', { className: 'num' }, c.platform_fee_rate !== null && c.platform_fee_rate !== undefined ? fmtPct(c.platform_fee_rate) : '继承默认'),
+                  el('th', null, '成本键'),
+                  el('th', null, '名称'),
+                  el('th', { className: 'num' }, '采购成本'),
+                  el('th', { className: 'num' }, '快递覆写'),
+                  el('th', { className: 'num' }, '扣点覆写'),
+                  el('th', null, '操作'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...costs.map((c) =>
                   el(
-                    'td',
+                    'tr',
                     null,
+                    el('td', { className: 'dash-mono' }, c.cost_key),
+                    el('td', null, c.label || '-'),
+                    el('td', { className: 'num' }, fmtMoney(c.unit_cost)),
+                    el('td', { className: 'num' }, c.shipping_cost !== null && c.shipping_cost !== undefined ? fmtMoney(c.shipping_cost) : '继承默认'),
+                    el('td', { className: 'num' }, c.platform_fee_rate !== null && c.platform_fee_rate !== undefined ? fmtPct(c.platform_fee_rate) : '继承默认'),
                     el(
-                      'div',
-                      { className: 'profit-form-row' },
+                      'td',
+                      null,
                       el(
-                        'button',
-                        { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onEditExistingCost(c) },
-                        '编辑',
-                      ),
-                      el(
-                        'button',
-                        { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onDeleteCost(c.cost_key) },
-                        '删除',
+                        'div',
+                        { className: 'profit-form-row' },
+                        el(
+                          'button',
+                          { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onEditExistingCost(c) },
+                          '编辑',
+                        ),
+                        el(
+                          'button',
+                          { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => callbacks.onDeleteCost(c.cost_key) },
+                          '删除',
+                        ),
                       ),
                     ),
                   ),
@@ -2151,6 +2217,7 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
   const hasGapDot = ps.completeness?.level === 'severe' || ps.completeness?.level === 'partial';
   const normalizedTab =
     ps.tab === 'region' ? 'sales' : ps.tab === 'promo' ? 'sales' : ps.tab || 'overview';
+  const isToolTab = ps.tab === 'import' || ps.tab === 'costs';
 
   return el(
     'main',
@@ -2164,7 +2231,7 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
         el(
           'div',
           { className: 'profit-header-brand' },
-          el('h1', { className: 'dash-title' }, '经营驾驶舱 · 利润与退货'),
+          el('h1', { className: 'dash-page-title' }, '经营驾驶舱 · 利润与退货'),
           el('div', { className: 'dash-muted' }, '按总体经营、销售分布与售后退货分级看盘，省市区数据随业务视角按需下钻'),
         ),
         el(
@@ -2223,9 +2290,11 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
       ? el('div', { className: `profit-banner ${ps.notice.tone === 'err' ? 'err' : 'ok'}` }, ps.notice.text)
       : null,
     ps.error ? el('div', { className: 'profit-banner err' }, ps.error) : null,
-    el(
-      'div',
-      { className: 'dash-card profit-toolbar profit-toolbar-v2' },
+    isToolTab
+      ? null
+      : el(
+          'div',
+          { className: 'dash-card profit-toolbar-v2' },
       el(
         'div',
         { className: 'profit-toolbar-main' },
@@ -2389,7 +2458,7 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
           : null,
       ),
     ),
-    mergeGroup && ps.mergeOpen && callbacks.onMergeShops
+    !isToolTab && mergeGroup && ps.mergeOpen && callbacks.onMergeShops
       ? el(
           'div',
           { className: 'dash-card profit-merge-card', 'data-panel': 'shop-merge' },

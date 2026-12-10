@@ -9,8 +9,8 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: none;
-  box-shadow: var(--sp-focus-ring);
+  outline: 2px solid var(--sp-primary);
+  outline-offset: 2px;
 }
 
 .sp-icon {
@@ -136,6 +136,7 @@ textarea:focus-visible,
 }
 
 .dam-lightbox-backdrop,
+.media-lb-backdrop,
 .media-lightbox-backdrop {
   z-index: var(--sp-z-lightbox);
 }
@@ -188,9 +189,8 @@ textarea:focus-visible,
   background: var(--sp-bg);
   border: 1px solid var(--sp-border-soft);
   border-radius: var(--sp-radius-md);
-  position: sticky;
-  top: 0;
-  z-index: var(--sp-z-sticky);
+  position: static;
+  z-index: auto;
 }
 
 .sp-tab-btn {

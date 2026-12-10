@@ -9,6 +9,7 @@
 
 import { KB_CATEGORIES } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import { openMediaLightbox } from './media_lightbox.js';
 
 export const DOC_TYPE_META = Object.freeze({
@@ -173,11 +174,11 @@ export function renderSafeMarkdown(markdownText) {
       continue;
     }
 
-    // 2. ATX 标题 (# ~ ####)
+    // 2. ATX 标题 (# ~ ####) 映射为 h3 ~ h6，避免与页面 h1 与阅读器标题 h2 冲突
     const headingMatch = trimmed.match(/^(#{1,4})\s+(.+?)\s*#*\s*$/);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const tag = `h${level}`;
+      const tag = `h${Math.min(6, level + 2)}`;
       container.append(el(tag, { className: `kb-md-h${level}` }, ...parseInlineNodes(headingMatch[2])));
       i += 1;
       continue;
@@ -341,7 +342,7 @@ export function renderKbReader({
               onQuickCreateMd
                 ? el(
                     'button',
-                    { type: 'button', className: 'dash-btn dash-btn-primary dash-btn-sm', onClick: () => onQuickCreateMd() },
+                    { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onQuickCreateMd() },
                     '＋ 新建 Markdown',
                   )
                 : null,
@@ -349,7 +350,8 @@ export function renderKbReader({
                 ? el(
                     'button',
                     { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onQuickUploadFile() },
-                    '⬆ 上传 PDF / Word / Excel / 图片',
+                    svgIcon('send', { size: 13 }),
+                    ' 上传 PDF / Word / Excel / 图片',
                   )
                 : null,
             )
@@ -362,6 +364,8 @@ export function renderKbReader({
   let activeTab = highlightChunkId ? 'chunks' : 'content'; // 'content' | 'chunks' | 'revisions'
   let editMode = null; // null | 'content' | 'meta' | 'move'
   let busy = false;
+  let actionBusy = ''; // '' | 'restore' | 'purge' | 'trash'
+  let confirmPurge = false;
   let readerNotice = null;
   let previewFileUrl = '';
   let previewFileLoading = false;
@@ -522,7 +526,7 @@ export function renderKbReader({
   }
 
   async function handleMove() {
-    if (busy || !onMoveDoc || moveTargetPartitionId === doc.partition_id) return;
+    if (busy || actionBusy || !onMoveDoc || moveTargetPartitionId === doc.partition_id) return;
     busy = true;
     readerNotice = null;
     draw();
@@ -532,6 +536,53 @@ export function renderKbReader({
     } catch (err) {
       readerNotice = { tone: 'err', text: `移动分区失败：${err?.message || err}` };
       busy = false;
+      draw();
+    }
+  }
+
+  async function handleRestoreDoc() {
+    if (busy || actionBusy || !onRestoreDoc) return;
+    actionBusy = 'restore';
+    confirmPurge = false;
+    readerNotice = null;
+    draw();
+    try {
+      await onRestoreDoc(doc.doc_id);
+    } catch (err) {
+      readerNotice = { tone: 'err', text: `恢复文档失败：${err?.message || err}` };
+    } finally {
+      actionBusy = '';
+      draw();
+    }
+  }
+
+  async function handlePurgeDoc() {
+    if (busy || actionBusy || !onPurgeDoc) return;
+    actionBusy = 'purge';
+    confirmPurge = false;
+    readerNotice = null;
+    draw();
+    try {
+      await onPurgeDoc(doc.doc_id);
+    } catch (err) {
+      readerNotice = { tone: 'err', text: `彻底删除失败：${err?.message || err}` };
+    } finally {
+      actionBusy = '';
+      draw();
+    }
+  }
+
+  async function handleTrashDoc() {
+    if (busy || actionBusy || !onTrashDoc) return;
+    actionBusy = 'trash';
+    readerNotice = null;
+    draw();
+    try {
+      await onTrashDoc(doc.doc_id);
+    } catch (err) {
+      readerNotice = { tone: 'err', text: `移入回收站失败：${err?.message || err}` };
+    } finally {
+      actionBusy = '';
       draw();
     }
   }
@@ -560,7 +611,16 @@ export function renderKbReader({
           src: previewFileUrl,
           alt: doc.title,
           className: 'kb-image-preview',
+          role: 'button',
+          tabindex: '0',
+          'aria-label': `放大查看 ${doc.title}`,
           onClick: () => openMediaLightbox({ src: previewFileUrl, title: doc.title }),
+          onKeydown: (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault?.();
+              openMediaLightbox({ src: previewFileUrl, title: doc.title });
+            }
+          },
         }),
         el('div', { className: 'dash-muted', style: { fontSize: '12px', marginTop: '8px' } }, '点击图片可全屏放大查看'),
       );
@@ -687,7 +747,7 @@ export function renderKbReader({
               el('span', { className: 'dash-tag dash-mono' }, `r${r.rev}`),
               isCurrent ? el('span', { className: 'kb-hit-badge' }, '当前版本') : null,
               el('strong', { style: { fontSize: '13px' } }, r.orig_filename || `${doc.title}`),
-              el('span', { className: 'dash-muted dash-mono', style: { fontSize: '11px' } }, formatFileSize(r.size_bytes)),
+              el('span', { className: 'dash-muted dash-mono', style: { fontSize: '12px' } }, formatFileSize(r.size_bytes)),
             ),
             el(
               'div',
@@ -742,6 +802,7 @@ export function renderKbReader({
 
   function draw() {
     const writablePartitions = (Array.isArray(partitions) ? partitions : []).filter((p) => !p.read_only);
+    const anyBusy = Boolean(busy || actionBusy);
 
     replaceChildrenStable(
       wrap,
@@ -769,7 +830,9 @@ export function renderKbReader({
               title: '点击切换是否允许 AI 问答与助手访问本篇文档',
               onClick: () => void handleToggleAiAccess(),
             },
-            doc.ai_access === 'allow' ? '🤖 AI 可访问' : '🔒 仅人工阅读（禁止 AI）',
+            doc.ai_access === 'allow'
+              ? [svgIcon('sparkles', { size: 13 }), ' AI 可访问']
+              : [svgIcon('lock', { size: 13 }), ' 仅人工阅读（禁止 AI）'],
           ),
           el(
             'span',
@@ -803,30 +866,61 @@ export function renderKbReader({
               el('span', null, '此文档位于回收站中，已从检索与 AI 访问中排除。'),
               el(
                 'div',
-                { style: { display: 'flex', gap: '8px' } },
+                { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
                 onRestoreDoc
                   ? el(
                       'button',
                       {
                         type: 'button',
                         className: 'dash-btn dash-btn-primary dash-btn-sm',
-                        disabled: busy,
-                        onClick: () => void onRestoreDoc(doc.doc_id),
+                        disabled: anyBusy,
+                        onClick: () => void handleRestoreDoc(),
                       },
-                      '恢复文档',
+                      actionBusy === 'restore' ? '恢复中...' : '恢复文档',
                     )
                   : null,
                 onPurgeDoc
-                  ? el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-danger dash-btn-sm',
-                        disabled: busy,
-                        onClick: () => void onPurgeDoc(doc.doc_id),
-                      },
-                      '彻底删除（清除原件）',
-                    )
+                  ? confirmPurge
+                    ? el(
+                        'div',
+                        { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } },
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-danger dash-btn-sm',
+                            disabled: anyBusy,
+                            onClick: () => void handlePurgeDoc(),
+                          },
+                          actionBusy === 'purge' ? '删除中...' : '确认彻底删除？',
+                        ),
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm',
+                            disabled: anyBusy,
+                            onClick: () => {
+                              confirmPurge = false;
+                              draw();
+                            },
+                          },
+                          '取消',
+                        ),
+                      )
+                    : el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-danger dash-btn-sm',
+                          disabled: anyBusy,
+                          onClick: () => {
+                            confirmPurge = true;
+                            draw();
+                          },
+                        },
+                        actionBusy === 'purge' ? '删除中...' : '彻底删除（清除原件）',
+                      )
                   : null,
               ),
             )
@@ -884,7 +978,7 @@ export function renderKbReader({
                       'button',
                       {
                         type: 'button',
-                        className: 'dash-btn dash-btn-primary dash-btn-sm',
+                        className: 'dash-btn dash-btn-sm',
                         disabled: busy || doc.ai_access === 'deny',
                         'data-kb-action': 'organize_dify_doc',
                         title:
@@ -893,14 +987,16 @@ export function renderKbReader({
                             : '单独整理本篇品牌/通用文档（支持规则分段 + AI 润色对比）并上传至对应 Dify 知识库',
                         onClick: () => onOrganizeDify(doc),
                       },
-                      doc.dify_sync?.status === 'synced' ? '📦 重新整理并更新 Dify' : '📦 整理并上传 Dify',
+                      svgIcon('box', { size: 13 }),
+                      doc.dify_sync?.status === 'synced' ? ' 重新整理并更新 Dify' : ' 整理并上传 Dify',
                     )
                   : null,
                 !isReadOnly && (docType === 'markdown' || docType === 'text') && onUpdateDoc
                   ? el(
                       'button',
                       { type: 'button', className: 'dash-btn dash-btn-sm', disabled: busy, onClick: startEditContent },
-                      '✏️ 编辑正文',
+                      svgIcon('sliders', { size: 13 }),
+                      ' 编辑正文',
                     )
                   : null,
                 !isReadOnly && onUpdateDoc
@@ -919,7 +1015,8 @@ export function renderKbReader({
                         disabled: busy,
                         onClick: () => onOpenUploadRevision(doc),
                       },
-                      '⬆ 上传新修订',
+                      svgIcon('send', { size: 13 }),
+                      ' 上传新修订',
                     )
                   : null,
                 onMoveDoc && writablePartitions.length > 1
@@ -947,7 +1044,8 @@ export function renderKbReader({
                         disabled: busy,
                         onClick: () => void triggerDownload(viewingRev),
                       },
-                      '⬇ 下载原件',
+                      svgIcon('download', { size: 13 }),
+                      ' 下载原件',
                     )
                   : null,
                 onTrashDoc
@@ -956,10 +1054,10 @@ export function renderKbReader({
                       {
                         type: 'button',
                         className: 'dash-btn dash-btn-danger-soft dash-btn-sm',
-                        disabled: busy,
-                        onClick: () => void onTrashDoc(doc.doc_id),
+                        disabled: anyBusy,
+                        onClick: () => void handleTrashDoc(),
                       },
-                      '移入回收站',
+                      actionBusy === 'trash' ? '移入中...' : '移入回收站',
                     )
                   : null,
               ),
@@ -978,6 +1076,7 @@ export function renderKbReader({
                 'select',
                 {
                   className: 'dash-select',
+                  'aria-label': '选择目标知识分区',
                   onChange: (e) => {
                     moveTargetPartitionId = e.target.value;
                   },

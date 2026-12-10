@@ -14,6 +14,7 @@
 
 import { PLATFORM_URLS } from '../../shared/protocol.js';
 import { appendChildren, clearNode, el, withScrollPreservation } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import {
   TB_VIDEO_FOLDER_MAX_LEN,
   isVideoAssetItem,
@@ -284,6 +285,15 @@ export function renderPlatformPacks({
   }
   let activePlatform = PLATFORM_ORDER.includes(initialPlatform) ? initialPlatform : 'pdd';
   let mode = initialMode === 'edit' ? 'edit' : 'view';
+
+  function confirmDiscardUnsaved() {
+    const hasUnsaved = Boolean(infoDirty || activeSkuIsDirty());
+    if (!hasUnsaved) return true;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      return window.confirm('当前编辑页有未保存的修改，切换或返回将丢失未保存内容。确认放弃修改吗？');
+    }
+    return true;
+  }
 
   function switchMode(nextMode, targetPlat = activePlatform, { notice: nextNotice = null } = {}) {
     const cleanMode = nextMode === 'edit' ? 'edit' : 'view';
@@ -1444,7 +1454,7 @@ export function renderPlatformPacks({
           { className: 'packs-media-head' },
           el('strong', null, `${title} (${items.length})`),
           subtitle ? el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, subtitle) : null,
-          el('span', { className: 'dash-muted', style: { fontSize: '11px' } }, '· 点击图片可放大查看'),
+          el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '· 点击图片可放大查看'),
         ),
         el(
           'div',
@@ -1469,17 +1479,27 @@ export function renderPlatformPacks({
                 loadLocalMediaUrl,
               });
             }
+            const openThumbLightbox = () =>
+              openMediaLightbox({
+                items: lbItems,
+                startIndex: idx,
+                loadLocalMediaUrl,
+              });
             return el(
               'div',
               {
                 className: `packs-thumb-card is-zoomable ${tooSmall ? 'is-warn' : ''}`,
+                role: 'button',
+                tabindex: '0',
+                'aria-label': `放大查看 ${asset.filename || `${title} #${idx + 1}`}`,
                 title: '点击放大查看',
-                onClick: () =>
-                  openMediaLightbox({
-                    items: lbItems,
-                    startIndex: idx,
-                    loadLocalMediaUrl,
-                  }),
+                onClick: openThumbLightbox,
+                onKeydown: (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault?.();
+                    openThumbLightbox();
+                  }
+                },
               },
               el(
                 'div',
@@ -1711,23 +1731,32 @@ export function renderPlatformPacks({
       const skuImgNode =
         row.imgUrl || row.imgSha256
           ? (() => {
+              const openSkuThumbLightbox = () => {
+                const lbIdx = skuLightboxItems.findIndex(
+                  (it) =>
+                    (row.imgSha256 && it.sha256 === row.imgSha256) ||
+                    (row.imgUrl && it.url === row.imgUrl),
+                );
+                openMediaLightbox({
+                  items: skuLightboxItems,
+                  startIndex: lbIdx >= 0 ? lbIdx : 0,
+                  loadLocalMediaUrl,
+                });
+              };
               const img = el('img', {
                 ...(row.imgUrl ? { src: row.imgUrl } : {}),
                 alt: row.spec,
                 title: '点击放大查看 SKU 图',
                 className: 'packs-sku-thumb is-zoomable',
+                role: 'button',
+                tabindex: '0',
                 loading: 'lazy',
-                onClick: () => {
-                  const lbIdx = skuLightboxItems.findIndex(
-                    (it) =>
-                      (row.imgSha256 && it.sha256 === row.imgSha256) ||
-                      (row.imgUrl && it.url === row.imgUrl),
-                  );
-                  openMediaLightbox({
-                    items: skuLightboxItems,
-                    startIndex: lbIdx >= 0 ? lbIdx : 0,
-                    loadLocalMediaUrl,
-                  });
+                onClick: openSkuThumbLightbox,
+                onKeydown: (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault?.();
+                    openSkuThumbLightbox();
+                  }
                 },
               });
               attachLocalMediaFallback(img, {
@@ -1748,10 +1777,10 @@ export function renderPlatformPacks({
           { className: 'ai-sku-spec-cell' },
           specNameEl,
           row.display_name && row.display_name !== row.spec
-            ? el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, `原规格：${row.spec}`)
+            ? el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, `原规格：${row.spec}`)
             : null,
           specLenWarnEl,
-          row.imgDim ? el('div', { className: 'dash-muted dash-mono', style: { fontSize: '11px' } }, row.imgDim) : null,
+          row.imgDim ? el('div', { className: 'dash-muted dash-mono', style: { fontSize: '12px' } }, row.imgDim) : null,
         ),
         el(
           'td',
@@ -2254,17 +2283,27 @@ export function renderPlatformPacks({
                     loadLocalMediaUrl,
                   });
                 }
+                const openDetailLightbox = () =>
+                  openMediaLightbox({
+                    items: detailLbItems,
+                    startIndex: idx,
+                    loadLocalMediaUrl,
+                  });
                 return el(
                   'div',
                   {
                     className: 'packs-thumb-card is-zoomable',
+                    role: 'button',
+                    tabindex: '0',
+                    'aria-label': `放大查看 ${asset.filename || `详情图 #${idx + 1}`}`,
                     title: '点击放大查看',
-                    onClick: () =>
-                      openMediaLightbox({
-                        items: detailLbItems,
-                        startIndex: idx,
-                        loadLocalMediaUrl,
-                      }),
+                    onClick: openDetailLightbox,
+                    onKeydown: (e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault?.();
+                        openDetailLightbox();
+                      }
+                    },
                   },
                   el(
                     'div',
@@ -2329,78 +2368,82 @@ export function renderPlatformPacks({
             `暂无 ${platInfo.label} 上传记录。在素材空间上传素材，或在发布页执行填充 / 记录草稿回执后，系统会自动记录上传时间与目录。`,
           )
         : el(
-            'table',
-            { className: 'dash-table dash-table-compact packs-uploads-table' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table dash-table-compact packs-uploads-table' },
               el(
-                'tr',
+                'thead',
                 null,
-                el('th', null, '上传时间'),
-                el('th', null, '操作类型'),
-                el('th', null, '店铺 / 目录'),
-                el('th', null, '资料时效'),
-                el('th', null, '数量 / 摘要'),
-                el('th', null, '状态'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...visibleList.map((rec) => {
-                const typeLabel = rec.upload_type_label || UPLOAD_TYPE_LABELS[rec.upload_type] || rec.upload_type || '上传';
-                const statusMeta = UPLOAD_STATUS_META[rec.status] || {
-                  label: rec.status_label || rec.status || '已完成',
-                  cls: 'tag-ok',
-                };
-                const shopText = rec.shop_name || rec.shop_id || '';
-                const folderText = rec.folder_name || '';
-                const locText = [shopText, folderText].filter(Boolean).join(' · ') || '—';
-                const recRev = Number(rec.core_revision || 0);
-                const versionText =
-                  recRev > 0 && currentCoreRev > 0
-                    ? recRev >= currentCoreRev
-                      ? '当前资料'
-                      : '旧版资料'
-                    : '—';
-                const versionTitle =
-                  recRev > 0 && currentCoreRev > 0
-                    ? recRev >= currentCoreRev
-                      ? '本次上传时原始资料与当前一致'
-                      : '本次上传后原始资料已有新改动'
-                    : '';
-                const countText =
-                  rec.summary ||
-                  (rec.total_count > 0
-                    ? `${rec.uploaded_count}/${rec.total_count} 项${rec.failed_count > 0 ? `（失败 ${rec.failed_count}）` : ''}`
-                    : '—');
-                return el(
+                el(
                   'tr',
                   null,
-                  el('td', { className: 'dash-mono dash-muted' }, formatUploadTime(rec.created_at)),
-                  el(
-                    'td',
+                  el('th', null, '上传时间'),
+                  el('th', null, '操作类型'),
+                  el('th', null, '店铺 / 目录'),
+                  el('th', null, '资料时效'),
+                  el('th', null, '数量 / 摘要'),
+                  el('th', null, '状态'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...visibleList.map((rec) => {
+                  const typeLabel = rec.upload_type_label || UPLOAD_TYPE_LABELS[rec.upload_type] || rec.upload_type || '上传';
+                  const statusMeta = UPLOAD_STATUS_META[rec.status] || {
+                    label: rec.status_label || rec.status || '已完成',
+                    cls: 'tag-ok',
+                  };
+                  const shopText = rec.shop_name || rec.shop_id || '';
+                  const folderText = rec.folder_name || '';
+                  const locText = [shopText, folderText].filter(Boolean).join(' · ') || '—';
+                  const recRev = Number(rec.core_revision || 0);
+                  const versionText =
+                    recRev > 0 && currentCoreRev > 0
+                      ? recRev >= currentCoreRev
+                        ? '当前资料'
+                        : '旧版资料'
+                      : '—';
+                  const versionTitle =
+                    recRev > 0 && currentCoreRev > 0
+                      ? recRev >= currentCoreRev
+                        ? '本次上传时原始资料与当前一致'
+                        : '本次上传后原始资料已有新改动'
+                      : '';
+                  const countText =
+                    rec.summary ||
+                    (rec.total_count > 0
+                      ? `${rec.uploaded_count}/${rec.total_count} 项${rec.failed_count > 0 ? `（失败 ${rec.failed_count}）` : ''}`
+                      : '—');
+                  return el(
+                    'tr',
                     null,
+                    el('td', { className: 'dash-mono dash-muted' }, formatUploadTime(rec.created_at)),
                     el(
-                      'span',
-                      { className: `dash-tag packs-upload-type-${rec.upload_type || 'other'}` },
-                      typeLabel,
+                      'td',
+                      null,
+                      el(
+                        'span',
+                        { className: `dash-tag packs-upload-type-${rec.upload_type || 'other'}` },
+                        typeLabel,
+                      ),
                     ),
-                  ),
-                  el('td', { className: 'dash-mono', title: locText }, locText),
-                  el(
-                    'td',
-                    {
-                      className: recRev > 0 && currentCoreRev > 0 && recRev < currentCoreRev ? 'dash-muted' : '',
-                      title: versionTitle,
-                    },
-                    versionText,
-                  ),
-                  el('td', { title: formatUploadItemsTooltip(rec) }, countText),
-                  el('td', null, el('span', { className: `dash-tag ${statusMeta.cls}` }, statusMeta.label)),
-                );
-              }),
+                    el('td', { className: 'dash-mono', title: locText }, locText),
+                    el(
+                      'td',
+                      {
+                        className: recRev > 0 && currentCoreRev > 0 && recRev < currentCoreRev ? 'dash-muted' : '',
+                        title: versionTitle,
+                      },
+                      versionText,
+                    ),
+                    el('td', { title: formatUploadItemsTooltip(rec) }, countText),
+                    el('td', null, el('span', { className: `dash-tag ${statusMeta.cls}` }, statusMeta.label)),
+                  );
+                }),
+              ),
             ),
           ),
     );
@@ -2599,6 +2642,7 @@ export function renderPlatformPacks({
                 className: `packs-subtab ${activePlatform === plat ? 'is-active' : ''} ${platPending.needsSync ? 'has-update-alert' : ''}`,
                 onClick: () => {
                   if (plat === activePlatform) return;
+                  if (mode === 'edit' && !confirmDiscardUnsaved()) return;
                   uploadsShowAll = false;
                   if (typeof onNavigateMode === 'function') {
                     switchMode(mode, plat);
@@ -2611,7 +2655,7 @@ export function renderPlatformPacks({
                   void fetchPlatformData(plat);
                 },
               },
-              el('span', { className: `plat-dot plat-${plat}` }),
+              el('span', { className: `plat-dot plat-${plat}`, 'aria-hidden': 'true' }),
               `${idx + 1}. ${info.label}`,
               statusNode,
             );
@@ -2620,105 +2664,275 @@ export function renderPlatformPacks({
 
         noticeEl,
 
-        // 顶部工作区栏：浏览态展示「编辑」入口；编辑态展示返回浏览 + AI 规范预整理
-        // 单行极简操作栏（合并状态、目录、两阶段入口与编辑/AI 动作，告别双卡堆叠与重复文案）
+        // 顶部工作区栏：拆分为上行（状态/动作）+ 下行（编辑态紧凑素材目录配置条）
         el(
           'div',
           { className: `packs-action-bar ${isEditMode ? 'is-edit' : 'is-view'}` },
           el(
             'div',
-            { className: 'packs-action-left' },
-            isEditMode && !hideInlineBackBtn
-              ? el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-sm packs-back-view-btn',
-                    onClick: () => switchMode('view', activePlatform),
-                  },
-                  '← 返回',
-                )
-              : null,
-            isEditMode
-              ? el('span', { className: 'dash-tag packs-mode-tag' }, `编辑 ${platInfo.label}`)
-              : null,
-            blockingGaps.length > 0
-              ? el(
-                  'span',
-                  { className: 'dash-tag tag-danger' },
-                  `${blockingGaps.length} 项待补`,
-                )
-              : pack
+            { className: 'packs-action-top' },
+            el(
+              'div',
+              { className: 'packs-action-left' },
+              isEditMode && !hideInlineBackBtn
                 ? el(
-                    'span',
+                    'button',
                     {
-                      className: 'dash-tag tag-ok',
-                      title: passedChecks.length
-                        ? `无阻塞性缺口（已通过 ${passedChecks.length} 项校验）`
-                        : '无阻塞性缺口',
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm packs-back-view-btn',
+                      onClick: () => {
+                        if (!confirmDiscardUnsaved()) return;
+                        switchMode('view', activePlatform);
+                      },
                     },
-                    '✓ 就绪',
-                  )
-                : el('span', { className: 'dash-tag' }, loadingPack ? '加载中...' : '未生成'),
-            activePending.needsSync
-              ? el(
-                  'span',
-                  {
-                    className: 'dash-tag tag-sync-alert',
-                    title: activePending.summaryText,
-                  },
-                  activePending.badgeText,
-                )
-              : activePending.hasUploaded
-                ? el(
-                    'span',
-                    {
-                      className: 'dash-tag tag-ok',
-                      title: activePending.summaryText || `已上传 ${activePending.uploadCount} 次`,
-                    },
-                    `已上传 ${activePending.uploadCount} 次`,
+                    '← 返回',
                   )
                 : null,
-            ...(isTbPlatform && tbSpaceReadiness
-              ? [
-                  tbSpaceReadiness.image.total > 0
-                    ? el(
+              isEditMode
+                ? el('span', { className: 'dash-tag packs-mode-tag' }, `编辑 ${platInfo.label}`)
+                : null,
+              blockingGaps.length > 0
+                ? el(
+                    'span',
+                    { className: 'dash-tag tag-danger' },
+                    `${blockingGaps.length} 项待补`,
+                  )
+                : pack
+                  ? el(
+                      'span',
+                      {
+                        className: 'dash-tag tag-ok',
+                        title: passedChecks.length
+                          ? `无阻塞性缺口（已通过 ${passedChecks.length} 项校验）`
+                          : '无阻塞性缺口',
+                      },
+                      '✓ 就绪',
+                    )
+                  : el('span', { className: 'dash-tag' }, loadingPack ? '加载中...' : '未生成'),
+              activePending.needsSync
+                ? el(
+                    'span',
+                    {
+                      className: 'dash-tag tag-sync-alert',
+                      title: activePending.summaryText,
+                    },
+                    activePending.badgeText,
+                  )
+                : activePending.hasUploaded
+                  ? el(
+                      'span',
+                      {
+                        className: 'dash-tag tag-ok',
+                        title: activePending.summaryText || `已上传 ${activePending.uploadCount} 次`,
+                      },
+                      `已上传 ${activePending.uploadCount} 次`,
+                    )
+                  : null,
+              ...(isTbPlatform && tbSpaceReadiness
+                ? [
+                    tbSpaceReadiness.image.total > 0
+                      ? el(
+                          'span',
+                          {
+                            className: `dash-tag ${tbImageReady ? 'tag-ok' : (tbImageSync?.stale || tbImageSync?.partial ? 'tag-sync-alert' : '')}`,
+                            title: `千牛图片空间目录：${folderName || '未设置'}`,
+                            dataset: { spaceBadge: 'image' },
+                          },
+                          tbImageReady
+                            ? `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} ✓`
+                            : `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} 待传`,
+                        )
+                      : null,
+                    tbHasVideo
+                      ? el(
+                          'span',
+                          {
+                            className: `dash-tag ${tbVideoReady ? 'tag-ok' : (tbVideoSync?.stale || tbVideoSync?.partial ? 'tag-sync-alert' : '')}`,
+                            title: `千牛视频空间目录：${videoFolderName || '未锁定（前往视频空间锁定）'}`,
+                            dataset: { spaceBadge: 'video' },
+                          },
+                          tbVideoReady
+                            ? `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} ✓`
+                            : `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} 待传`,
+                        )
+                      : el(
+                          'span',
+                          {
+                            className: 'dash-tag',
+                            title: '当前商品暂无视频素材',
+                            dataset: { spaceBadge: 'video' },
+                          },
+                          '无视频',
+                        ),
+                  ]
+                : []),
+              ...(!isEditMode
+                ? isTbPlatform
+                  ? [
+                      el(
                         'span',
                         {
-                          className: `dash-tag ${tbImageReady ? 'tag-ok' : (tbImageSync?.stale || tbImageSync?.partial ? 'tag-sync-alert' : '')}`,
-                          title: `千牛图片空间目录：${folderName || '未设置'}`,
-                          dataset: { spaceBadge: 'image' },
+                          className: 'packs-folder-readonly dash-mono',
+                          title: `千牛图片空间目录：${folderName}`,
                         },
-                        tbImageReady
-                          ? `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} ✓`
-                          : `图片 ${tbSpaceReadiness.image.uploaded}/${tbSpaceReadiness.image.total} 待传`,
-                      )
-                    : null,
-                  tbHasVideo
-                    ? el(
-                        'span',
-                        {
-                          className: `dash-tag ${tbVideoReady ? 'tag-ok' : (tbVideoSync?.stale || tbVideoSync?.partial ? 'tag-sync-alert' : '')}`,
-                          title: `千牛视频空间目录：${videoFolderName || '未锁定（前往视频空间锁定）'}`,
-                          dataset: { spaceBadge: 'video' },
-                        },
-                        tbVideoReady
-                          ? `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} ✓`
-                          : `视频 ${tbSpaceReadiness.video.uploaded}/${tbSpaceReadiness.video.total} 待传`,
-                      )
-                    : el(
-                        'span',
-                        {
-                          className: 'dash-tag',
-                          title: '当前商品暂无视频素材',
-                          dataset: { spaceBadge: 'video' },
-                        },
-                        '无视频',
+                        `图: ${folderName}`,
                       ),
-                ]
-              : []),
-            ...(isEditMode
-              ? [
+                      el(
+                        'span',
+                        {
+                          className: 'packs-folder-readonly dash-mono',
+                          title: videoFolderName
+                            ? `千牛视频空间目录：${videoFolderName}`
+                            : tbHasVideo
+                              ? '尚未锁定视频空间分组（打开视频空间后点击「锁定当前目录」写入）'
+                              : '当前商品暂无视频素材',
+                          dataset: { folderReadonly: 'video' },
+                        },
+                        `视: ${videoFolderName || (tbHasVideo ? '待锁定' : '无')}`,
+                      ),
+                    ]
+                  : [
+                      el(
+                        'span',
+                        {
+                          className: 'packs-folder-readonly dash-mono',
+                          title: `核心素材目录：${folderName}`,
+                        },
+                        folderName,
+                      ),
+                    ]
+                : []),
+            ),
+            el(
+              'div',
+              { className: 'packs-action-btns' },
+              ...(isEditMode
+                ? [
+                    cachedAiModels.length > 0 && onSwitchAiModel
+                      ? (() => {
+                          const opts = cachedAiModels.includes(activeAiModel)
+                            ? cachedAiModels
+                            : activeAiModel
+                              ? [activeAiModel, ...cachedAiModels]
+                              : cachedAiModels;
+                          const sel = el(
+                            'select',
+                            {
+                              className: 'dash-select dash-mono packs-model-select',
+                              'aria-label': '选择 AI 文本整理模型',
+                              title: '快捷切换已缓存的 AI 文本整理模型',
+                              disabled: switchingModel || runningAi,
+                              onChange: (e) => void handleQuickSwitchModel(e.target.value),
+                            },
+                            ...opts.map((id) =>
+                              el('option', { value: id, selected: id === activeAiModel }, id),
+                            ),
+                          );
+                          sel.value = activeAiModel;
+                          return sel;
+                        })()
+                      : null,
+                    typeof onCreateAiProposal === 'function'
+                      ? el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm dash-btn-ai',
+                            disabled: runningAi || compiling || switchingModel,
+                            onClick: () => void handleRunAiPreOrganize(),
+                          },
+                          runningAi ? 'AI 整理中...' : [svgIcon('sparkles', { size: 14 }), ' AI 预整理'],
+                        )
+                      : null,
+                  ]
+                : [
+                    ...(isTbPlatform && platInfo.videoSpace
+                      ? [
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm',
+                              title: '打开千牛图片空间上传本商品图片素材',
+                              dataset: { action: 'upload_images' },
+                              onClick: () => {
+                                const base = platInfo.materialSpace;
+                                const sep = base.includes('?') ? '&' : '?';
+                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                              },
+                            },
+                            '上传图片',
+                          ),
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm',
+                              disabled: !tbHasVideo,
+                              title: tbHasVideo
+                                ? '打开千牛视频空间上传本商品视频素材'
+                                : '当前商品暂无视频素材',
+                              dataset: { action: 'upload_videos' },
+                              onClick: () => {
+                                if (!tbHasVideo) return;
+                                const base = platInfo.videoSpace;
+                                const sep = base.includes('?') ? '&' : '?';
+                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                              },
+                            },
+                            '上传视频',
+                          ),
+                        ]
+                      : [
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm',
+                              title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
+                              onClick: () => {
+                                const base = platInfo.materialSpace;
+                                const sep = base.includes('?') ? '&' : '?';
+                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                              },
+                            },
+                            '素材空间上传',
+                          ),
+                        ]),
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-sm',
+                        title: `打开 ${platInfo.label} 发布页填充（${platInfo.endpointNote}）`,
+                        onClick: () => {
+                          const base = platInfo.publish;
+                          const sep = base.includes('?') ? '&' : '?';
+                          onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                        },
+                      },
+                      '发布页填充',
+                    ),
+                    el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-sm dash-btn-primary packs-enter-edit-btn',
+                        onClick: () => switchMode('edit', activePlatform),
+                      },
+                      '编辑',
+                    ),
+                  ]),
+            ),
+          ),
+          isEditMode
+            ? el(
+                'div',
+                { className: 'packs-action-dirs' },
+                el(
+                  'label',
+                  { className: 'packs-dir-field' },
+                  el('span', { className: 'packs-dir-label' }, isTbPlatform ? '图片目录' : '素材目录'),
                   el('input', {
                     type: 'text',
                     className: 'dash-input dash-input-sm packs-folder-input',
@@ -2760,8 +2974,13 @@ export function renderPlatformPacks({
                       }
                     },
                   }),
-                  isTbPlatform
-                    ? el('input', {
+                ),
+                isTbPlatform
+                  ? el(
+                      'label',
+                      { className: 'packs-dir-field' },
+                      el('span', { className: 'packs-dir-label' }, '视频目录'),
+                      el('input', {
                         type: 'text',
                         className: 'dash-input dash-input-sm packs-video-folder-input',
                         maxLength: TB_VIDEO_FOLDER_MAX_LEN,
@@ -2801,164 +3020,11 @@ export function renderPlatformPacks({
                             }
                           }
                         },
-                      })
-                    : null,
-                ]
-              : isTbPlatform
-                ? [
-                    el(
-                      'span',
-                      {
-                        className: 'packs-folder-readonly dash-mono',
-                        title: `千牛图片空间目录：${folderName}`,
-                      },
-                      `图: ${folderName}`,
-                    ),
-                    el(
-                      'span',
-                      {
-                        className: 'packs-folder-readonly dash-mono',
-                        title: videoFolderName
-                          ? `千牛视频空间目录：${videoFolderName}`
-                          : tbHasVideo
-                            ? '尚未锁定视频空间分组（打开视频空间后点击「锁定当前目录」写入）'
-                            : '当前商品暂无视频素材',
-                        dataset: { folderReadonly: 'video' },
-                      },
-                      `视: ${videoFolderName || (tbHasVideo ? '待锁定' : '无')}`,
-                    ),
-                  ]
-                : [
-                    el(
-                      'span',
-                      {
-                        className: 'packs-folder-readonly dash-mono',
-                        title: `核心素材目录：${folderName}`,
-                      },
-                      folderName,
-                    ),
-                  ]),
-          ),
-          el(
-            'div',
-            { className: 'packs-action-btns' },
-            ...(isEditMode
-              ? [
-                  cachedAiModels.length > 0 && onSwitchAiModel
-                    ? (() => {
-                        const opts = cachedAiModels.includes(activeAiModel)
-                          ? cachedAiModels
-                          : activeAiModel
-                            ? [activeAiModel, ...cachedAiModels]
-                            : cachedAiModels;
-                        const sel = el(
-                          'select',
-                          {
-                            className: 'dash-select dash-mono packs-model-select',
-                            title: '快捷切换已缓存的 AI 文本整理模型',
-                            disabled: switchingModel || runningAi,
-                            onChange: (e) => void handleQuickSwitchModel(e.target.value),
-                          },
-                          ...opts.map((id) =>
-                            el('option', { value: id, selected: id === activeAiModel }, id),
-                          ),
-                        );
-                        sel.value = activeAiModel;
-                        return sel;
-                      })()
-                    : null,
-                  typeof onCreateAiProposal === 'function'
-                    ? el(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dash-btn dash-btn-sm dash-btn-ai',
-                          disabled: runningAi || compiling || switchingModel,
-                          onClick: () => void handleRunAiPreOrganize(),
-                        },
-                        runningAi ? 'AI 整理中...' : '✨ AI 预整理',
-                      )
-                    : null,
-                ]
-              : [
-                  ...(isTbPlatform && platInfo.videoSpace
-                    ? [
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-sm',
-                            title: '打开千牛图片空间上传本商品图片素材',
-                            dataset: { action: 'upload_images' },
-                            onClick: () => {
-                              const base = platInfo.materialSpace;
-                              const sep = base.includes('?') ? '&' : '?';
-                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
-                            },
-                          },
-                          '上传图片',
-                        ),
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-sm',
-                            disabled: !tbHasVideo,
-                            title: tbHasVideo
-                              ? '打开千牛视频空间上传本商品视频素材'
-                              : '当前商品暂无视频素材',
-                            dataset: { action: 'upload_videos' },
-                            onClick: () => {
-                              if (!tbHasVideo) return;
-                              const base = platInfo.videoSpace;
-                              const sep = base.includes('?') ? '&' : '?';
-                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
-                            },
-                          },
-                          '上传视频',
-                        ),
-                      ]
-                    : [
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-sm',
-                            title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
-                            onClick: () => {
-                              const base = platInfo.materialSpace;
-                              const sep = base.includes('?') ? '&' : '?';
-                              onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
-                            },
-                          },
-                          '素材空间上传',
-                        ),
-                      ]),
-                  el(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dash-btn dash-btn-sm',
-                      title: `打开 ${platInfo.label} 发布页填充（${platInfo.endpointNote}）`,
-                      onClick: () => {
-                        const base = platInfo.publish;
-                        const sep = base.includes('?') ? '&' : '?';
-                        onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
-                      },
-                    },
-                    '发布页填充',
-                  ),
-                  el(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dash-btn dash-btn-sm dash-btn-primary packs-enter-edit-btn',
-                      onClick: () => switchMode('edit', activePlatform),
-                    },
-                    '编辑',
-                  ),
-                ]),
-          ),
+                      }),
+                    )
+                  : null,
+              )
+            : null,
         ),
 
         // 仅存在阻塞性缺口时才展示紧凑告警条（无缺口时零多余白卡）
@@ -3045,37 +3111,41 @@ export function renderPlatformPacks({
             ? mappings.length === 0
               ? el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, '暂无远端素材映射记录。上传至商品专属文件夹后会自动回写映射实现幂等跳过。')
               : el(
-                  'table',
-                  { className: 'dash-table dash-table-compact' },
+                  'div',
+                  { className: 'dash-table-scroll' },
                   el(
-                    'thead',
-                    null,
+                    'table',
+                    { className: 'dash-table dash-table-compact' },
                     el(
-                      'tr',
+                      'thead',
                       null,
-                      el('th', null, '角色'),
-                      el('th', null, '本地 SHA-256'),
-                      el('th', null, '专属文件夹'),
-                      el('th', null, '远端 ID'),
-                    ),
-                  ),
-                  el(
-                    'tbody',
-                    null,
-                    ...mappings.slice(0, 20).map((m) =>
                       el(
                         'tr',
                         null,
+                        el('th', null, '角色'),
+                        el('th', null, '本地 SHA-256'),
+                        el('th', null, '专属文件夹'),
+                        el('th', null, '远端 ID'),
+                      ),
+                    ),
+                    el(
+                      'tbody',
+                      null,
+                      ...mappings.slice(0, 20).map((m) =>
                         el(
-                          'td',
+                          'tr',
                           null,
-                          isTbPlatform && (m.media_scope === 'video' || m.media_scope === 'image')
-                            ? `${m.role || '—'} (${m.media_scope === 'video' ? '视频' : '图片'})`
-                            : (m.role || '—'),
+                          el(
+                            'td',
+                            null,
+                            isTbPlatform && (m.media_scope === 'video' || m.media_scope === 'image')
+                              ? `${m.role || '—'} (${m.media_scope === 'video' ? '视频' : '图片'})`
+                              : (m.role || '—'),
+                          ),
+                          el('td', { className: 'dash-mono' }, String(m.local_sha256 || m.sha256 || '').slice(0, 10)),
+                          el('td', { className: 'dash-mono' }, m.folder_name || '—'),
+                          el('td', { className: 'dash-mono' }, m.remote_id || m.remote_name || '已上传'),
                         ),
-                        el('td', { className: 'dash-mono' }, String(m.local_sha256 || m.sha256 || '').slice(0, 10)),
-                        el('td', { className: 'dash-mono' }, m.folder_name || '—'),
-                        el('td', { className: 'dash-mono' }, m.remote_id || m.remote_name || '已上传'),
                       ),
                     ),
                   ),
@@ -3083,8 +3153,8 @@ export function renderPlatformPacks({
             : null,
         ),
 
-        // 窗口底部悬浮确认栏：仅在编辑页展示，PDD / 淘宝千牛 / 京东京麦统一在此确认保存并生成资料包
-        isEditMode
+        // 窗口底部悬浮确认栏：仅在编辑页且 AI 提案抽屉未打开时展示，聚焦用户先完成 AI 提案采纳
+        isEditMode && !activeProposal
           ? (() => {
               const floatingBarEl = el('div', { className: 'packs-floating-compile-bar' });
               const floatingHintEl = el('span', { className: 'dash-save-hint' }, '');
@@ -3129,7 +3199,7 @@ export function renderPlatformPacks({
                 el(
                   'div',
                   { className: 'packs-floating-left' },
-                  el('span', { className: `plat-dot plat-${activePlatform}` }),
+                  el('span', { className: `plat-dot plat-${activePlatform}`, 'aria-hidden': 'true' }),
                   el('span', { className: 'packs-floating-title' }, `${platInfo.label} 资料包保存确认`),
                   pack
                     ? el('span', { className: 'dash-tag tag-ok' }, '已保存')
@@ -3145,7 +3215,10 @@ export function renderPlatformPacks({
                       type: 'button',
                       className: 'dash-btn packs-floating-back-btn',
                       disabled: compiling,
-                      onClick: () => switchMode('view', activePlatform),
+                      onClick: () => {
+                        if (!confirmDiscardUnsaved()) return;
+                        switchMode('view', activePlatform);
+                      },
                     },
                     '返回浏览',
                   ),
@@ -3154,7 +3227,10 @@ export function renderPlatformPacks({
               );
               return floatingBarEl;
             })()
-          : null,
+          : (() => {
+              activeFloatingSync = null;
+              return null;
+            })(),
       ].filter(Boolean),
     );
     });

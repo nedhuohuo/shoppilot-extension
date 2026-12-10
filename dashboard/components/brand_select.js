@@ -139,19 +139,44 @@ export function createBrandSelect({
 
   const handleOutsideClick = (evt) => {
     if (!isOpen) return;
+    if (root.isConnected === false) {
+      unbindOutsideClick();
+      return;
+    }
     if (root.contains && evt?.target && root.contains(evt.target)) return;
     close();
+  };
+
+  const handlePopoverKeydown = (evt) => {
+    if (!isOpen) return;
+    if (root.isConnected === false) {
+      unbindOutsideClick();
+      return;
+    }
+    if (evt?.key === 'Escape') {
+      evt.preventDefault?.();
+      evt.stopPropagation?.();
+      evt.stopImmediatePropagation?.();
+      close();
+      triggerEl.focus?.();
+    }
   };
 
   function bindOutsideClick() {
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('click', handleOutsideClick);
     }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', handlePopoverKeydown, true);
+    }
   }
 
   function unbindOutsideClick() {
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('click', handleOutsideClick);
+    }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', handlePopoverKeydown, true);
     }
   }
 
@@ -517,21 +542,60 @@ export function renderBrandManagerModal({
   let editForm = null;
   let creating = false;
   let createForm = null;
+  let confirmingDeleteId = null;
   let busy = false;
   let modalNotice = null;
+  let escBound = false;
 
   const backdrop = el('div', {
     className: 'dash-modal-backdrop',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': '品牌管理',
+    dataset: { modal: 'brand-manager', busy: 'false' },
     onClick: (e) => {
-      if (e.target === backdrop && !busy) onClose?.();
+      if (e.target === backdrop && !busy) closeModal();
     },
   });
   const dialog = el('div', { className: 'dash-modal dash-modal-wide brand-manager-modal' });
   backdrop.append(dialog);
 
+  const handleModalKeydown = (e) => {
+    if (backdrop.isConnected === false) {
+      unbindEscape();
+      return;
+    }
+    if (e?.key === 'Escape') {
+      e.preventDefault?.();
+      e.stopImmediatePropagation?.();
+      if (!busy) closeModal();
+    }
+  };
+
+  function bindEscape() {
+    if (escBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('keydown', handleModalKeydown);
+    escBound = true;
+  }
+
+  function unbindEscape() {
+    if (!escBound || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
+    window.removeEventListener('keydown', handleModalKeydown);
+    escBound = false;
+  }
+
+  function closeModal() {
+    if (busy) return;
+    unbindEscape();
+    onClose?.();
+  }
+
+  bindEscape();
+
   function startCreate() {
     editingId = null;
     editForm = null;
+    confirmingDeleteId = null;
     creating = true;
     createForm = {
       name: '',
@@ -546,6 +610,7 @@ export function renderBrandManagerModal({
   function startEdit(brand) {
     creating = false;
     createForm = null;
+    confirmingDeleteId = null;
     editingId = brand.brand_id;
     editForm = {
       name: brand.name || '',
@@ -655,6 +720,7 @@ export function renderBrandManagerModal({
   }
 
   function draw() {
+    backdrop.setAttribute?.('data-busy', busy ? 'true' : 'false');
     clearNode(dialog);
     const visible = brandList.filter((b) => showArchived || b.status === 'active');
 
@@ -662,8 +728,27 @@ export function renderBrandManagerModal({
       const isEditing = editingId === b.brand_id && editForm;
       const canDelete = Number(b.product_count || 0) === 0 && Number(b.doc_count || 0) === 0;
       if (isEditing) {
-        const behaviorWillChange =
+        const hasLinkedProducts = Number(b.product_count || 0) > 0;
+        const computeBehaviorWillChange = () =>
           (editForm.publish_name.trim() || editForm.name.trim()) !== editForm.origPublishName;
+        const warnBannerEl = hasLinkedProducts
+          ? el(
+              'div',
+              {
+                className: 'dash-notice warn',
+                style: {
+                  marginTop: '10px',
+                  padding: '8px 12px',
+                  display: computeBehaviorWillChange() ? '' : 'none',
+                },
+              },
+              `变更回写文本将把已关联的 ${b.product_count} 款商品标记为「核心有更新」，提醒你按需手动重整资料包。`,
+            )
+          : null;
+        const syncWarnBanner = () => {
+          if (!warnBannerEl) return;
+          warnBannerEl.style.display = computeBehaviorWillChange() ? '' : 'none';
+        };
         return el(
           'div',
           { className: 'brand-inline-editor' },
@@ -680,6 +765,7 @@ export function renderBrandManagerModal({
                 value: editForm.name,
                 onInput: (e) => {
                   editForm.name = e.target.value;
+                  syncWarnBanner();
                 },
               }),
             ),
@@ -693,6 +779,7 @@ export function renderBrandManagerModal({
                 value: editForm.publish_name,
                 onInput: (e) => {
                   editForm.publish_name = e.target.value;
+                  syncWarnBanner();
                 },
               }),
             ),
@@ -723,13 +810,7 @@ export function renderBrandManagerModal({
               }),
             ),
           ),
-          behaviorWillChange && Number(b.product_count || 0) > 0
-            ? el(
-                'div',
-                { className: 'dash-notice warn', style: { marginTop: '10px', padding: '8px 12px' } },
-                `变更回写文本将把已关联的 ${b.product_count} 款商品标记为「核心有更新」，提醒你按需手动重整资料包。`,
-              )
-            : null,
+          warnBannerEl,
           el(
             'div',
             { className: 'brand-editor-footer' },
@@ -798,17 +879,50 @@ export function renderBrandManagerModal({
             { type: 'button', className: 'dash-btn dash-btn-sm', disabled: busy, onClick: () => void toggleArchive(b) },
             b.status === 'archived' ? '启用' : '归档',
           ),
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn dash-btn-danger-soft dash-btn-sm',
-              disabled: busy || !canDelete,
-              title: canDelete ? '彻底删除此品牌' : '有关联商品或知识文档时不可删除，请使用归档',
-              onClick: () => void handleDelete(b),
-            },
-            '删除',
-          ),
+          confirmingDeleteId === b.brand_id
+            ? [
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dash-btn dash-btn-danger dash-btn-sm',
+                    disabled: busy,
+                    onClick: () => {
+                      confirmingDeleteId = null;
+                      void handleDelete(b);
+                    },
+                  },
+                  '确认删除？',
+                ),
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dash-btn dash-btn-sm',
+                    disabled: busy,
+                    onClick: () => {
+                      confirmingDeleteId = null;
+                      draw();
+                    },
+                  },
+                  '取消',
+                ),
+              ]
+            : el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-danger-soft dash-btn-sm',
+                  disabled: busy || !canDelete,
+                  title: canDelete ? '彻底删除此品牌' : '有关联商品或知识文档时不可删除，请使用归档',
+                  onClick: () => {
+                    if (!canDelete || busy) return;
+                    confirmingDeleteId = b.brand_id;
+                    draw();
+                  },
+                },
+                '删除',
+              ),
         ),
       );
     };
@@ -835,7 +949,7 @@ export function renderBrandManagerModal({
             className: 'dash-modal-close-btn',
             'aria-label': '关闭弹窗',
             disabled: busy,
-            onClick: () => onClose?.(),
+            onClick: () => closeModal(),
           },
           '×',
         ),

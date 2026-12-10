@@ -8,7 +8,8 @@
  */
 
 import { GLOBAL_KB_PARTITION_ID, KB_CATEGORIES } from '../../shared/protocol.js';
-import { appendChildren, clearNode, el, withScrollPreservation } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, isImeComposing, withScrollPreservation } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import {
   DOC_TYPE_META,
   formatFileSize,
@@ -43,6 +44,7 @@ export function renderKbWorkbench({
   loadDocText,
   searchKb,
   askKb = null,
+  askKbStream = null,
   onCreateMarkdown,
   onUploadFile,
   onUpdateDoc,
@@ -62,6 +64,21 @@ export function renderKbWorkbench({
   onNavigate = null,
 } = {}) {
   const root = el('div', { className: 'dash-main kb-main' });
+  const mainSlot = el('div', {
+    className: 'kb-main-slot',
+    style: { display: 'flex', flexDirection: 'column', flex: '1', minHeight: '0', gap: '14px' },
+  });
+  const modalSlot = el('div', { className: 'kb-modal-slot' });
+  root.append(mainSlot, modalSlot);
+
+  const qaState = {
+    turns: [],
+    conversationId: '',
+    egressAck: undefined,
+    selectedCoreId: '',
+    draftInput: '',
+    errorText: '',
+  };
 
   let partitions = [];
   let totalTrashed = 0;
@@ -109,14 +126,13 @@ export function renderKbWorkbench({
         const shouldRefresh = difyBrandModalDirty;
         difyBrandModalNode = null;
         difyBrandModalDirty = false;
+        drawModals();
         if (shouldRefresh) {
           void refreshPartitionsAndList({ keepDoc: true });
-        } else {
-          draw();
         }
       },
     });
-    draw();
+    drawModals();
   }
 
   function activePartitionMeta() {
@@ -204,6 +220,72 @@ export function renderKbWorkbench({
     void refreshPartitionsAndList({ keepDoc: false });
   }
 
+  function hasUnsavedCreateDraft() {
+    return Boolean(
+      createModal &&
+        (String(createModal.title || '').trim() || String(createModal.content || '').trim()),
+    );
+  }
+
+  function requestCloseCreateModal() {
+    if (!createModal || createModal.saving) return;
+    if (hasUnsavedCreateDraft()) {
+      const confirmFn =
+        typeof window !== 'undefined' && typeof window.confirm === 'function'
+          ? window.confirm.bind(window)
+          : typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function'
+            ? globalThis.confirm.bind(globalThis)
+            : null;
+      if (confirmFn && !confirmFn('当前新建 Markdown 弹窗有未保存的标题或正文，确定放弃并关闭吗？')) {
+        return;
+      }
+    }
+    createModal = null;
+    drawModals();
+  }
+
+  function requestCloseUploadModal() {
+    if (!uploadModal || uploadModal.saving) return;
+    uploadModal = null;
+    drawModals();
+  }
+
+  let modalEscapeBound = false;
+  function handleModalKeydown(e) {
+    if (!e || e.key !== 'Escape' || e.__kbModalEscHandled) return;
+    if (difyBrandModalNode) return;
+    if (uploadModal) {
+      e.__kbModalEscHandled = true;
+      e.preventDefault?.();
+      requestCloseUploadModal();
+    } else if (createModal) {
+      e.__kbModalEscHandled = true;
+      e.preventDefault?.();
+      requestCloseCreateModal();
+    }
+  }
+
+  function syncModalEscapeListener() {
+    const needListener = Boolean(createModal || uploadModal);
+    if (needListener && !modalEscapeBound) {
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('keydown', handleModalKeydown);
+        modalEscapeBound = true;
+      }
+    } else if (!needListener && modalEscapeBound) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', handleModalKeydown);
+        modalEscapeBound = false;
+      }
+    }
+  }
+
+  function drawModals() {
+    clearNode(modalSlot);
+    appendChildren(modalSlot, ...renderModals());
+    syncModalEscapeListener();
+  }
+
   function openCreateModal() {
     createModal = {
       title: '',
@@ -214,7 +296,7 @@ export function renderKbWorkbench({
       saving: false,
       error: '',
     };
-    draw();
+    drawModals();
   }
 
   function openUploadModal(existingDoc = null) {
@@ -230,19 +312,19 @@ export function renderKbWorkbench({
       saving: false,
       error: '',
     };
-    draw();
+    drawModals();
   }
 
   async function submitCreateModal() {
     if (!createModal || createModal.saving) return;
     if (!createModal.title.trim()) {
       createModal.error = '请输入文档标题';
-      draw();
+      drawModals();
       return;
     }
     createModal.saving = true;
     createModal.error = '';
-    draw();
+    drawModals();
     try {
       const created = await onCreateMarkdown({
         partition_id: activePartitionId,
@@ -253,6 +335,7 @@ export function renderKbWorkbench({
         content: createModal.content,
       });
       createModal = null;
+      drawModals();
       wbNotice = { tone: 'ok', text: `已新建知识文档「${created?.title || ''}」` };
       selectedDocId = created?.doc_id || '';
       currentDoc = created || null;
@@ -260,7 +343,7 @@ export function renderKbWorkbench({
     } catch (err) {
       createModal.saving = false;
       createModal.error = err?.message || String(err);
-      draw();
+      drawModals();
     }
   }
 
@@ -268,12 +351,12 @@ export function renderKbWorkbench({
     if (!uploadModal || uploadModal.saving) return;
     if (!uploadModal.file) {
       uploadModal.error = '请先选择要上传的文件（支持 MD / TXT / CSV / PDF / DOCX / XLSX / 图片）';
-      draw();
+      drawModals();
       return;
     }
     uploadModal.saving = true;
     uploadModal.error = '';
-    draw();
+    drawModals();
     try {
       const fileBase64 = await readFileAsBase64(uploadModal.file);
       const uploaded = await onUploadFile({
@@ -290,6 +373,7 @@ export function renderKbWorkbench({
       });
       const isRev = Boolean(uploadModal.docId);
       uploadModal = null;
+      drawModals();
       wbNotice = {
         tone: 'ok',
         text: isRev
@@ -302,7 +386,7 @@ export function renderKbWorkbench({
     } catch (err) {
       uploadModal.saving = false;
       uploadModal.error = err?.message || String(err);
-      draw();
+      drawModals();
     }
   }
 
@@ -372,23 +456,29 @@ export function renderKbWorkbench({
           'div',
           {
             className: 'dash-modal-backdrop',
+            onKeydown: handleModalKeydown,
             onClick: (e) => {
               if (e.target === e.currentTarget && !cm.saving) {
-                createModal = null;
-                draw();
+                requestCloseCreateModal();
               }
             },
           },
           el(
             'div',
-            { className: 'dash-modal dash-modal-wide' },
+            {
+              className: 'dash-modal dash-modal-wide',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': '新建 Markdown 文档',
+              tabindex: '-1',
+            },
             el(
               'div',
               { className: 'dash-modal-header' },
               el(
                 'div',
                 null,
-                el('h3', { className: 'dash-modal-heading' }, '新建 Markdown 文档'),
+                el('h2', { className: 'dash-modal-heading' }, '新建 Markdown 文档'),
                 el('div', { className: 'dash-modal-subtitle' }, `所属分区：${partMeta?.name || ''}`),
               ),
               el(
@@ -398,10 +488,7 @@ export function renderKbWorkbench({
                   className: 'dash-modal-close-btn',
                   'aria-label': '关闭弹窗',
                   disabled: cm.saving,
-                  onClick: () => {
-                    createModal = null;
-                    draw();
-                  },
+                  onClick: () => requestCloseCreateModal(),
                 },
                 '×',
               ),
@@ -503,10 +590,7 @@ export function renderKbWorkbench({
                     type: 'button',
                     className: 'dash-btn',
                     disabled: cm.saving,
-                    onClick: () => {
-                      createModal = null;
-                      draw();
-                    },
+                    onClick: () => requestCloseCreateModal(),
                   },
                   '取消',
                 ),
@@ -536,23 +620,29 @@ export function renderKbWorkbench({
           'div',
           {
             className: 'dash-modal-backdrop',
+            onKeydown: handleModalKeydown,
             onClick: (e) => {
               if (e.target === e.currentTarget && !um.saving) {
-                uploadModal = null;
-                draw();
+                requestCloseUploadModal();
               }
             },
           },
           el(
             'div',
-            { className: 'dash-modal dash-modal-wide' },
+            {
+              className: 'dash-modal dash-modal-wide',
+              role: 'dialog',
+              'aria-modal': 'true',
+              'aria-label': isRev ? `上传新修订 · ${um.docTitle}` : '上传知识库文档',
+              tabindex: '-1',
+            },
             el(
               'div',
               { className: 'dash-modal-header' },
               el(
                 'div',
                 null,
-                el('h3', { className: 'dash-modal-heading' }, isRev ? `上传新修订 · ${um.docTitle}` : '上传知识库文档'),
+                el('h2', { className: 'dash-modal-heading' }, isRev ? `上传新修订 · ${um.docTitle}` : '上传知识库文档'),
                 el(
                   'div',
                   { className: 'dash-modal-subtitle' },
@@ -568,10 +658,7 @@ export function renderKbWorkbench({
                   className: 'dash-modal-close-btn',
                   'aria-label': '关闭弹窗',
                   disabled: um.saving,
-                  onClick: () => {
-                    uploadModal = null;
-                    draw();
-                  },
+                  onClick: () => requestCloseUploadModal(),
                 },
                 '×',
               ),
@@ -597,7 +684,7 @@ export function renderKbWorkbench({
                       if (f && !um.title.trim() && !isRev) {
                         um.title = f.name.replace(/\.[^.]+$/, '');
                       }
-                      draw();
+                      drawModals();
                     },
                   }),
                   um.file
@@ -705,10 +792,7 @@ export function renderKbWorkbench({
                     type: 'button',
                     className: 'dash-btn',
                     disabled: um.saving,
-                    onClick: () => {
-                      uploadModal = null;
-                      draw();
-                    },
+                    onClick: () => requestCloseUploadModal(),
                   },
                   '取消',
                 ),
@@ -735,8 +819,8 @@ export function renderKbWorkbench({
   }
 
   function draw() {
-    withScrollPreservation(root, () => {
-      clearNode(root);
+    withScrollPreservation(mainSlot, () => {
+      clearNode(mainSlot);
     const curPart = activePartitionMeta();
     const globalPart = partitions.find((p) => p.kind === 'global');
     const brandParts = partitions.filter((p) => p.kind === 'brand');
@@ -745,13 +829,14 @@ export function renderKbWorkbench({
     const searchInputEl = el('input', {
       type: 'search',
       className: 'dash-input kb-search-input',
+      'aria-label': '全文检索知识库文档',
       placeholder: '全文检索标题 / 正文 / 表格...',
       value: searchQuery,
       onInput: (e) => {
         searchQuery = e.target.value;
       },
       onKeydown: (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !isImeComposing(e)) {
           void refreshPartitionsAndList({ keepDoc: true });
         }
       },
@@ -783,7 +868,7 @@ export function renderKbWorkbench({
       );
 
     appendChildren(
-      root,
+      mainSlot,
       el(
         'div',
         { className: 'dash-page-header' },
@@ -817,7 +902,8 @@ export function renderKbWorkbench({
                     });
                   },
                 },
-                '📦 整理并上传 Dify',
+                svgIcon('box', { size: 14 }),
+                ' 整理并上传 Dify',
               )
             : null,
           typeof onSyncFolder === 'function'
@@ -825,12 +911,31 @@ export function renderKbWorkbench({
                 'button',
                 {
                   type: 'button',
-                  className: 'dash-btn dash-btn-primary dash-btn-sm',
+                  className: 'dash-btn dash-btn-sm',
                   disabled: syncingFolder,
                   onClick: () => void handleSyncFolder(),
                 },
-                syncingFolder ? '扫描同步中...' : '🔄 同步文件夹',
+                syncingFolder ? '扫描同步中...' : [svgIcon('refresh', { size: 14 }), ' 同步文件夹'],
               )
+            : null,
+          typeof askKb === 'function'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: `dash-btn dash-btn-sm ana-scene-btn${qaDrawerOpen ? ' is-active' : ''}`,
+                  'aria-pressed': qaDrawerOpen ? 'true' : 'false',
+                  onClick: () => {
+                    qaDrawerOpen = !qaDrawerOpen;
+                    draw();
+                  },
+                },
+                svgIcon('message', { size: 14 }),
+                qaDrawerOpen ? ' 收起 AI 问答' : ' 知识库 AI 问答',
+              )
+            : null,
+          standalonePortalUrl || onOpenBrandManager
+            ? el('span', { className: 'profit-toolbar-sep', 'aria-hidden': 'true' })
             : null,
           standalonePortalUrl
             ? el(
@@ -842,21 +947,7 @@ export function renderKbWorkbench({
                   className: 'dash-btn dash-btn-sm',
                   style: { textDecoration: 'none' },
                 },
-                '↗ 独立页面浏览',
-              )
-            : null,
-          typeof askKb === 'function'
-            ? el(
-                'button',
-                {
-                  type: 'button',
-                  className: `dash-btn dash-btn-sm ${qaDrawerOpen ? 'dash-btn-primary' : ''}`,
-                  onClick: () => {
-                    qaDrawerOpen = !qaDrawerOpen;
-                    draw();
-                  },
-                },
-                qaDrawerOpen ? '💬 收起 AI 问答' : '💬 知识库 AI 问答',
+                '↗ 独立浏览',
               )
             : null,
           onOpenBrandManager
@@ -873,7 +964,7 @@ export function renderKbWorkbench({
               className: 'dash-btn dash-btn-sm',
               onClick: () => void refreshPartitionsAndList({ keepDoc: true }),
             },
-            '刷新知识库',
+            '刷新',
           ),
         ),
       ),
@@ -919,7 +1010,7 @@ export function renderKbWorkbench({
             el(
               'div',
               { className: 'kb-list-head-row' },
-              el('h3', { className: 'kb-list-title' }, trashMode ? '回收站' : (curPart?.name || '知识库')),
+              el('h2', { className: 'kb-list-title' }, trashMode ? '回收站' : (curPart?.name || '知识库')),
               canWriteHere
                 ? el(
                     'div',
@@ -928,7 +1019,7 @@ export function renderKbWorkbench({
                       'button',
                       {
                         type: 'button',
-                        className: 'dash-btn dash-btn-primary dash-btn-sm',
+                        className: 'dash-btn dash-btn-sm',
                         onClick: openCreateModal,
                       },
                       '＋ 新建 MD',
@@ -940,7 +1031,8 @@ export function renderKbWorkbench({
                         className: 'dash-btn dash-btn-sm',
                         onClick: () => openUploadModal(null),
                       },
-                      '⬆ 上传',
+                      svgIcon('send', { size: 13 }),
+                      ' 上传',
                     ),
                     el(
                       'button',
@@ -959,7 +1051,7 @@ export function renderKbWorkbench({
                           picker.click();
                         },
                       },
-                      folderUploading ? '上传中...' : '📁 传文件夹',
+                      folderUploading ? '上传中...' : [svgIcon('folder', { size: 14 }), ' 传文件夹'],
                     ),
                   )
                 : null,
@@ -1071,7 +1163,7 @@ export function renderKbWorkbench({
                             'div',
                             { className: 'kb-doc-card-head' },
                             el('strong', { className: 'kb-doc-card-title' }, hit.title),
-                            hit.ai_access === 'deny' ? el('span', { title: '禁止 AI 访问' }, '🔒') : null,
+                            hit.ai_access === 'deny' ? el('span', { title: '禁止 AI 访问' }, svgIcon('lock', { size: 13 })) : null,
                           ),
                           el(
                             'div',
@@ -1079,10 +1171,10 @@ export function renderKbWorkbench({
                             el(
                               'span',
                               { className: `dash-meta-badge ${hit.is_global ? 'is-shop' : ''}` },
-                              hit.is_global ? '🌐 通用' : hit.partition_name,
+                              hit.is_global ? [svgIcon('book', { size: 12 }), ' 通用'] : hit.partition_name,
                             ),
                             hit.heading_path
-                              ? el('span', { className: 'dash-muted', style: { fontSize: '11px' } }, hit.heading_path)
+                              ? el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, hit.heading_path)
                               : null,
                           ),
                           el(
@@ -1097,7 +1189,7 @@ export function renderKbWorkbench({
                 ? el(
                     'div',
                     { className: 'dash-empty' },
-                    trashMode ? '回收站为空。' : '当前分区暂无知识文档，点击上方「＋ 新建 MD」或「⬆ 上传」开始沉淀。',
+                    trashMode ? '回收站为空。' : '当前分区暂无知识文档，点击上方「＋ 新建 MD」或「上传」开始沉淀。',
                   )
                 : el(
                     'div',
@@ -1117,13 +1209,13 @@ export function renderKbWorkbench({
                           { className: 'kb-doc-card-head' },
                           el('span', { className: `kb-type-pill is-sm is-${tm.tone || 'txt'}` }, tm.short),
                           el('strong', { className: 'kb-doc-card-title' }, doc.title),
-                          doc.ai_access === 'deny' ? el('span', { className: 'kb-lock-tag', title: '禁止 AI 访问' }, '🔒') : null,
+                          doc.ai_access === 'deny' ? el('span', { className: 'kb-lock-tag', title: '禁止 AI 访问' }, svgIcon('lock', { size: 13 })) : null,
                         ),
                         el(
                           'div',
                           { className: 'kb-doc-card-meta' },
                           el('span', { className: 'dash-meta-badge' }, doc.category_label || doc.category),
-                          el('span', { className: 'dash-muted dash-mono', style: { fontSize: '11px' } }, `r${doc.current_rev}`),
+                          el('span', { className: 'dash-muted dash-mono', style: { fontSize: '12px' } }, `r${doc.current_rev}`),
                           doc.dify_sync?.status === 'synced'
                             ? el('span', { className: 'kb-idx-badge is-ok', title: doc.dify_sync.reason || '' }, 'Dify ✓')
                             : doc.dify_sync?.status === 'error'
@@ -1211,7 +1303,9 @@ export function renderKbWorkbench({
           ? renderKbQaDrawer({
               partition: curPart,
               products,
+              qaState,
               onAsk: askKb,
+              onAskStream: askKbStream,
               onJumpCitation: (cite) => {
                 if (!cite?.doc_id) return;
                 if (cite.partition_id && cite.partition_id !== activePartitionId) {
@@ -1230,7 +1324,6 @@ export function renderKbWorkbench({
             })
           : null,
       ),
-      ...renderModals(),
     );
     });
   }

@@ -78,17 +78,39 @@ export function openMediaLightbox({
   if (normalized.length === 0) return null;
 
   let currentIndex = Math.max(0, Math.min(Number(startIndex) || 0, normalized.length - 1));
+  const doc = typeof document !== 'undefined' ? document : null;
+  const prevFocus = doc?.activeElement || null;
+  const hasBodyStyle = Boolean(doc?.body && doc.body.style);
+  const prevBodyOverflow = hasBodyStyle ? doc.body.style.overflow : '';
+  if (hasBodyStyle) {
+    doc.body.style.overflow = 'hidden';
+  }
+  let closed = false;
+
   const backdrop = el('div', {
     className: 'media-lb-backdrop',
     role: 'dialog',
     'aria-modal': 'true',
+    'aria-label': '媒体大图预览',
   });
 
   function close() {
+    if (closed) return;
+    closed = true;
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    }
+    if (hasBodyStyle) {
+      doc.body.style.overflow = prevBodyOverflow;
     }
     backdrop.remove?.();
+    if (prevFocus && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus();
+      } catch {
+        // ignore focus restore failures
+      }
+    }
   }
 
   function goTo(nextIdx) {
@@ -99,6 +121,8 @@ export function openMediaLightbox({
 
   function onKeyDown(e) {
     if (e.key === 'Escape') {
+      e.preventDefault?.();
+      e.stopImmediatePropagation?.();
       close();
     } else if (e.key === 'ArrowLeft') {
       goTo(currentIndex - 1);
@@ -199,7 +223,7 @@ export function openMediaLightbox({
 
   backdrop.addEventListener?.('click', close);
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
   }
 
   renderCurrent();

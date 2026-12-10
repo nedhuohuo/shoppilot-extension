@@ -162,6 +162,7 @@
     title: source.shortLabel || source.label,
     drawerTitle: `${source.label} · 采集引导与导入`,
     defaultDrawerSize: 'wide',
+    onDrawerChange: () => render(),
     onOpenSidePanel: () => void sendMessage({ type: MSG.OPEN_SIDE_PANEL }),
   });
 
@@ -178,48 +179,50 @@
     .ds-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .ds-card-title { font-weight: 600; font-size: 12px; color: var(--sp-fg, #1d1d1f); }
     .ds-verdict { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
-    .ds-verdict.tone-success { background: #16a34a; color: #ffffff; }
-    .ds-verdict.tone-warn { background: #d97706; color: #ffffff; }
+    .ds-verdict.tone-success { background: #15803d; color: #ffffff; }
+    .ds-verdict.tone-warn { background: #b45309; color: #ffffff; }
     .ds-verdict.tone-primary { background: #0071e3; color: #ffffff; }
     .ds-verdict.tone-neutral { background: #6e6e73; color: #ffffff; }
     .ds-action-main { font-size: 13px; font-weight: 600; color: var(--sp-fg, #1d1d1f); line-height: 1.4; }
     .ds-date-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.88); border: 1px solid rgba(0, 0, 0, 0.08); }
     .ds-date-val { font-family: var(--sp-mono); font-size: 12px; font-weight: 600; color: var(--sp-fg, #1d1d1f); }
-    .ds-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
+    .ds-pill { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0; }
     .ds-pill.tone-neutral { background: #f2f2f7; color: #424245; }
     .ds-pill.tone-success { background: #dcfce7; color: #15803d; }
     .ds-pill.tone-warn { background: #fef3c7; color: #b45309; }
     .ds-pill.tone-primary { background: #dbeafe; color: #1d4ed8; }
-    .ds-hint { font-size: 11.5px; color: var(--sp-muted, #6e6e73); line-height: 1.5; }
-    .ds-note { font-size: 11.5px; color: #424245; padding: 5px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(0, 0, 0, 0.06); line-height: 1.5; }
-    .ds-line { font-size: 11.5px; color: #424245; line-height: 1.45; }
+    .ds-hint { font-size: 12px; color: var(--sp-muted, #6e6e73); line-height: 1.5; }
+    .ds-note { font-size: 12px; color: #424245; padding: 5px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(0, 0, 0, 0.06); line-height: 1.5; }
+    .ds-line { font-size: 12px; color: #424245; line-height: 1.45; }
     .ds-line b { color: #1d1d1f; font-weight: 600; }
-    .ds-gap { font-size: 11.5px; color: #b45309; line-height: 1.45; }
+    .ds-gap { font-size: 12px; color: #b45309; line-height: 1.45; }
     .ds-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
     .ds-row-between { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
     .ds-input { height: 26px; padding: 0 8px; border: 1px solid #d2d2d7; border-radius: 6px; font-size: 12px; min-width: 0; flex: 1 1 120px; background: #ffffff; color: #1d1d1f; }
-    .ds-tag { display: inline-block; padding: 0 6px; margin: 1px 3px 1px 0; border-radius: 4px; background: #f2f2f7; font-size: 11px; font-family: var(--sp-mono); }
+    .ds-tag { display: inline-block; padding: 0 6px; margin: 1px 3px 1px 0; border-radius: 4px; background: #f2f2f7; font-size: 12px; font-family: var(--sp-mono); }
     .ds-tag.miss { background: #fef3c7; color: #b45309; }
     .ds-tag.stale { background: #dbeafe; color: #1d4ed8; }
     .ds-tag.ok { background: #dcfce7; color: #15803d; }
-    .ds-drop { border: 1px dashed rgba(0, 113, 227, 0.45); border-radius: 10px; padding: 9px 11px; background: rgba(0, 113, 227, 0.04); display: flex; flex-direction: column; gap: 6px; }
+    .ds-drop { border: 1px dashed rgba(0, 113, 227, 0.45); border-radius: 10px; padding: 9px 11px; background: rgba(0, 113, 227, 0.04); display: flex; flex-direction: column; gap: 6px; transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease; }
+    .ds-drop.is-dragover { border-style: solid; border-color: var(--sp-primary, #0071e3); background: rgba(0, 113, 227, 0.10); box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.16); }
     .ds-result { padding: 8px 10px; border-radius: 9px; border: 1px solid var(--sp-border-soft, #e8e8ed); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
     .ds-result.tone-success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
     .ds-result.tone-primary { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
     .ds-cov-box { padding: 7px 8px; border-radius: 7px; background: rgba(255, 255, 255, 0.9); border: 1px solid #bfdbfe; display: flex; flex-direction: column; gap: 5px; }
     .ds-cov-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .ds-date-input { height: 26px; padding: 0 6px; border: 1px solid #d2d2d7; border-radius: 6px; font-size: 11.5px; font-family: var(--sp-mono); background: #ffffff; color: #1d1d1f; }
+    .ds-date-input { height: 26px; padding: 0 6px; border: 1px solid #d2d2d7; border-radius: 6px; font-size: 12px; font-family: var(--sp-mono); background: #ffffff; color: #1d1d1f; }
     .ds-flow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 2px; }
-    .ds-flow-step { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid #e5e7eb; background: #f9fafb; color: #6b7280; white-space: nowrap; }
+    .ds-flow-step { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid #e5e7eb; background: #f9fafb; color: #52525b; white-space: nowrap; }
     .ds-flow-step.is-done { background: #ecfdf5; border-color: #bbf7d0; color: #15803d; }
     .ds-flow-step.is-current { background: #0071e3; border-color: #0071e3; color: #ffffff; }
-    .ds-flow-step.is-idle { background: #f3f4f6; color: #9ca3af; }
+    .ds-flow-step.is-idle { background: #f3f4f6; color: #52525b; }
     .ds-flow-arrow { color: #9ca3af; font-size: 12px; padding: 0 2px; }
     .ds-flow-now { font-size: 12px; color: #1d1d1f; line-height: 1.5; }
     .ds-flow-now b { color: #0071e3; }
     .ds-flow-stack { display: flex; flex-direction: column; gap: 3px; }
-    .ds-mini-btn { appearance: none; border: 1px solid var(--sp-border, #d2d2d7); background: #ffffff; color: #1d1d1f; border-radius: 6px; height: 22px; padding: 0 7px; font-size: 11px; font-weight: 600; font-family: var(--sp-font); cursor: pointer; white-space: nowrap; }
+    .ds-mini-btn { appearance: none; border: 1px solid var(--sp-border, #d2d2d7); background: #ffffff; color: #1d1d1f; border-radius: 6px; min-height: 24px; height: 24px; padding: 0 7px; font-size: 12px; font-weight: 600; font-family: var(--sp-font); cursor: pointer; white-space: nowrap; }
     .ds-mini-btn:hover { background: var(--sp-surface, #f5f5f7); }
+    button.sb-badge { min-height: 24px; cursor: pointer; }
   `;
   bar.shadow.append(extraStyle);
 
@@ -481,7 +484,7 @@
     return el(
       'div',
       { className: 'ds-card tone-warn' },
-      el('div', { className: 'ds-card-title' }, '⚠ 检测到新店铺名称，注意避免重复建店'),
+      el('div', { className: 'ds-card-title' }, '提醒：检测到新店铺名称，注意避免重复建店'),
       el(
         'div',
         { className: 'ds-hint' },
@@ -563,6 +566,7 @@
           {
             className: 'sb-select',
             'aria-label': '切换已登记店铺',
+            title: state.shop?.shop_name || state.shop?.shop_id || '切换已登记店铺',
             onChange: (e) => {
               const picked = knownShops.find((s) => s.shop_key === e.target.value);
               if (!picked) return;
@@ -707,7 +711,7 @@
       el(
         'div',
         { className: 'ds-card-head' },
-        el('span', { className: 'ds-verdict tone-warn' }, '🎯 工作台指定补采目标'),
+        el('span', { className: 'ds-verdict tone-warn' }, '工作台指定补采目标'),
         el(
           'button',
           {
@@ -926,13 +930,28 @@
       },
     });
 
+    let dragDepth = 0;
     const dropBox = el(
       'div',
       {
         className: 'ds-drop',
-        onDragover: (e) => e.preventDefault(),
+        onDragenter: (e) => {
+          e.preventDefault();
+          dragDepth += 1;
+          dropBox.classList.add('is-dragover');
+        },
+        onDragover: (e) => {
+          e.preventDefault();
+          dropBox.classList.add('is-dragover');
+        },
+        onDragleave: () => {
+          dragDepth = Math.max(0, dragDepth - 1);
+          if (dragDepth === 0) dropBox.classList.remove('is-dragover');
+        },
         onDrop: (e) => {
           e.preventDefault();
+          dragDepth = 0;
+          dropBox.classList.remove('is-dragover');
           const f = e.dataTransfer?.files?.[0];
           if (f) void handlePickFile(f);
         },
@@ -946,7 +965,7 @@
           'button',
           {
             type: 'button',
-            className: 'sb-btn sb-btn-primary',
+            className: pv ? 'sb-btn' : 'sb-btn sb-btn-primary',
             disabled: state.importLoading || state.blocked,
             onClick: () => fileInput.click(),
           },
@@ -958,7 +977,7 @@
 
     const details = [];
     if (state.filenameWarning) {
-      details.push(el('div', { className: 'sb-banner-warn' }, `⚠ ${state.filenameWarning}`));
+      details.push(el('div', { className: 'sb-banner-warn' }, `提醒：${state.filenameWarning}`));
     }
     if (state.importError) {
       details.push(el('div', { className: 'sb-banner-danger' }, state.importError));
@@ -1142,6 +1161,7 @@
     const pv = state.importPreview;
     const pvTotal = pv ? pv.totals?.received ?? (pv.totals?.would_insert ?? 0) + (pv.totals?.would_update ?? 0) : 0;
     const pvCanConfirm = Boolean(pv) && (pvTotal > 0 || Boolean(state.coverageStart && state.coverageEnd));
+    const drawerOpen = bar.isDrawerOpen();
 
     bar.setActions(
       topFileInput,
@@ -1149,7 +1169,7 @@
         'button',
         {
           type: 'button',
-          className: 'sb-btn sb-btn-primary',
+          className: pv ? 'sb-btn' : 'sb-btn sb-btn-primary',
           disabled: busy || state.blocked,
           title: `选择或拖入刚导出的${source.shortLabel}报表文件`,
           onClick: () => topFileInput.click(),
@@ -1184,13 +1204,14 @@
                 }).then(() => refreshCoverage());
               },
             },
-            '已人工处理',
+            '已完成验证，解除熔断',
           )
         : el(
             'button',
             {
               type: 'button',
-              className: 'sb-btn sb-btn-ghost',
+              className: `sb-btn ${drawerOpen ? 'is-active' : 'sb-btn-ghost'}`,
+              'aria-expanded': drawerOpen ? 'true' : 'false',
               onClick: () => bar.toggleDrawer(undefined, { userInitiated: true }),
             },
             '引导/导入',
@@ -1226,7 +1247,7 @@
         'div',
         { className: 'ds-stack' },
         state.blocked
-          ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.blockReason}。请人工处理验证/登录后点击「已人工处理」。`)
+          ? el('div', { className: 'sb-banner-danger' }, `已熔断：${state.blockReason}。请人工处理验证/登录后点击「已完成验证，解除熔断」。`)
           : null,
         renderShopBar(),
         renderSplitShopWarningCard(),
@@ -1311,7 +1332,9 @@
       if (next) {
         state.targetHint = next;
         const switched = applyTargetHintShop(next, state.coverageData?.shops || []);
-        bar.toggleDrawer(true, { userInitiated: true });
+        if (document.visibilityState === 'visible') {
+          bar.toggleDrawer(true, { userInitiated: true });
+        }
         if (!switched) render();
       }
     }
@@ -1355,12 +1378,7 @@
     }
     if (nextSource.id !== source.id) {
       source = nextSource;
-      const titleEl = bar.barEl.querySelector('.sb-title');
-      if (titleEl) {
-        const nextTitle = source.shortLabel || source.label;
-        titleEl.textContent = nextTitle;
-        titleEl.setAttribute('title', nextTitle);
-      }
+      bar.setTitle?.(source.shortLabel || source.label);
       const drawerTitleEl = bar.drawerEl.querySelector('.sb-drawer-title');
       if (drawerTitleEl) {
         drawerTitleEl.textContent = `${source.label} · 采集引导与导入`;

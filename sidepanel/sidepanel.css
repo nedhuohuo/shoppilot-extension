@@ -1,3 +1,9 @@
+:root {
+  --sp-success: #15803d;
+  --sp-warn: #b45309;
+  --sp-danger: #b91c1c;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -24,7 +30,7 @@ html, body {
 .sp-header {
   position: sticky;
   top: 0;
-  z-index: 10;
+  z-index: var(--sp-z-sticky);
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--sp-border-soft);
@@ -32,6 +38,12 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.sp-header .sp-tabs {
+  position: static;
+  top: auto;
+  z-index: auto;
 }
 
 .sp-header-row {
@@ -116,6 +128,46 @@ html, body {
   font-size: 12px;
 }
 
+.sp-ellipsis,
+.sp-lib-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-pwd-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sp-pwd-wrap .sp-input {
+  width: 100%;
+  padding-right: 48px;
+}
+
+.sp-pwd-toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--sp-muted);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--sp-font);
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.sp-pwd-toggle:hover {
+  background: var(--sp-surface);
+  color: var(--sp-fg);
+}
+
 .sp-mono {
   font-family: var(--sp-mono);
   font-size: var(--sp-text-xs);
@@ -160,6 +212,16 @@ html, body {
   background: var(--sp-danger);
   border-color: var(--sp-danger);
   color: var(--sp-bg);
+}
+
+.sp-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--sp-fg-secondary);
+}
+.sp-btn-ghost:hover:not(:disabled) {
+  background: var(--sp-surface);
+  color: var(--sp-fg);
 }
 
 .sp-btn-sm {
@@ -396,6 +458,9 @@ html, body {
   bottom: 0;
   left: 0;
   right: 0;
+  max-width: 440px;
+  margin: 0 auto;
+  z-index: var(--sp-z-sticky);
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
   border-top: 1px solid var(--sp-border-soft);
@@ -410,6 +475,9 @@ html, body {
   background: var(--sp-danger-bg);
   border-top-color: var(--sp-danger-border);
   color: var(--sp-danger);
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
 }
 
 /* ---- 小红书 / 抖音无水印视频解析入库面板 ---- */
@@ -684,11 +752,11 @@ html, body {
   flex-shrink: 0;
 }
 .sp-promo-verdict.tone-success {
-  background: var(--sp-success);
+  background: #15803d;
   color: var(--sp-bg);
 }
 .sp-promo-verdict.tone-warn {
-  background: #d97706;
+  background: #b45309;
   color: var(--sp-bg);
 }
 .sp-promo-verdict.tone-primary {
@@ -769,6 +837,13 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sp-promo-import-zone.is-dragover {
+  border-style: solid;
+  border-color: var(--sp-primary);
+  background: rgba(0, 113, 227, 0.10);
+  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.16);
 }
 .sp-promo-preview {
   padding: 8px 10px;
@@ -878,4 +953,27 @@ html, body {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+@media (max-width: 380px) {
+  .sp-ds-date-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .sp-ds-date-input {
+    width: 100%;
+  }
+  .sp-ds-date-sep {
+    align-self: center;
+    line-height: 1;
+  }
+  .sp-pack-grid {
+    grid-template-columns: 1fr;
+  }
+  .sp-pack-btn {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
 }

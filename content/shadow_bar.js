@@ -5,7 +5,7 @@
  * createShadowBar({ id, title, badgeText, badgeTone = 'neutral', drawerTitle = '运行日志',
  *                   defaultDock = 'br', defaultDrawerSize = 'compact',
  *                   onCollapseChange, onDrawerChange, onOpenSidePanel })
- * -> { host, shadow, barEl, drawerEl, tickerEl, setBadge, setMidContent, setActions,
+ * -> { host, shadow, barEl, drawerEl, tickerEl, setTitle, setBadge, setMidContent, setActions,
  *      setDrawerContent, toggleDrawer, isDrawerOpen, setDockPosition, setDrawerSize,
  *      setLiveTicker, clearLiveTicker, setAlertCount, incrementAlertCount, clearAlertCount,
  *      getAlertCount, setCollapsed, destroy }
@@ -23,7 +23,9 @@ const DOCK_LABELS = {
   bl: '左下',
 };
 const VALID_SIZES = new Set(['compact', 'wide']);
+const VALID_BAR_POSITIONS = new Set(['top', 'bottom']);
 const DOCK_STORAGE_KEY = 'sp_shadow_bar_dock_pos';
+const BAR_POS_STORAGE_KEY = 'sp_shadow_bar_vertical_pos';
 
 const SHADOW_BAR_CSS = `
 :host {
@@ -39,13 +41,13 @@ const SHADOW_BAR_CSS = `
   --sp-primary: #0071e3;
   --sp-primary-hover: #0077ed;
   --sp-primary-fg: #ffffff;
-  --sp-success: #16a34a;
+  --sp-success: #15803d;
   --sp-success-bg: #ecfdf3;
   --sp-success-border: #bbf7d0;
-  --sp-warn: #d97706;
+  --sp-warn: #b45309;
   --sp-warn-bg: #fffbeb;
   --sp-warn-border: #fde68a;
-  --sp-danger: #dc2626;
+  --sp-danger: #b91c1c;
   --sp-danger-bg: #fef2f2;
   --sp-danger-border: #fecaca;
   --sp-radius-sm: 8px;
@@ -71,6 +73,11 @@ const SHADOW_BAR_CSS = `
   z-index: 2147483640;
   font-family: var(--sp-font);
   color: var(--sp-fg);
+}
+
+.sb-shell.pos-bottom {
+  top: auto;
+  bottom: 10px;
 }
 
 .sb-shell.is-collapsed {
@@ -102,16 +109,24 @@ const SHADOW_BAR_CSS = `
 }
 
 .sb-bar button:focus-visible,
+.sb-bar select:focus-visible,
+.sb-bar input:focus-visible,
 .sb-drawer button:focus-visible,
 .sb-drawer input:focus-visible,
-.sb-drawer select:focus-visible {
+.sb-drawer select:focus-visible,
+.sb-drawer [tabindex]:focus-visible,
+.sb-ticker button:focus-visible,
+.sb-capsule:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--sp-primary);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }
@@ -148,13 +163,18 @@ const SHADOW_BAR_CSS = `
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--sp-radius-pill);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
   border: 1px solid transparent;
+}
+
+button.sb-badge {
+  min-height: 24px;
+  cursor: pointer;
 }
 
 .sb-badge.tone-neutral {
@@ -164,7 +184,7 @@ const SHADOW_BAR_CSS = `
 }
 .sb-badge.tone-primary {
   background: #e8f3ff;
-  color: var(--sp-primary);
+  color: #005bb8;
   border-color: #bfdbfe;
 }
 .sb-badge.tone-success {
@@ -208,7 +228,7 @@ const SHADOW_BAR_CSS = `
   border-radius: var(--sp-radius-sm);
   height: 28px;
   padding: 0 7px;
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.15s ease, color 0.15s ease;
@@ -256,6 +276,10 @@ const SHADOW_BAR_CSS = `
   left: 14px;
   bottom: 14px;
 }
+.sb-drawer.dock-br.bar-pos-bottom,
+.sb-drawer.dock-bl.bar-pos-bottom {
+  bottom: 58px;
+}
 
 .sb-drawer-header {
   height: 34px;
@@ -294,9 +318,11 @@ const SHADOW_BAR_CSS = `
   background: transparent;
   color: var(--sp-muted);
   border-radius: 6px;
+  min-width: 24px;
+  min-height: 24px;
   height: 24px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--sp-font);
   cursor: pointer;
   display: inline-flex;
@@ -324,10 +350,10 @@ const SHADOW_BAR_CSS = `
   z-index: 2147483640;
   display: none;
   align-items: center;
-  gap: 7px;
+  gap: 2px;
   height: 32px;
   max-width: min(380px, calc(100vw - 24px));
-  padding: 0 8px 0 10px;
+  padding: 0 4px 0 0;
   border-radius: var(--sp-radius-pill);
   background: rgba(255, 255, 255, 0.95);
   backdrop-filter: blur(14px);
@@ -335,9 +361,25 @@ const SHADOW_BAR_CSS = `
   border: 1px solid var(--sp-border);
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.10), 0 1px 3px rgba(0, 0, 0, 0.06);
   font-family: var(--sp-font);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--sp-fg);
+}
+.sb-ticker-main {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border-radius: var(--sp-radius-pill);
   cursor: pointer;
+  text-align: left;
 }
 .sb-ticker.is-visible {
   display: inline-flex;
@@ -353,6 +395,10 @@ const SHADOW_BAR_CSS = `
 .sb-ticker.dock-bl {
   left: 14px;
   bottom: 14px;
+}
+.sb-ticker.dock-br.bar-pos-bottom,
+.sb-ticker.dock-bl.bar-pos-bottom {
+  bottom: 58px;
 }
 .sb-ticker.tone-warn {
   background: var(--sp-warn-bg);
@@ -389,7 +435,7 @@ const SHADOW_BAR_CSS = `
   min-width: 0;
 }
 .sb-ticker-open {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--sp-primary);
   flex-shrink: 0;
@@ -401,8 +447,10 @@ const SHADOW_BAR_CSS = `
   color: var(--sp-muted);
   font-size: 13px;
   line-height: 1;
-  width: 20px;
-  height: 20px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   cursor: pointer;
   display: inline-flex;
@@ -425,9 +473,10 @@ const SHADOW_BAR_CSS = `
   border-radius: 999px;
   background: var(--sp-danger);
   color: #ffffff;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   font-family: var(--sp-mono);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   margin-left: 3px;
 }
@@ -452,6 +501,10 @@ const SHADOW_BAR_CSS = `
   font-size: 12px;
   font-weight: 600;
   color: var(--sp-fg);
+}
+.sb-capsule.pos-bottom {
+  top: auto;
+  bottom: 10px;
 }
 .sb-capsule.is-visible {
   display: inline-flex;
@@ -514,15 +567,21 @@ const SHADOW_BAR_CSS = `
 .sb-btn-ghost:hover:not(:disabled) {
   background: var(--sp-surface);
 }
+.sb-btn.is-active,
+.sb-btn.is-active:hover:not(:disabled) {
+  background: var(--sp-fg);
+  border-color: var(--sp-fg);
+  color: #ffffff;
+}
 
 .sb-mono {
   font-family: var(--sp-mono);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sb-muted {
   color: var(--sp-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .sb-select {
@@ -572,10 +631,14 @@ const SHADOW_BAR_CSS = `
 }
 
 .sb-progress-fill {
+  width: 100%;
   height: 100%;
   border-radius: var(--sp-radius-pill);
   background: var(--sp-primary);
-  transition: width 0.2s ease;
+  transform-origin: left center;
+  transform: scaleX(var(--sb-progress, 1));
+  transition: transform 0.2s ease, width 0.2s ease;
+  will-change: transform;
 }
 
 .sb-text-ellipsis {
@@ -628,6 +691,10 @@ function normalizeSize(size) {
   return VALID_SIZES.has(size) ? size : 'compact';
 }
 
+function normalizeBarPosition(pos) {
+  return VALID_BAR_POSITIONS.has(pos) ? pos : 'top';
+}
+
 function appendNodes(target, nodes) {
   for (const item of nodes.flat(Infinity)) {
     if (item === undefined || item === null || item === false) continue;
@@ -672,8 +739,10 @@ export function createShadowBar({
   shadow.append(styleEl);
 
   let isCollapsed = false;
+  let barPosition = 'top';
   let drawerOpen = false;
   let userClosedDrawer = false;
+  let currentTitle = String(title ?? '');
   let currentTone = normalizeTone(badgeTone);
   let dockPosition = normalizeDock(defaultDock);
   let drawerSize = normalizeSize(defaultDrawerSize);
@@ -682,12 +751,27 @@ export function createShadowBar({
   let tickerDismissed = false;
   let alertCount = 0;
 
+  const titleEl = el('span', { className: 'sb-title', title: currentTitle }, currentTitle);
   const badgeEl = el('span', { className: `sb-badge tone-${currentTone}`, title: badgeText || '' }, badgeText || '');
   if (!badgeText) badgeEl.style.display = 'none';
 
-  const capsuleBadgeEl = el('span', { className: `sb-badge tone-${currentTone}` }, badgeText || title);
+  const capsuleTitleEl = el('span', null, currentTitle);
+  const capsuleBadgeEl = el('span', { className: `sb-badge tone-${currentTone}` }, badgeText || currentTitle);
   const midEl = el('div', { className: 'sb-mid' });
   const actionsEl = el('div', { className: 'sb-actions' });
+
+  const posToggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'sb-collapse-btn sb-pos-btn',
+      'data-role': 'bar-pos-toggle',
+      'aria-label': '切换悬浮条停靠位置',
+      title: '将悬浮条移至页面底部（避免遮挡顶栏）',
+      onClick: () => toggleBarPosition({ persist: true }),
+    },
+    '置底',
+  );
 
   const collapseBtn = el(
     'button',
@@ -702,16 +786,17 @@ export function createShadowBar({
 
   const barEl = el(
     'div',
-    { className: 'sb-bar', role: 'region', 'aria-label': title },
+    { className: 'sb-bar', role: 'region', 'aria-label': currentTitle },
     el(
       'div',
       { className: 'sb-left' },
       el('span', { className: 'sb-dot', 'aria-hidden': 'true' }),
-      el('span', { className: 'sb-title', title }, title),
+      titleEl,
       badgeEl,
     ),
     midEl,
     actionsEl,
+    posToggleBtn,
     collapseBtn,
   );
 
@@ -771,6 +856,7 @@ export function createShadowBar({
       type: 'button',
       className: 'sb-icon-btn',
       'data-role': 'drawer-close',
+      'aria-label': '关闭日志浮窗',
       title: '关闭日志浮窗',
       onClick: () => toggleDrawer(false, { userInitiated: true }),
     },
@@ -799,14 +885,26 @@ export function createShadowBar({
 
   // 单行迷你动态条（Live Ticker）
   const tickerTextEl = el('span', { className: 'sb-ticker-text' }, '');
+  const tickerMainBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'sb-ticker-main',
+      title: '点击展开日志浮窗',
+      onClick: () => toggleDrawer(true, { userInitiated: true }),
+    },
+    el('span', { className: 'sb-ticker-dot', 'aria-hidden': 'true' }),
+    tickerTextEl,
+    el('span', { className: 'sb-ticker-open' }, '日志'),
+  );
   const tickerCloseBtn = el(
     'button',
     {
       type: 'button',
       className: 'sb-ticker-close',
+      'aria-label': '隐藏单行动态提示',
       title: '隐藏单行动态提示',
-      onClick: (ev) => {
-        ev?.stopPropagation?.();
+      onClick: () => {
         tickerDismissed = true;
         syncTickerClass();
       },
@@ -818,12 +916,8 @@ export function createShadowBar({
     {
       className: `sb-ticker dock-${dockPosition} tone-neutral`,
       role: 'status',
-      title: '点击展开日志浮窗',
-      onClick: () => toggleDrawer(true, { userInitiated: true }),
     },
-    el('span', { className: 'sb-ticker-dot', 'aria-hidden': 'true' }),
-    tickerTextEl,
-    el('span', { className: 'sb-ticker-open' }, '日志'),
+    tickerMainBtn,
     tickerCloseBtn,
   );
 
@@ -832,22 +926,54 @@ export function createShadowBar({
     {
       type: 'button',
       className: 'sb-capsule',
-      title: `展开${title}`,
+      title: `展开${currentTitle}`,
       onClick: () => setCollapsed(false),
     },
     el('span', { className: 'sb-dot', 'aria-hidden': 'true' }),
-    el('span', null, title),
+    capsuleTitleEl,
     capsuleBadgeEl,
   );
 
+  const handleEscapeKey = (ev) => {
+    if (ev?.key === 'Escape' && drawerOpen) {
+      toggleDrawer(false, { userInitiated: true });
+    }
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('keydown', handleEscapeKey);
+  }
+
   shadow.append(shellEl, drawerEl, tickerEl, capsuleEl);
   (document.documentElement || document.body).append(host);
+
+  function syncShellClass() {
+    shellEl.className = [
+      'sb-shell',
+      barPosition === 'bottom' ? 'pos-bottom' : '',
+      isCollapsed ? 'is-collapsed' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    capsuleEl.className = [
+      'sb-capsule',
+      barPosition === 'bottom' ? 'pos-bottom' : '',
+      isCollapsed ? 'is-visible' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    posToggleBtn.textContent = barPosition === 'bottom' ? '置顶' : '置底';
+    posToggleBtn.title =
+      barPosition === 'bottom'
+        ? '将悬浮条移回页面顶部'
+        : '将悬浮条移至页面底部（避免遮挡顶栏）';
+  }
 
   function syncDrawerClass() {
     drawerEl.className = [
       'sb-drawer',
       `dock-${dockPosition}`,
       `size-${drawerSize}`,
+      barPosition === 'bottom' ? 'bar-pos-bottom' : '',
       drawerOpen ? 'is-open' : '',
     ]
       .filter(Boolean)
@@ -861,26 +987,45 @@ export function createShadowBar({
       'sb-ticker',
       `dock-${dockPosition}`,
       `tone-${tickerTone}`,
+      barPosition === 'bottom' ? 'bar-pos-bottom' : '',
       visible ? 'is-visible' : '',
     ]
       .filter(Boolean)
       .join(' ');
   }
 
-  // 读取持久化的停靠角偏好
+  // 读取持久化的停靠角与顶条上下停靠偏好
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local?.get) {
-      chrome.storage.local.get([DOCK_STORAGE_KEY], (res) => {
+      chrome.storage.local.get([DOCK_STORAGE_KEY, BAR_POS_STORAGE_KEY], (res) => {
         const saved = res?.[DOCK_STORAGE_KEY];
         if (saved && VALID_DOCKS.includes(saved)) {
           dockPosition = saved;
-          syncDrawerClass();
-          syncTickerClass();
         }
+        const savedBarPos = res?.[BAR_POS_STORAGE_KEY];
+        if (savedBarPos && VALID_BAR_POSITIONS.has(savedBarPos)) {
+          barPosition = savedBarPos;
+        }
+        syncShellClass();
+        syncDrawerClass();
+        syncTickerClass();
       });
     }
   } catch {
     // 非扩展测试环境静默忽略
+  }
+
+  function setTitle(text) {
+    const next = String(text ?? '');
+    currentTitle = next;
+    titleEl.textContent = next;
+    titleEl.title = next;
+    barEl.setAttribute('aria-label', next);
+    capsuleTitleEl.textContent = next;
+    capsuleEl.title = `展开${next}`;
+    if (!badgeEl.textContent) {
+      capsuleBadgeEl.textContent = next;
+    }
   }
 
   function setBadge(text, tone = currentTone) {
@@ -891,7 +1036,7 @@ export function createShadowBar({
     badgeEl.className = `sb-badge tone-${currentTone}`;
     badgeEl.style.display = label ? 'inline-flex' : 'none';
 
-    capsuleBadgeEl.textContent = label || title;
+    capsuleBadgeEl.textContent = label || currentTitle;
     capsuleBadgeEl.className = `sb-badge tone-${currentTone}`;
   }
 
@@ -1005,12 +1150,36 @@ export function createShadowBar({
     return alertCount;
   }
 
+  function setBarPosition(pos, { persist = false } = {}) {
+    barPosition = normalizeBarPosition(pos);
+    syncShellClass();
+    syncDrawerClass();
+    syncTickerClass();
+    if (persist) {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.storage?.local?.set) {
+          chrome.storage.local.set({ [BAR_POS_STORAGE_KEY]: barPosition });
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return barPosition;
+  }
+
+  function toggleBarPosition({ persist = true } = {}) {
+    return setBarPosition(barPosition === 'bottom' ? 'top' : 'bottom', { persist });
+  }
+
+  function getBarPosition() {
+    return barPosition;
+  }
+
   function setCollapsed(collapsed) {
     const next = Boolean(collapsed);
     if (next === isCollapsed) return isCollapsed;
     isCollapsed = next;
-    shellEl.className = isCollapsed ? 'sb-shell is-collapsed' : 'sb-shell';
-    capsuleEl.className = isCollapsed ? 'sb-capsule is-visible' : 'sb-capsule';
+    syncShellClass();
     if (isCollapsed && drawerOpen) {
       toggleDrawer(false);
     }
@@ -1021,6 +1190,9 @@ export function createShadowBar({
   }
 
   function destroy() {
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', handleEscapeKey);
+    }
     host.remove();
   }
 
@@ -1031,6 +1203,7 @@ export function createShadowBar({
     drawerEl,
     drawerBodyEl,
     tickerEl,
+    setTitle,
     setBadge,
     setMidContent,
     setActions,
@@ -1045,6 +1218,9 @@ export function createShadowBar({
     incrementAlertCount,
     clearAlertCount,
     getAlertCount,
+    setBarPosition,
+    toggleBarPosition,
+    getBarPosition,
     setCollapsed,
     destroy,
   };

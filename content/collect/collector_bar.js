@@ -126,7 +126,7 @@
         const labelBase = String(folder.title || cid).trim();
         const modelSuffix = folder.specific_model ? ` (${folder.specific_model})` : '';
         const isRec = Boolean(recCoreId && cid === recCoreId);
-        const prefix = isRec ? '⭐ 推荐合并 · 手工：' : '手工：';
+        const prefix = isRec ? '[推荐合并] 手工：' : '手工：';
         return el(
           'option',
           { value: cid, selected: selectedId === cid },
@@ -146,7 +146,7 @@
               className: 'sb-badge tone-success',
               title: `已自动按${rec.matchReason}选中手工档案「${rec.title}」，采集时将保留原本地留档区素材并补齐 TB 资料`,
             },
-            `✨ 已匹配：${rec.matchedToken || rec.title}`,
+            `已匹配：${rec.matchedToken || rec.title}`,
           ),
         );
       } else {
@@ -159,7 +159,7 @@
               title: `检测到同型号手工档案「${rec.title}」（${rec.matchReason}），点击切换合并写入避免重复建档`,
               onClick: () => collector.setTargetCoreId(recCoreId),
             },
-            `✨ 合并手工档案 (${rec.matchedToken || rec.title})`,
+            `合并手工档案 (${rec.matchedToken || rec.title})`,
           ),
         );
       }
@@ -423,7 +423,7 @@
         el('div', { style: { fontWeight: '600', marginBottom: '6px' } }, '部分缺失 / 下载失败明细：'),
         el(
           'ul',
-          { style: { margin: '0', paddingLeft: '18px', color: '#424245' } },
+          { style: { margin: '0', paddingLeft: '18px', color: 'var(--sp-fg-secondary)' } },
           ...(detailItems.length > 0
             ? detailItems.map((line) => el('li', null, line))
             : [el('li', null, state.reason || '个别资源拉取失败')]),
@@ -495,8 +495,8 @@
     bar.setBadge('采集失败', 'danger');
     bar.setLiveTicker(`采集失败 · ${failReason}`, 'danger');
     bar.setDrawerContent(
-      el('div', { style: { fontWeight: '600', marginBottom: '6px', color: '#dc2626' } }, '采集失败 / 冲突原因：'),
-      el('div', { style: { lineHeight: '1.5', color: '#1d1d1f', wordBreak: 'break-word' } }, failReason),
+      el('div', { style: { fontWeight: '600', marginBottom: '6px', color: 'var(--sp-danger)' } }, '采集失败 / 冲突原因：'),
+      el('div', { style: { lineHeight: '1.5', color: 'var(--sp-fg)', wordBreak: 'break-word' } }, failReason),
     );
     bar.setMidContent(
       idChip,
@@ -514,6 +514,15 @@
           onClick: () => startWithSelectedScope(),
         },
         '重试',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'sb-btn',
+          onClick: () => bar.toggleDrawer(undefined, { userInitiated: true }),
+        },
+        '查看明细',
       ),
       el(
         'button',

@@ -53,8 +53,12 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     selectedUserId: '',
     featureDraft: {}, // feature_key -> 'inherit' | 'on' | 'off'
     savingFeatures: false,
+    busyAction: '', // 防连点锁：create_user | toggle_status:<id> | revoke_sessions:<id> | reset_password | create_invite | revoke_invite:<id> | save_defaults
+    confirmAction: '', // 高危操作内联二次确认：disable_user:<id> | revoke_sessions:<id> | revoke_invite:<id>
     userSearch: '',
     createModalOpen: false,
+    createModalError: '',
+    createPwdVisible: false,
     createDraft: {
       username: '',
       display_name: '',
@@ -65,6 +69,8 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     },
     resetPwdUser: null, // { user_id, username }
     resetPwdDraft: '',
+    resetPwdVisible: false,
+    resetModalError: '',
     invites: [],
     inviteDraft: {
       note: '',
@@ -151,9 +157,16 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
 
   async function handleCreateUser(evt) {
     evt.preventDefault();
+    if (local.busyAction) return;
     const d = local.createDraft;
     if (!d.username.trim() || !d.password) {
-      notify('err', '请填写用户名和初始密码');
+      local.createModalError = '请填写用户名和初始密码';
+      draw();
+      return;
+    }
+    if (d.password.length < 8) {
+      local.createModalError = '初始密码至少 8 位';
+      draw();
       return;
     }
     const feature_overrides = {};
@@ -161,6 +174,9 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
       if (mode === 'on') feature_overrides[k] = true;
       else if (mode === 'off') feature_overrides[k] = false;
     }
+    local.busyAction = 'create_user';
+    local.createModalError = '';
+    draw();
     try {
       const created = await swOrThrow(MSG.ADMIN_USER_CREATE, {
         username: d.username.trim(),
@@ -171,6 +187,8 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         feature_overrides,
       });
       local.createModalOpen = false;
+      local.createModalError = '';
+      local.createPwdVisible = false;
       local.createDraft = {
         username: '',
         display_name: '',
@@ -180,17 +198,26 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         overrides: {},
       };
       local.selectedUserId = created?.user_id || '';
+      local.busyAction = '';
       notify('ok', `已创建账号「${created.username}」并分配独立租户空间 ${created.tenant_id}`);
       await loadAll();
     } catch (err) {
-      notify('err', err?.message || '创建用户失败');
+      local.createModalError = err?.message || '创建用户失败';
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleToggleUserStatus(user) {
+    if (local.busyAction) return;
     const nextStatus = user.status === 'active' ? 'disabled' : 'active';
+    local.busyAction = `toggle_status:${user.user_id}`;
+    local.confirmAction = '';
+    draw();
     try {
       await swOrThrow(MSG.ADMIN_USER_UPDATE, { userId: user.user_id, status: nextStatus });
+      local.busyAction = '';
       notify(
         'ok',
         nextStatus === 'disabled'
@@ -200,47 +227,73 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
       await loadAll();
     } catch (err) {
       notify('err', err?.message || '更新账号状态失败');
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleRevokeSessions(user) {
+    if (local.busyAction) return;
+    local.busyAction = `revoke_sessions:${user.user_id}`;
+    local.confirmAction = '';
+    draw();
     try {
       const res = await swOrThrow(MSG.ADMIN_USER_REVOKE_SESSIONS, { userId: user.user_id });
+      local.busyAction = '';
       notify('ok', `已踢出「${user.username}」的 ${res?.revoked_sessions ?? 0} 个活跃会话`);
       await loadAll();
     } catch (err) {
       notify('err', err?.message || '吊销会话失败');
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleResetPasswordSubmit(evt) {
     evt.preventDefault();
+    if (local.busyAction) return;
     if (!local.resetPwdUser || local.resetPwdDraft.length < 8) {
-      notify('err', '新密码至少 8 位');
+      local.resetModalError = '新密码至少 8 位';
+      draw();
       return;
     }
+    const targetUser = local.resetPwdUser;
+    local.busyAction = 'reset_password';
+    local.resetModalError = '';
+    draw();
     try {
       await swOrThrow(MSG.ADMIN_USER_RESET_PASSWORD, {
-        userId: local.resetPwdUser.user_id,
+        userId: targetUser.user_id,
         new_password: local.resetPwdDraft,
         must_change_password: true,
       });
-      notify('ok', `已重置「${local.resetPwdUser.username}」的密码并强制下线`);
       local.resetPwdUser = null;
       local.resetPwdDraft = '';
+      local.resetPwdVisible = false;
+      local.resetModalError = '';
+      local.busyAction = '';
+      notify('ok', `已重置「${targetUser.username}」的密码并强制下线`);
       await loadAll();
     } catch (err) {
-      notify('err', err?.message || '重置密码失败');
+      local.resetModalError = err?.message || '重置密码失败';
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleCreateInvite(evt) {
     evt.preventDefault();
+    if (local.busyAction) return;
     const preset_features = {};
     for (const [k, mode] of Object.entries(local.inviteDraft.presets || {})) {
       if (mode === 'on') preset_features[k] = true;
       else if (mode === 'off') preset_features[k] = false;
     }
+    local.busyAction = 'create_invite';
+    draw();
     try {
       const created = await swOrThrow(MSG.ADMIN_INVITE_CREATE, {
         note: local.inviteDraft.note.trim(),
@@ -249,6 +302,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         preset_features,
       });
       local.inviteDraft = { note: '', max_uses: 1, expires_days: 7, presets: {} };
+      local.busyAction = '';
       if (navigator.clipboard?.writeText && created?.code) {
         await navigator.clipboard.writeText(created.code).catch(() => {});
         notify('ok', `已生成并复制邀请码：${created.code}`);
@@ -258,26 +312,44 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
       await loadAll();
     } catch (err) {
       notify('err', err?.message || '生成邀请码失败');
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleRevokeInvite(inv) {
+    if (local.busyAction) return;
+    local.busyAction = `revoke_invite:${inv.invite_id}`;
+    local.confirmAction = '';
+    draw();
     try {
       await swOrThrow(MSG.ADMIN_INVITE_REVOKE, { inviteId: inv.invite_id });
+      local.busyAction = '';
       notify('ok', `已作废邀请码 ${inv.code}`);
       await loadAll();
     } catch (err) {
       notify('err', err?.message || '作废邀请码失败');
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
   async function handleSaveSystemDefaults() {
+    if (local.busyAction) return;
+    local.busyAction = 'save_defaults';
+    draw();
     try {
       await swOrThrow(MSG.ADMIN_FEATURE_DEFAULTS_SET, { defaults: local.defaultsDraft });
+      local.busyAction = '';
       notify('ok', '已更新新用户系统默认 4 开关模板');
       await loadAll();
     } catch (err) {
       notify('err', err?.message || '保存默认模板失败');
+    } finally {
+      local.busyAction = '';
+      draw();
     }
   }
 
@@ -336,6 +408,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
               className: `admin-user-row ${active ? 'is-selected' : ''}`,
               onClick: () => {
                 local.selectedUserId = u.user_id;
+                local.confirmAction = '';
                 syncSelectedUserDraft();
                 draw();
               },
@@ -405,8 +478,11 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             {
               type: 'button',
               className: 'dash-btn dash-btn-primary',
+              disabled: Boolean(local.busyAction),
               onClick: () => {
                 local.createModalOpen = true;
+                local.createModalError = '';
+                local.createPwdVisible = false;
                 draw();
               },
             },
@@ -425,7 +501,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
               el(
                 'div',
                 null,
-                el('h3', null, `${selected.display_name || selected.username}（@${selected.username}）`),
+                el('h2', { className: 'dash-card-heading', style: { marginBottom: '4px' } }, `${selected.display_name || selected.username}（@${selected.username}）`),
                 el(
                   'div',
                   { className: 'dash-muted dash-mono' },
@@ -440,40 +516,130 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                   {
                     type: 'button',
                     className: 'dash-btn dash-btn-sm',
+                    disabled: Boolean(local.busyAction),
                     onClick: () => {
                       local.resetPwdUser = { user_id: selected.user_id, username: selected.username };
                       local.resetPwdDraft = '';
+                      local.resetPwdVisible = false;
+                      local.resetModalError = '';
                       draw();
                     },
                   },
                   '重置密码',
                 ),
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-sm',
-                    onClick: () => handleRevokeSessions(selected),
-                  },
-                  '踢下线',
-                ),
-                !isSelf
-                  ? el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `dash-btn dash-btn-sm ${selected.status === 'active' ? 'dash-btn-danger' : 'dash-btn-primary'}`,
-                        onClick: () => handleToggleUserStatus(selected),
+                (() => {
+                  const kickKey = `revoke_sessions:${selected.user_id}`;
+                  const isKicking = local.busyAction === kickKey;
+                  if (local.confirmAction === kickKey) {
+                    return el(
+                      'div',
+                      { style: 'display:inline-flex;gap:6px;align-items:center' },
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm dash-btn-danger',
+                          disabled: Boolean(local.busyAction),
+                          onClick: () => void handleRevokeSessions(selected),
+                        },
+                        isKicking ? '踢出中...' : '确认踢下线？',
+                      ),
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm',
+                          disabled: Boolean(local.busyAction),
+                          onClick: () => {
+                            local.confirmAction = '';
+                            draw();
+                          },
+                        },
+                        '取消',
+                      ),
+                    );
+                  }
+                  return el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      disabled: Boolean(local.busyAction),
+                      onClick: () => {
+                        local.confirmAction = kickKey;
+                        draw();
                       },
-                      selected.status === 'active' ? '禁用账号' : '启用账号',
-                    )
+                    },
+                    isKicking ? '踢出中...' : '踢下线',
+                  );
+                })(),
+                !isSelf
+                  ? (() => {
+                      const toggleBusyKey = `toggle_status:${selected.user_id}`;
+                      const disableConfirmKey = `disable_user:${selected.user_id}`;
+                      const isToggling = local.busyAction === toggleBusyKey;
+                      if (selected.status === 'active') {
+                        if (local.confirmAction === disableConfirmKey) {
+                          return el(
+                            'div',
+                            { style: 'display:inline-flex;gap:6px;align-items:center' },
+                            el(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dash-btn dash-btn-sm dash-btn-danger',
+                                disabled: Boolean(local.busyAction),
+                                onClick: () => void handleToggleUserStatus(selected),
+                              },
+                              isToggling ? '禁用中...' : '确认禁用？',
+                            ),
+                            el(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'dash-btn dash-btn-sm',
+                                disabled: Boolean(local.busyAction),
+                                onClick: () => {
+                                  local.confirmAction = '';
+                                  draw();
+                                },
+                              },
+                              '取消',
+                            ),
+                          );
+                        }
+                        return el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-sm dash-btn-danger',
+                            disabled: Boolean(local.busyAction),
+                            onClick: () => {
+                              local.confirmAction = disableConfirmKey;
+                              draw();
+                            },
+                          },
+                          isToggling ? '禁用中...' : '禁用账号',
+                        );
+                      }
+                      return el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm dash-btn-primary',
+                          disabled: Boolean(local.busyAction),
+                          onClick: () => void handleToggleUserStatus(selected),
+                        },
+                        isToggling ? '启用中...' : '启用账号',
+                      );
+                    })()
                   : null,
               ),
             ),
             el(
               'div',
               { className: 'admin-switches-header' },
-              el('h4', null, '4 大端到端流程功能开关（独立配置 · 保存即生效）'),
+              el('h3', { style: { margin: '0', fontSize: '14px', fontWeight: '700' } }, '4 大端到端流程功能开关（独立配置 · 保存即生效）'),
               selected.role === 'admin'
                 ? el('span', { className: 'admin-pill accent' }, '管理员默认拥有全部 4 项流程权限')
                 : el(
@@ -575,7 +741,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
       el(
         'form',
         { className: 'admin-card admin-invite-form', onSubmit: handleCreateInvite },
-        el('h3', null, '生成新邀请码（受邀用户注册时自动分配独立租户空间）'),
+        el('h2', { className: 'dash-card-heading', style: { marginBottom: '10px' } }, '生成新邀请码（受邀用户注册时自动分配独立租户空间）'),
         el(
           'div',
           { className: 'admin-form-grid' },
@@ -643,13 +809,21 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         el(
           'div',
           { style: 'margin-top:12px' },
-          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '生成邀请码'),
+          el(
+            'button',
+            {
+              type: 'submit',
+              className: 'dash-btn dash-btn-primary',
+              disabled: Boolean(local.busyAction),
+            },
+            local.busyAction === 'create_invite' ? '生成中...' : '生成邀请码',
+          ),
         ),
       ),
       el(
         'div',
         { className: 'admin-card' },
-        el('h3', null, `邀请码记录（${local.invites.length}）`),
+        el('h2', { className: 'dash-card-heading', style: { marginBottom: '10px' } }, `邀请码记录（${local.invites.length}）`),
         local.invites.length === 0
           ? el('div', { className: 'dash-muted' }, '暂无邀请码，请先在上方生成。')
           : el(
@@ -703,15 +877,52 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
                       '复制',
                     ),
                     inv.is_active
-                      ? el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-btn dash-btn-sm dash-btn-danger',
-                            onClick: () => handleRevokeInvite(inv),
-                          },
-                          '作废',
-                        )
+                      ? (() => {
+                          const revokeKey = `revoke_invite:${inv.invite_id}`;
+                          const isRevoking = local.busyAction === revokeKey;
+                          if (local.confirmAction === revokeKey) {
+                            return el(
+                              'div',
+                              { style: 'display:inline-flex;gap:6px;align-items:center' },
+                              el(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'dash-btn dash-btn-sm dash-btn-danger',
+                                  disabled: Boolean(local.busyAction),
+                                  onClick: () => void handleRevokeInvite(inv),
+                                },
+                                isRevoking ? '作废中...' : '确认作废？',
+                              ),
+                              el(
+                                'button',
+                                {
+                                  type: 'button',
+                                  className: 'dash-btn dash-btn-sm',
+                                  disabled: Boolean(local.busyAction),
+                                  onClick: () => {
+                                    local.confirmAction = '';
+                                    draw();
+                                  },
+                                },
+                                '取消',
+                              ),
+                            );
+                          }
+                          return el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm dash-btn-danger',
+                              disabled: Boolean(local.busyAction),
+                              onClick: () => {
+                                local.confirmAction = revokeKey;
+                                draw();
+                              },
+                            },
+                            isRevoking ? '作废中...' : '作废',
+                          );
+                        })()
                       : null,
                   ),
                 ),
@@ -725,7 +936,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     return el(
       'div',
       { className: 'admin-card' },
-      el('h3', null, '新用户默认 4 大流程功能模板'),
+      el('h2', { className: 'dash-card-heading', style: { marginBottom: '10px' } }, '新用户默认 4 大流程功能模板'),
       el(
         'p',
         { className: 'dash-muted' },
@@ -766,8 +977,13 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
         { style: 'margin-top:14px' },
         el(
           'button',
-          { type: 'button', className: 'dash-btn dash-btn-primary', onClick: handleSaveSystemDefaults },
-          '保存系统默认模板',
+          {
+            type: 'button',
+            className: 'dash-btn dash-btn-primary',
+            disabled: Boolean(local.busyAction),
+            onClick: () => void handleSaveSystemDefaults(),
+          },
+          local.busyAction === 'save_defaults' ? '保存中...' : '保存系统默认模板',
         ),
       ),
     );
@@ -777,7 +993,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     return el(
       'div',
       { className: 'admin-card' },
-      el('h3', null, `近期权限与账号操作审计（${local.auditLogs.length}）`),
+      el('h2', { className: 'dash-card-heading', style: { marginBottom: '10px' } }, `近期权限与账号操作审计（${local.auditLogs.length}）`),
       local.auditLogs.length === 0
         ? el('div', { className: 'dash-muted' }, '暂无审计日志')
         : el(
@@ -798,30 +1014,84 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     );
   }
 
+  let adminModalEscapeBound = false;
+  function handleAdminModalEscape(e) {
+    if (!e || e.key !== 'Escape' || e.__adminModalEscHandled) return;
+    if (local.resetPwdUser) {
+      if (local.busyAction === 'reset_password') return;
+      e.__adminModalEscHandled = true;
+      e.preventDefault?.();
+      local.resetPwdUser = null;
+      local.resetPwdDraft = '';
+      local.resetPwdVisible = false;
+      local.resetModalError = '';
+      draw();
+    } else if (local.createModalOpen) {
+      if (local.busyAction === 'create_user') return;
+      e.__adminModalEscHandled = true;
+      e.preventDefault?.();
+      local.createModalOpen = false;
+      local.createModalError = '';
+      local.createPwdVisible = false;
+      draw();
+    }
+  }
+
+  function syncAdminModalEscapeListener() {
+    const need = Boolean(local.createModalOpen || local.resetPwdUser);
+    if (need && !adminModalEscapeBound) {
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('keydown', handleAdminModalEscape);
+        adminModalEscapeBound = true;
+      }
+    } else if (!need && adminModalEscapeBound) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', handleAdminModalEscape);
+        adminModalEscapeBound = false;
+      }
+    }
+  }
+
   function renderCreateModal() {
     if (!local.createModalOpen) return null;
     const d = local.createDraft;
+    const submitting = local.busyAction === 'create_user';
     return el(
       'div',
       {
         className: 'dash-modal-backdrop',
+        onKeydown: handleAdminModalEscape,
         onClick: (e) => {
-          if (e.target === e.currentTarget) {
+          if (e.target === e.currentTarget && !submitting) {
             local.createModalOpen = false;
+            local.createModalError = '';
+            local.createPwdVisible = false;
             draw();
           }
         },
       },
       el(
         'form',
-        { className: 'dash-modal-card admin-create-modal', onSubmit: handleCreateUser },
-        el('h3', null, '新建用户（自动分配独立租户空间）'),
+        {
+          className: 'dash-modal-card admin-create-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '新建用户',
+          tabindex: '-1',
+          onSubmit: handleCreateUser,
+        },
+        el('h2', { className: 'dash-card-heading' }, '新建用户（自动分配独立租户空间）'),
+        local.createModalError
+          ? el('div', { className: 'dash-notice err', role: 'alert' }, local.createModalError)
+          : null,
         el(
           'label',
           { className: 'auth-field' },
           el('span', { className: 'auth-label' }, '账号 / 邮箱 *'),
           el('input', {
             type: 'text',
+            name: 'admin_create_username',
+            autocomplete: 'off',
             className: 'dash-input',
             placeholder: '3-64 位用户名或邮箱',
             value: d.username,
@@ -836,6 +1106,8 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
           el('span', { className: 'auth-label' }, '显示名称'),
           el('input', {
             type: 'text',
+            name: 'admin_create_display_name',
+            autocomplete: 'off',
             className: 'dash-input',
             placeholder: '可选',
             value: d.display_name,
@@ -848,14 +1120,39 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
           'label',
           { className: 'auth-field' },
           el('span', { className: 'auth-label' }, '初始密码（至少 8 位） *'),
-          el('input', {
-            type: 'password',
-            className: 'dash-input',
-            value: d.password,
-            onInput: (e) => {
-              d.password = e.target.value;
-            },
-          }),
+          (() => {
+            const pwdInput = el('input', {
+              type: local.createPwdVisible ? 'text' : 'password',
+              name: 'admin_create_password',
+              autocomplete: 'new-password',
+              className: 'dash-input',
+              value: d.password,
+              onInput: (e) => {
+                d.password = e.target.value;
+              },
+            });
+            const toggleBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'sp-pwd-toggle',
+                'aria-pressed': local.createPwdVisible ? 'true' : 'false',
+                'aria-label': local.createPwdVisible ? '隐藏初始密码' : '显示初始密码',
+                onClick: (e) => {
+                  e.preventDefault?.();
+                  e.stopPropagation?.();
+                  local.createPwdVisible = !local.createPwdVisible;
+                  pwdInput.type = local.createPwdVisible ? 'text' : 'password';
+                  pwdInput.setAttribute('type', local.createPwdVisible ? 'text' : 'password');
+                  toggleBtn.textContent = local.createPwdVisible ? '隐藏' : '显示';
+                  toggleBtn.setAttribute('aria-pressed', local.createPwdVisible ? 'true' : 'false');
+                  toggleBtn.setAttribute('aria-label', local.createPwdVisible ? '隐藏初始密码' : '显示初始密码');
+                },
+              },
+              local.createPwdVisible ? '隐藏' : '显示',
+            );
+            return el('div', { className: 'sp-pwd-wrap' }, pwdInput, toggleBtn);
+          })(),
         ),
         el(
           'div',
@@ -920,14 +1217,25 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             {
               type: 'button',
               className: 'dash-btn',
+              disabled: submitting,
               onClick: () => {
                 local.createModalOpen = false;
+                local.createModalError = '';
+                local.createPwdVisible = false;
                 draw();
               },
             },
             '取消',
           ),
-          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '确认创建'),
+          el(
+            'button',
+            {
+              type: 'submit',
+              className: 'dash-btn dash-btn-primary',
+              disabled: submitting,
+            },
+            submitting ? '创建中...' : '确认创建',
+          ),
         ),
       ),
     );
@@ -935,31 +1243,76 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
 
   function renderResetPasswordModal() {
     if (!local.resetPwdUser) return null;
+    const submitting = local.busyAction === 'reset_password';
     return el(
       'div',
       {
         className: 'dash-modal-backdrop',
+        onKeydown: handleAdminModalEscape,
         onClick: (e) => {
-          if (e.target === e.currentTarget) {
+          if (e.target === e.currentTarget && !submitting) {
             local.resetPwdUser = null;
+            local.resetPwdDraft = '';
+            local.resetPwdVisible = false;
+            local.resetModalError = '';
             draw();
           }
         },
       },
       el(
         'form',
-        { className: 'dash-modal-card', onSubmit: handleResetPasswordSubmit },
-        el('h3', null, `重置密码：${local.resetPwdUser.username}`),
+        {
+          className: 'dash-modal-card',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': `重置密码：${local.resetPwdUser.username}`,
+          tabindex: '-1',
+          onSubmit: handleResetPasswordSubmit,
+        },
+        el('h2', { className: 'dash-card-heading' }, `重置密码：${local.resetPwdUser.username}`),
         el('p', { className: 'dash-muted' }, '重置后将立即踢出该用户的所有在线设备，并要求下次登录修改密码。'),
-        el('input', {
-          type: 'password',
-          className: 'dash-input',
-          placeholder: '输入新的临时密码（至少 8 位）',
-          value: local.resetPwdDraft,
-          onInput: (e) => {
-            local.resetPwdDraft = e.target.value;
-          },
-        }),
+        local.resetModalError
+          ? el('div', { className: 'dash-notice err', role: 'alert' }, local.resetModalError)
+          : null,
+        el(
+          'label',
+          { className: 'auth-field' },
+          el('span', { className: 'auth-label' }, '新的临时密码（至少 8 位） *'),
+          (() => {
+            const pwdInput = el('input', {
+              type: local.resetPwdVisible ? 'text' : 'password',
+              name: 'admin_reset_password',
+              autocomplete: 'new-password',
+              className: 'dash-input',
+              placeholder: '输入新的临时密码（至少 8 位）',
+              value: local.resetPwdDraft,
+              onInput: (e) => {
+                local.resetPwdDraft = e.target.value;
+              },
+            });
+            const toggleBtn = el(
+              'button',
+              {
+                type: 'button',
+                className: 'sp-pwd-toggle',
+                'aria-pressed': local.resetPwdVisible ? 'true' : 'false',
+                'aria-label': local.resetPwdVisible ? '隐藏临时密码' : '显示临时密码',
+                onClick: (e) => {
+                  e.preventDefault?.();
+                  e.stopPropagation?.();
+                  local.resetPwdVisible = !local.resetPwdVisible;
+                  pwdInput.type = local.resetPwdVisible ? 'text' : 'password';
+                  pwdInput.setAttribute('type', local.resetPwdVisible ? 'text' : 'password');
+                  toggleBtn.textContent = local.resetPwdVisible ? '隐藏' : '显示';
+                  toggleBtn.setAttribute('aria-pressed', local.resetPwdVisible ? 'true' : 'false');
+                  toggleBtn.setAttribute('aria-label', local.resetPwdVisible ? '隐藏临时密码' : '显示临时密码');
+                },
+              },
+              local.resetPwdVisible ? '隐藏' : '显示',
+            );
+            return el('div', { className: 'sp-pwd-wrap' }, pwdInput, toggleBtn);
+          })(),
+        ),
         el(
           'div',
           { className: 'dash-modal-actions' },
@@ -968,14 +1321,26 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
             {
               type: 'button',
               className: 'dash-btn',
+              disabled: submitting,
               onClick: () => {
                 local.resetPwdUser = null;
+                local.resetPwdDraft = '';
+                local.resetPwdVisible = false;
+                local.resetModalError = '';
                 draw();
               },
             },
             '取消',
           ),
-          el('button', { type: 'submit', className: 'dash-btn dash-btn-primary' }, '确认重置'),
+          el(
+            'button',
+            {
+              type: 'submit',
+              className: 'dash-btn dash-btn-primary',
+              disabled: submitting,
+            },
+            submitting ? '重置中...' : '确认重置',
+          ),
         ),
       ),
     );
@@ -1011,21 +1376,25 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     host.appendChild(
       el(
         'div',
-        { className: 'admin-tabs' },
-        ...tabs.map((t) =>
-          el(
+        { className: 'dash-seg-tabs', role: 'tablist', 'aria-label': '用户与权限管理分组' },
+        ...tabs.map((t) => {
+          const active = local.tab === t.key;
+          return el(
             'button',
             {
               type: 'button',
-              className: `dash-btn ${local.tab === t.key ? 'dash-btn-primary' : ''}`,
+              role: 'tab',
+              'aria-selected': active ? 'true' : 'false',
+              className: `dash-seg-tab${active ? ' is-active' : ''}`,
               onClick: () => {
                 local.tab = t.key;
+                local.confirmAction = '';
                 draw();
               },
             },
             t.label,
-          ),
-        ),
+          );
+        }),
       ),
     );
 
@@ -1054,7 +1423,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
       );
     }
     if (local.error) {
-      host.appendChild(el('div', { className: 'auth-alert err' }, local.error));
+      host.appendChild(el('div', { className: 'dash-notice err', role: 'alert' }, local.error));
     }
     if (local.loading) {
       host.appendChild(el('div', { className: 'admin-card dash-muted' }, '正在加载用户与权限数据...'));
@@ -1072,6 +1441,7 @@ export function renderAdminPanel({ swOrThrow, currentUser, onNotice }) {
     if (createModal) host.appendChild(createModal);
     const resetModal = renderResetPasswordModal();
     if (resetModal) host.appendChild(resetModal);
+    syncAdminModalEscapeListener();
     });
   }
 

@@ -32,10 +32,12 @@ import {
   resolveLandingDashboardHash,
 } from '../shared/feature_gate.js';
 import { svgIcon } from '../shared/icons.js';
+import { formatStreamStatusEvent } from '../shared/dify_tool_labels.js';
 import {
   appendChildren,
   clearNode,
   el,
+  isImeComposing,
   replaceChildrenStable,
   withScrollPreservation,
 } from '../shared/dom_primitives.js';
@@ -204,6 +206,7 @@ const state = {
   kbDocId: '',
   kbAskOpen: false,
   currentProduct: null,
+  coreDirty: false,
   publications: [],
   pubPlatformFilter: 'all',
   notice: null,
@@ -227,6 +230,22 @@ const state = {
   profit: createProfitAnalyticsState(),
   analytics: createAnalyticsChatState(),
 };
+
+function confirmAction(message) {
+  if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+    return window.confirm(message);
+  }
+  return true;
+}
+
+function confirmDiscardCoreDirty() {
+  if (!state.coreDirty) return true;
+  const ok = confirmAction('核心档案与 SKU 有未保存的修改，切换或离开将丢失这些更改。确认放弃修改吗？');
+  if (ok) {
+    state.coreDirty = false;
+  }
+  return ok;
+}
 
 function sendSw(type, payload = {}) {
   return new Promise((resolve) => {
@@ -548,6 +567,7 @@ function resetTenantUiState() {
   state.kbDocId = '';
   state.kbAskOpen = false;
   state.currentProduct = null;
+  state.coreDirty = false;
   state.publications = [];
   state.notice = null;
   state.pendingPackNotice = null;
@@ -802,6 +822,18 @@ function isRegionSubViewActive(ps) {
     (ps.tab === 'sales' && ps.salesSubTab === 'region') ||
     (ps.tab === 'aftersales' && ps.aftersalesSubTab === 'region')
   );
+}
+
+function isRegionDataStale(ps) {
+  const rd = ps.regionData;
+  if (!rd) return true;
+  if (ps.startDate && rd.range?.start && rd.range.start !== ps.startDate) return true;
+  if (ps.endDate && rd.range?.end && rd.range.end !== ps.endDate) return true;
+  const wantPending = ps.includePendingRefunds !== false;
+  if (rd.filter && typeof rd.filter.include_pending_refunds === 'boolean' && rd.filter.include_pending_refunds !== wantPending) {
+    return true;
+  }
+  return false;
 }
 
 let costCatalogLoadSeq = 0;
@@ -1085,7 +1117,9 @@ async function loadAnalyticsContext({ forceRefreshOverview = false } = {}) {
   }
 }
 
-function streamChatViaPort(channel, payload, { onEvent } = {}) {
+let activeAnalyticsStreamStop = null;
+
+function streamChatViaPort(channel, payload, { onEvent, onAbortHandle } = {}) {
   return new Promise((resolve, reject) => {
     if (typeof chrome === 'undefined' || typeof chrome.runtime?.connect !== 'function') {
       reject(new Error('STREAM_PORT_UNAVAILABLE'));
@@ -1115,6 +1149,10 @@ function streamChatViaPort(channel, payload, { onEvent } = {}) {
       reject(err instanceof Error ? err : new Error(String(err || '流式请求失败')));
     };
 
+    onAbortHandle?.(() => {
+      finishOk(lastDone || { aborted: true });
+    });
+
     port.onMessage.addListener((msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'error') {
@@ -1138,6 +1176,28 @@ function streamChatViaPort(channel, payload, { onEvent } = {}) {
     });
     port.postMessage({ channel, payload });
   });
+}
+
+function stopActiveAnalyticsStream() {
+  if (activeAnalyticsStreamStop) {
+    try {
+      activeAnalyticsStreamStop();
+    } catch {
+      // ignore
+    }
+    activeAnalyticsStreamStop = null;
+  }
+  const ana = state.analytics;
+  if (!ana) return;
+  const last = ana.messages[ana.messages.length - 1];
+  if (last && last.streaming) {
+    last.streaming = false;
+    last.streamStatus = '';
+    if (!last.answer_md) last.answer_md = '（已手动停止生成）';
+  }
+  ana.sending = false;
+  ana.streamStatus = '';
+  render();
 }
 
 async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
@@ -1194,6 +1254,9 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
     let receivedAny = false;
     try {
       await streamChatViaPort('analytics', reqPayload, {
+        onAbortHandle: (fn) => {
+          activeAnalyticsStreamStop = fn;
+        },
         onEvent: (ev) => {
           if (seq !== analyticsChatSeq) return;
           receivedAny = true;
@@ -1207,7 +1270,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
             }
             render();
           } else if (ev.type === 'status') {
-            ana.streamStatus = ev.label || '分析中…';
+            ana.streamStatus = formatStreamStatusEvent(ev);
             streamMsg.streamStatus = ana.streamStatus;
             render();
           } else if (ev.type === 'tool_trace') {
@@ -1242,6 +1305,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
         },
       });
       if (seq !== analyticsChatSeq) return;
+      activeAnalyticsStreamStop = null;
       streamMsg.streaming = false;
       streamMsg.streamStatus = '';
       ana.sending = false;
@@ -1249,6 +1313,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
       render();
       return;
     } catch (streamErr) {
+      activeAnalyticsStreamStop = null;
       if (seq !== analyticsChatSeq) return;
       if (receivedAny) {
         streamMsg.streaming = false;
@@ -1266,7 +1331,10 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
   }
 
   render();
-  const res = await sendSw(MSG.ANALYTICS_CHAT, reqPayload);
+  const res = await sendSw(MSG.ANALYTICS_CHAT, {
+    ...reqPayload,
+    include_pending: Boolean(state.profit?.includePending),
+  });
   if (seq !== analyticsChatSeq) return;
   ana.sending = false;
   ana.streamStatus = '';
@@ -1339,7 +1407,7 @@ function renderProfitView() {
           ps.regionSortBy = 'post_ship_return_rate';
         }
         render();
-        if (isRegionSubViewActive(ps) && ps.shopKey && !ps.regionData) {
+        if (isRegionSubViewActive(ps) && ps.shopKey && isRegionDataStale(ps)) {
           void loadRegionData();
         }
         if (tab === 'costs' && (ps.costCatalogShopKey || ps.shopKey)) {
@@ -1360,7 +1428,7 @@ function renderProfitView() {
           }
         }
         render();
-        if (isRegionSubViewActive(ps) && ps.shopKey && !ps.regionData) {
+        if (isRegionSubViewActive(ps) && ps.shopKey && isRegionDataStale(ps)) {
           void loadRegionData();
         }
       },
@@ -1372,8 +1440,21 @@ function renderProfitView() {
         Object.assign(ps, patch || {});
         void loadRegionData();
       },
+      onRegionSearchOnly: (q) => {
+        ps.regionSearch = String(q || '');
+      },
       onRegionLocalChange: (patch) => {
-        Object.assign(ps, patch || {});
+        const p = patch || {};
+        Object.assign(ps, p);
+        const keys = Object.keys(p);
+        const isSearchOnly = keys.length === 1 && keys[0] === 'regionSearch';
+        if (
+          isSearchOnly &&
+          typeof document !== 'undefined' &&
+          document.querySelector?.('input[data-region-search="1"]')
+        ) {
+          return;
+        }
         render();
       },
       onSortChange: (sortBy) => {
@@ -1405,6 +1486,7 @@ function renderProfitView() {
         if ('shopKey' in patch || 'platformFilter' in patch) {
           ps.defaultsDraft = null;
           ps.regionData = null;
+          regionLoadSeq += 1;
           ps.regionProvince = '';
           ps.regionCity = '';
           ps.regionItemId = '';
@@ -1418,6 +1500,9 @@ function renderProfitView() {
             ps.costSelectedSkuKeys = [];
             ps.costItemSearch = '';
           }
+        } else if ('startDate' in patch || 'endDate' in patch || 'includePendingRefunds' in patch) {
+          ps.regionData = null;
+          regionLoadSeq += 1;
         }
         void loadProfitData();
       },
@@ -1465,6 +1550,8 @@ function renderProfitView() {
         const range = computeQuickDateRange(days, ps.overview?.today || '');
         ps.startDate = range.startDate;
         ps.endDate = range.endDate;
+        ps.regionData = null;
+        regionLoadSeq += 1;
         aiSummarySeq += 1;
         ps.aiSummaryLoading = false;
         ps.aiSummary = null;
@@ -1476,6 +1563,8 @@ function renderProfitView() {
         if (!overlap?.start || !overlap?.end) return;
         ps.startDate = overlap.start;
         ps.endDate = overlap.end;
+        ps.regionData = null;
+        regionLoadSeq += 1;
         aiSummarySeq += 1;
         ps.aiSummaryLoading = false;
         ps.aiSummary = null;
@@ -1774,6 +1863,9 @@ function renderProfitView() {
         await loadProfitData();
       },
       onDeleteCost: async (costKey) => {
+        if (!confirmAction(`确认删除已配置成本「${costKey}」？删除后将按店铺默认规则重新计算利润。`)) {
+          return;
+        }
         const res = await sendSw(MSG.FINANCE_COST_DELETE, { cost_key: costKey });
         if (!res.ok) {
           ps.notice = { tone: 'err', text: `删除失败：${res.error}` };
@@ -2007,7 +2099,7 @@ export function renderCreateProductModalView({
                 submitBtn.disabled = Boolean(modal.creating) || !String(modal.title || '').trim();
               },
               onKeydown: (e) => {
-                if (e.key === 'Enter' && !modal.creating && String(modal.title || '').trim()) {
+                if (e.key === 'Enter' && !isImeComposing(e) && !modal.creating && String(modal.title || '').trim()) {
                   onSubmit?.();
                 }
               },
@@ -2336,13 +2428,13 @@ function renderSidebar() {
         el(
           'span',
           { className: 'dash-status-line' },
-          el('span', { className: `dash-dot ${connected ? 'ok' : 'err'}` }),
+          el('span', { className: `dash-dot ${connected ? 'ok' : 'err'}`, 'aria-hidden': 'true' }),
           el('span', null, connected ? '服务在线' : '服务离线'),
         ),
         el(
           'span',
           { className: 'dash-status-line' },
-          el('span', { className: `dash-dot ${activeBreaks.length > 0 ? 'err' : 'ok'}` }),
+          el('span', { className: `dash-dot ${activeBreaks.length > 0 ? 'err' : 'ok'}`, 'aria-hidden': 'true' }),
           el('span', null, activeBreaks.length > 0 ? `风控(${activeBreaks.length})` : '风控正常'),
         ),
       ),
@@ -2610,7 +2702,7 @@ export function renderProductRowActions(
       'button',
       {
         type: 'button',
-        className: 'dash-btn dash-btn-primary dash-btn-sm',
+        className: 'dash-btn dash-btn-sm',
         title: '进入单品维护',
         onClick: () => onMaintain?.(prod),
       },
@@ -2677,7 +2769,7 @@ function renderProductsView() {
       void loadProducts().then(render);
     },
     onKeydown: (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !isImeComposing(e)) {
         void loadProducts().then(render);
       }
     },
@@ -2964,7 +3056,8 @@ function renderProductsView() {
                     title: '将手工档案与已采集 TB 档案无损合二为一（来源素材默认归入本地留档区）',
                     onClick: () => void openMergeProductModal(selectedProducts),
                   },
-                  '🔀 合并这 2 款档案',
+                  svgIcon('merge', { size: 14 }),
+                  ' 合并这 2 款档案',
                 )
               : null,
             el(
@@ -3007,152 +3100,184 @@ function renderProductsView() {
               : '暂无商品资料记录。可点击右上角「+ 新建产品文件夹」手工创建，或打开淘宝/天猫商品详情页通过悬浮采集条入库。',
           )
         : el(
-            'table',
-            { className: 'dash-table dash-table-products' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table dash-table-products' },
               el(
-                'tr',
+                'thead',
                 null,
                 el(
-                  'th',
-                  { className: 'col-check' },
-                  el('input', {
-                    type: 'checkbox',
-                    'aria-label': '全选当前商品',
-                    checked: allVisibleSelected,
-                    onChange: (e) => {
-                      if (e.target.checked) {
-                        for (const p of state.products) state.selectedProductIds.add(p.core_id || p.id);
-                      } else {
-                        state.selectedProductIds.clear();
-                      }
-                      render();
-                    },
-                  }),
-                ),
-                el('th', { className: 'col-info' }, '商品信息'),
-                el('th', { className: 'col-stats' }, '素材统计'),
-                canPublish ? el('th', { className: 'col-plat' }, '拼多多') : null,
-                canPublish ? el('th', { className: 'col-plat' }, '淘宝') : null,
-                canPublish ? el('th', { className: 'col-plat' }, '京东') : null,
-                el('th', { className: 'col-actions' }, '操作'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...state.products.map((prod) => {
-                const coreId = prod.core_id || prod.id;
-                const st = prod.stats || prod.asset_counts || {};
-                const isSelected = state.selectedProductIds.has(coreId);
-                const resolvedBrand = prod.brand || findBrandById(state.brands, prod.brand_id);
-                return el(
                   'tr',
-                  { className: isSelected ? 'is-row-checked' : '' },
+                  null,
                   el(
-                    'td',
+                    'th',
                     { className: 'col-check' },
                     el('input', {
                       type: 'checkbox',
-                      'aria-label': `选择 ${prod.title || coreId}`,
-                      checked: isSelected,
+                      'aria-label': '全选当前商品',
+                      checked: allVisibleSelected,
                       onChange: (e) => {
-                        if (e.target.checked) state.selectedProductIds.add(coreId);
-                        else state.selectedProductIds.delete(coreId);
+                        if (e.target.checked) {
+                          for (const p of state.products) state.selectedProductIds.add(p.core_id || p.id);
+                        } else {
+                          state.selectedProductIds.clear();
+                        }
                         render();
                       },
                     }),
                   ),
-                  el(
-                    'td',
-                    { className: 'col-info' },
+                  el('th', { className: 'col-info' }, '商品信息'),
+                  el('th', { className: 'col-stats' }, '素材统计'),
+                  canPublish ? el('th', { className: 'col-plat' }, '拼多多') : null,
+                  canPublish ? el('th', { className: 'col-plat' }, '淘宝') : null,
+                  canPublish ? el('th', { className: 'col-plat' }, '京东') : null,
+                  el('th', { className: 'col-actions' }, '操作'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...state.products.map((prod) => {
+                  const coreId = prod.core_id || prod.id;
+                  const st = prod.stats || prod.asset_counts || {};
+                  const isSelected = state.selectedProductIds.has(coreId);
+                  const resolvedBrand = prod.brand || findBrandById(state.brands, prod.brand_id);
+                  const openPlatPack = (plat) => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/${plat}`);
+                  return el(
+                    'tr',
+                    { className: isSelected ? 'is-row-checked' : '' },
                     el(
-                      'div',
-                      { className: 'dash-prod-cell' },
-                      renderProductCoverThumb(prod, {
-                        thumbLoader: dashboardCoverThumbLoader,
-                        onPreview: (sha256, targetProd) => {
-                          openMediaLightbox({
-                            items: [
-                              {
-                                type: 'image',
-                                sha256,
-                                title: targetProd?.title || coreId,
-                                subtitle: String(targetProd?.specific_model || '').trim() || '首张主图',
-                              },
-                            ],
-                            startIndex: 0,
-                            loadLocalMediaUrl,
-                          });
+                      'td',
+                      { className: 'col-check' },
+                      el('input', {
+                        type: 'checkbox',
+                        'aria-label': `选择 ${prod.title || coreId}`,
+                        checked: isSelected,
+                        onChange: (e) => {
+                          if (e.target.checked) state.selectedProductIds.add(coreId);
+                          else state.selectedProductIds.delete(coreId);
+                          render();
                         },
                       }),
+                    ),
+                    el(
+                      'td',
+                      { className: 'col-info' },
                       el(
                         'div',
-                        { className: 'dash-prod-body' },
-                        el(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dash-prod-title dash-prod-title-btn',
-                            title: '点击进入商品工作台',
-                            onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}`),
+                        { className: 'dash-prod-cell' },
+                        renderProductCoverThumb(prod, {
+                          thumbLoader: dashboardCoverThumbLoader,
+                          onPreview: (sha256, targetProd) => {
+                            openMediaLightbox({
+                              items: [
+                                {
+                                  type: 'image',
+                                  sha256,
+                                  title: targetProd?.title || coreId,
+                                  subtitle: String(targetProd?.specific_model || '').trim() || '首张主图',
+                                },
+                              ],
+                              startIndex: 0,
+                              loadLocalMediaUrl,
+                            });
                           },
-                          prod.title || coreId,
-                        ),
-                        renderProductMetaBadges(prod, {
-                          resolvedBrand,
-                          showDifyBadge: hasFeature(state.auth, FEATURE_KEYS.AI_CHAT),
                         }),
+                        el(
+                          'div',
+                          { className: 'dash-prod-body' },
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-prod-title dash-prod-title-btn',
+                              title: prod.title || coreId,
+                              onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}`),
+                            },
+                            prod.title || coreId,
+                          ),
+                          renderProductMetaBadges(prod, {
+                            resolvedBrand,
+                            showDifyBadge: hasFeature(state.auth, FEATURE_KEYS.AI_CHAT),
+                          }),
+                        ),
                       ),
                     ),
-                  ),
-                  el('td', { className: 'col-stats' }, renderAssetStatsCell(st)),
-                  canPublish
-                    ? el(
-                        'td',
-                        {
-                          className: 'col-plat is-clickable',
-                          title: '点击直达拼多多发布包',
-                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/pdd`),
-                        },
-                        renderPlatformPackCell(prod, 'pdd'),
-                      )
-                    : null,
-                  canPublish
-                    ? el(
-                        'td',
-                        {
-                          className: 'col-plat is-clickable',
-                          title: '点击直达淘宝发布包',
-                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/tb`),
-                        },
-                        renderPlatformPackCell(prod, 'tb'),
-                      )
-                    : null,
-                  canPublish
-                    ? el(
-                        'td',
-                        {
-                          className: 'col-plat is-clickable',
-                          title: '点击直达京东发布包',
-                          onClick: () => navigateTo(`#product/${encodeURIComponent(coreId)}/packs/jd`),
-                        },
-                        renderPlatformPackCell(prod, 'jd'),
-                      )
-                    : null,
-                  el(
-                    'td',
-                    { className: 'col-actions' },
-                    renderProductRowActions(prod, {
-                      onMaintain: () => navigateTo(`#product/${encodeURIComponent(coreId)}`),
-                      onDelete: () => openDeleteConfirmModal(prod),
-                      extraActions: [],
-                    }),
-                  ),
-                );
-              }),
+                    el('td', { className: 'col-stats' }, renderAssetStatsCell(st)),
+                    canPublish
+                      ? el(
+                          'td',
+                          {
+                            className: 'col-plat is-clickable',
+                            role: 'button',
+                            tabindex: '0',
+                            'aria-label': `查看 ${prod.title || coreId} 拼多多发布包`,
+                            title: '点击直达拼多多发布包',
+                            onClick: () => openPlatPack('pdd'),
+                            onKeydown: (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault?.();
+                                openPlatPack('pdd');
+                              }
+                            },
+                          },
+                          renderPlatformPackCell(prod, 'pdd'),
+                        )
+                      : null,
+                    canPublish
+                      ? el(
+                          'td',
+                          {
+                            className: 'col-plat is-clickable',
+                            role: 'button',
+                            tabindex: '0',
+                            'aria-label': `查看 ${prod.title || coreId} 淘宝发布包`,
+                            title: '点击直达淘宝发布包',
+                            onClick: () => openPlatPack('tb'),
+                            onKeydown: (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault?.();
+                                openPlatPack('tb');
+                              }
+                            },
+                          },
+                          renderPlatformPackCell(prod, 'tb'),
+                        )
+                      : null,
+                    canPublish
+                      ? el(
+                          'td',
+                          {
+                            className: 'col-plat is-clickable',
+                            role: 'button',
+                            tabindex: '0',
+                            'aria-label': `查看 ${prod.title || coreId} 京东发布包`,
+                            title: '点击直达京东发布包',
+                            onClick: () => openPlatPack('jd'),
+                            onKeydown: (e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault?.();
+                                openPlatPack('jd');
+                              }
+                            },
+                          },
+                          renderPlatformPackCell(prod, 'jd'),
+                        )
+                      : null,
+                    el(
+                      'td',
+                      { className: 'col-actions' },
+                      renderProductRowActions(prod, {
+                        onMaintain: () => navigateTo(`#product/${encodeURIComponent(coreId)}`),
+                        onDelete: () => openDeleteConfirmModal(prod),
+                        extraActions: [],
+                      }),
+                    ),
+                  );
+                }),
+              ),
             ),
           ),
     ),
@@ -3176,13 +3301,33 @@ function renderCoreFactsTab(product) {
       original_price: s.original_price ?? '',
       stock: s.stock ?? '',
       enabled: s.enabled !== false && s.disposition !== 'exclude',
+      _isNew: false,
+      _codeTouched: false,
     })),
   };
 
   let saving = false;
   let coreDirty = false;
+  let submittedOnce = false;
+  state.coreDirty = false;
   let localNotice = null;
   const wrap = el('section', { className: 'dash-card' });
+
+  function syncSkuCodeTag(sku, tagEl) {
+    const ok = MERCHANT_CODE_RE.test(String(sku.merchant_code || '').trim());
+    if (ok) {
+      tagEl.className = 'dash-tag tag-ok';
+      tagEl.textContent = '✓';
+      return;
+    }
+    if (sku._isNew && !sku._codeTouched && !submittedOnce) {
+      tagEl.className = 'dash-tag';
+      tagEl.textContent = '待填写';
+      return;
+    }
+    tagEl.className = 'dash-tag tag-danger';
+    tagEl.textContent = '缺失/不规范';
+  }
 
   function draw() {
     withScrollPreservation(wrap, () => {
@@ -3195,10 +3340,12 @@ function renderCoreFactsTab(product) {
         className: 'dash-btn',
         disabled: saving,
         onClick: async () => {
+          submittedOnce = true;
           saving = true;
           localNotice = null;
           draw();
           try {
+            const cleanSkus = form.skus.map(({ _isNew, _codeTouched, ...rest }) => rest);
             await swOrThrow(MSG.PRODUCT_CORE_PATCH, {
               core_id: coreId,
               title: form.title.trim(),
@@ -3207,9 +3354,13 @@ function renderCoreFactsTab(product) {
               brand_id: form.brand_id,
               source_shop_name: form.source_shop_name.trim(),
               notes: form.notes.trim(),
-              skus: form.skus,
+              skus: cleanSkus,
             });
+            for (const s of form.skus) {
+              s._isNew = false;
+            }
             coreDirty = false;
+            state.coreDirty = false;
             localNotice = { tone: 'ok', text: '核心事实、品牌与 SKU 修订版已保存并同步三平台' };
             await loadCurrentProduct();
           } catch (err) {
@@ -3233,6 +3384,7 @@ function renderCoreFactsTab(product) {
     };
     const markCoreDirty = () => {
       coreDirty = true;
+      state.coreDirty = true;
       syncCoreSaveUi();
     };
     syncCoreSaveUi();
@@ -3364,8 +3516,11 @@ function renderCoreFactsTab(product) {
                 stock: 100,
                 current_price: '',
                 enabled: true,
+                _isNew: true,
+                _codeTouched: false,
               });
               coreDirty = true;
+              state.coreDirty = true;
               draw();
             },
           },
@@ -3375,106 +3530,114 @@ function renderCoreFactsTab(product) {
       form.skus.length === 0
         ? el('div', { className: 'dash-empty' }, '该商品暂无 SKU 记录，可点击右上角「+ 新增 SKU」。')
         : el(
-            'table',
-            { className: 'dash-table dash-table-compact' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table dash-table-compact' },
               el(
-                'tr',
+                'thead',
                 null,
-                el('th', null, '采用'),
-                el('th', null, '规格名'),
-                el('th', null, '商家编码（实时校验）'),
-                el('th', null, '来源参考价'),
-                el('th', null, '操作'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...form.skus.map((sku, skuIdx) => {
-                const validCode = MERCHANT_CODE_RE.test(String(sku.merchant_code || '').trim());
-                const codeTagEl = el(
-                  'span',
-                  { className: `dash-tag ${validCode ? 'tag-ok' : 'tag-danger'}` },
-                  validCode ? '✓' : '缺失/不规范',
-                );
-                return el(
+                el(
                   'tr',
                   null,
-                  el(
-                    'td',
-                    null,
-                    el('input', {
-                      type: 'checkbox',
-                      checked: sku.enabled,
-                      onChange: (e) => {
-                        sku.enabled = Boolean(e.target.checked);
-                        markCoreDirty();
-                      },
-                    }),
-                  ),
-                  el(
-                    'td',
-                    null,
-                    el('input', {
-                      type: 'text',
-                      className: 'dash-input',
-                      value: sku.spec,
-                      onInput: (e) => {
-                        sku.spec = e.target.value;
-                        markCoreDirty();
-                      },
-                    }),
-                  ),
-                  el(
-                    'td',
+                  el('th', null, '采用'),
+                  el('th', null, '规格名'),
+                  el('th', null, '商家编码（实时校验）'),
+                  el('th', null, '来源参考价'),
+                  el('th', null, '操作'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...form.skus.map((sku, skuIdx) => {
+                  const codeTagEl = el('span', { className: 'dash-tag' }, '');
+                  syncSkuCodeTag(sku, codeTagEl);
+                  return el(
+                    'tr',
                     null,
                     el(
-                      'div',
-                      { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                      'td',
+                      null,
                       el('input', {
-                        type: 'text',
-                        className: 'dash-input dash-mono',
-                        placeholder: '必填商家编码',
-                        value: sku.merchant_code,
-                        onInput: (e) => {
-                          sku.merchant_code = e.target.value;
-                          const ok = MERCHANT_CODE_RE.test(String(sku.merchant_code || '').trim());
-                          codeTagEl.className = `dash-tag ${ok ? 'tag-ok' : 'tag-danger'}`;
-                          codeTagEl.textContent = ok ? '✓' : '缺失/不规范';
+                        type: 'checkbox',
+                        'aria-label': `采用规格 ${sku.spec || `#${skuIdx + 1}`}`,
+                        checked: sku.enabled,
+                        onChange: (e) => {
+                          sku.enabled = Boolean(e.target.checked);
                           markCoreDirty();
                         },
                       }),
-                      codeTagEl,
                     ),
-                  ),
-                  el(
-                    'td',
-                    { className: 'dash-mono dash-muted' },
-                    sku.current_price !== '' ? `¥${sku.current_price}` : '—',
-                  ),
-                  el(
-                    'td',
-                    null,
                     el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
-                        title: '删除该 SKU（点击「保存核心修订」后同步清理三平台）',
-                        onClick: () => {
-                          form.skus.splice(skuIdx, 1);
-                          coreDirty = true;
-                          draw();
+                      'td',
+                      null,
+                      el('input', {
+                        type: 'text',
+                        className: 'dash-input',
+                        'aria-label': `SKU ${skuIdx + 1} 规格名称`,
+                        value: sku.spec,
+                        onInput: (e) => {
+                          sku.spec = e.target.value;
+                          markCoreDirty();
                         },
-                      },
-                      '删除',
+                      }),
                     ),
-                  ),
-                );
-              }),
+                    el(
+                      'td',
+                      null,
+                      el(
+                        'div',
+                        { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+                        el('input', {
+                          type: 'text',
+                          className: 'dash-input dash-mono',
+                          'aria-label': `SKU ${skuIdx + 1} 商家编码`,
+                          placeholder: '必填商家编码',
+                          value: sku.merchant_code,
+                          onInput: (e) => {
+                            sku.merchant_code = e.target.value;
+                            syncSkuCodeTag(sku, codeTagEl);
+                            markCoreDirty();
+                          },
+                          onBlur: () => {
+                            if (!sku._codeTouched) {
+                              sku._codeTouched = true;
+                              syncSkuCodeTag(sku, codeTagEl);
+                            }
+                          },
+                        }),
+                        codeTagEl,
+                      ),
+                    ),
+                    el(
+                      'td',
+                      { className: 'dash-mono dash-muted' },
+                      sku.current_price !== '' ? `¥${sku.current_price}` : '—',
+                    ),
+                    el(
+                      'td',
+                      null,
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
+                          title: '删除该 SKU（点击「保存核心修订」后同步清理三平台）',
+                          onClick: () => {
+                            form.skus.splice(skuIdx, 1);
+                            coreDirty = true;
+                            state.coreDirty = true;
+                            draw();
+                          },
+                        },
+                        '删除',
+                      ),
+                    ),
+                  );
+                }),
+              ),
             ),
           ),
       el(
@@ -3505,24 +3668,28 @@ function renderHistoryTab(product) {
       revisions.length === 0
         ? el('div', { className: 'dash-muted' }, '当前为核心初始版本，后续每次采集更新、AI 确认采纳与打包都会留痕。')
         : el(
-            'table',
-            { className: 'dash-table dash-table-compact' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
-              el('tr', null, el('th', null, '版本'), el('th', null, '类型'), el('th', null, '时间'), el('th', null, '摘要')),
-            ),
-            el(
-              'tbody',
-              null,
-              ...revisions.map((r) =>
-                el(
-                  'tr',
-                  null,
-                  el('td', { className: 'dash-mono' }, r.version || r.revision || '—'),
-                  el('td', null, r.kind || r.event || '修订'),
-                  el('td', { className: 'dash-mono dash-muted' }, r.created_at || '—'),
-                  el('td', null, r.summary || r.note || '—'),
+              'table',
+              { className: 'dash-table dash-table-compact' },
+              el(
+                'thead',
+                null,
+                el('tr', null, el('th', null, '版本'), el('th', null, '类型'), el('th', null, '时间'), el('th', null, '摘要')),
+              ),
+              el(
+                'tbody',
+                null,
+                ...revisions.map((r) =>
+                  el(
+                    'tr',
+                    null,
+                    el('td', { className: 'dash-mono' }, r.version || r.revision || '—'),
+                    el('td', null, r.kind || r.event || '修订'),
+                    el('td', { className: 'dash-mono dash-muted' }, r.created_at || '—'),
+                    el('td', null, r.summary || r.note || '—'),
+                  ),
                 ),
               ),
             ),
@@ -3535,25 +3702,29 @@ function renderHistoryTab(product) {
       receipts.length === 0
         ? el('div', { className: 'dash-muted' }, '暂无发布回执。您在三平台发布页人工保存草稿/放入仓库后，点击「记录草稿回执」即可归档。')
         : el(
-            'table',
-            { className: 'dash-table dash-table-compact' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
-              el('tr', null, el('th', null, '平台'), el('th', null, '店铺'), el('th', null, '草稿/商品 ID'), el('th', null, '状态'), el('th', null, '记录时间')),
-            ),
-            el(
-              'tbody',
-              null,
-              ...receipts.map((rec) =>
-                el(
-                  'tr',
-                  null,
-                  el('td', null, PLATFORM_URLS[rec.platform]?.label || rec.platform),
-                  el('td', { className: 'dash-mono' }, rec.shop_id || '—'),
-                  el('td', { className: 'dash-mono' }, rec.draft_id || rec.remote_goods_id || '—'),
-                  el('td', null, el('span', { className: 'dash-tag tag-ok' }, rec.status || '已保存草稿')),
-                  el('td', { className: 'dash-mono dash-muted' }, rec.created_at || '—'),
+              'table',
+              { className: 'dash-table dash-table-compact' },
+              el(
+                'thead',
+                null,
+                el('tr', null, el('th', null, '平台'), el('th', null, '店铺'), el('th', null, '草稿/商品 ID'), el('th', null, '状态'), el('th', null, '记录时间')),
+              ),
+              el(
+                'tbody',
+                null,
+                ...receipts.map((rec) =>
+                  el(
+                    'tr',
+                    null,
+                    el('td', null, PLATFORM_URLS[rec.platform]?.label || rec.platform),
+                    el('td', { className: 'dash-mono' }, rec.shop_id || '—'),
+                    el('td', { className: 'dash-mono' }, rec.draft_id || rec.remote_goods_id || '—'),
+                    el('td', null, el('span', { className: 'dash-tag tag-ok' }, rec.status || '已保存草稿')),
+                    el('td', { className: 'dash-mono dash-muted' }, rec.created_at || '—'),
+                  ),
                 ),
               ),
             ),
@@ -3754,47 +3925,192 @@ function renderProductDetailView() {
     tabContent = renderHistoryTab(product);
   }
 
+  const detailTitleText = isPackEditPage
+    ? `编辑 ${PLATFORM_URLS[state.detailPlatform]?.label || ''} 资料包 · ${product.title || coreId}`
+    : product.title || coreId;
+  const detailBrand = product.brand || findBrandById(state.brands, product.brand_id);
+
+  let detailMoreWrap = null;
+  if (!isPackEditPage && canCapture) {
+    let detailMenuOpen = false;
+    let detailOutsideHandler = null;
+    const detailMenuEl = el('div', {
+      className: 'dash-more-menu',
+      role: 'menu',
+      hidden: true,
+    });
+    const detailMoreTrigger = el(
+      'button',
+      {
+        type: 'button',
+        className: 'dash-btn dash-btn-sm dash-more-trigger',
+        'aria-haspopup': 'menu',
+        'aria-expanded': 'false',
+        'aria-label': '更多商品操作',
+        title: '更多操作',
+      },
+      '更多 ▾',
+    );
+    const closeDetailMenu = () => {
+      detailMenuOpen = false;
+      detailMenuEl.hidden = true;
+      detailMoreTrigger.setAttribute('aria-expanded', 'false');
+      if (detailOutsideHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('click', detailOutsideHandler);
+      }
+      detailOutsideHandler = null;
+      if (closeOpenRowMoreMenu === closeDetailMenu) {
+        closeOpenRowMoreMenu = null;
+      }
+    };
+    const openDetailMenu = () => {
+      dismissOpenRowMoreMenu();
+      detailMenuOpen = true;
+      detailMenuEl.hidden = false;
+      detailMoreTrigger.setAttribute('aria-expanded', 'true');
+      closeOpenRowMoreMenu = closeDetailMenu;
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        detailOutsideHandler = (ev) => {
+          if (detailMoreWrap && typeof detailMoreWrap.contains === 'function' && detailMoreWrap.contains(ev.target)) {
+            return;
+          }
+          closeDetailMenu();
+        };
+        setTimeout(() => {
+          if (detailMenuOpen && detailOutsideHandler) {
+            document.addEventListener('click', detailOutsideHandler);
+          }
+        }, 0);
+      }
+    };
+    detailMoreTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (detailMenuOpen) closeDetailMenu();
+      else openDetailMenu();
+    });
+    detailMenuEl.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          className: 'dash-more-item',
+          title: canAi
+            ? '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理 Dify 重复文档）'
+            : '与其他同型号或手工新建档案事后无损合并（保留留档素材）',
+          onClick: (e) => {
+            e.stopPropagation();
+            closeDetailMenu();
+            void openMergeProductModal([product]);
+          },
+        },
+        '合并档案',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'menuitem',
+          className: 'dash-more-item is-danger',
+          title: '删除商品资料',
+          onClick: (e) => {
+            e.stopPropagation();
+            closeDetailMenu();
+            openDeleteConfirmModal(product);
+          },
+        },
+        '删除商品',
+      ),
+    );
+    detailMoreWrap = el('div', { className: 'dash-more-wrap' }, detailMoreTrigger, detailMenuEl);
+  }
+
   return el(
     'div',
     { className: 'dash-main' },
     el(
       'div',
-      { className: 'dash-page-header' },
+      { className: 'dash-page-header dash-detail-head-stack' },
       el(
         'div',
-        { style: { display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' } },
-        isPackEditPage
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-sm packs-header-back-btn',
-                onClick: () =>
-                  navigateTo(`#product/${encodeURIComponent(coreId)}/packs/${state.detailPlatform}`),
-              },
-              '← 返回信息浏览',
-            )
-          : el(
-              'button',
-              { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => navigateTo(backHash) },
-              '← 返回列表',
-            ),
+        { className: 'dash-detail-head-row' },
         el(
-          'h1',
-          { className: 'dash-page-title' },
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '10px', minWidth: '0', flex: '1' } },
           isPackEditPage
-            ? `编辑 ${PLATFORM_URLS[state.detailPlatform]?.label || ''} 资料包 · ${product.title || coreId}`
-            : product.title || coreId,
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm packs-header-back-btn',
+                  style: { flexShrink: '0' },
+                  onClick: () => {
+                    if (!confirmDiscardCoreDirty()) return;
+                    navigateTo(`#product/${encodeURIComponent(coreId)}/packs/${state.detailPlatform}`);
+                  },
+                },
+                '← 返回信息浏览',
+              )
+            : el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm',
+                  style: { flexShrink: '0' },
+                  onClick: () => {
+                    if (!confirmDiscardCoreDirty()) return;
+                    navigateTo(backHash);
+                  },
+                },
+                '← 返回列表',
+              ),
+          el(
+            'h1',
+            {
+              className: 'dash-page-title',
+              title: product.title || coreId,
+              style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: '0' },
+            },
+            detailTitleText,
+          ),
         ),
+        el(
+          'div',
+          { className: 'dash-row-actions', style: { flexShrink: '0' } },
+          hasFeature(state.auth, FEATURE_KEYS.AI_CHAT)
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm',
+                  onClick: () => navigateTo(`#chat/${encodeURIComponent(coreId)}`),
+                },
+                svgIcon('message', { size: 14 }),
+                el('span', null, 'AI 助手'),
+              )
+            : null,
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn dash-btn-sm',
+              onClick: () => void loadCurrentProduct().then(render),
+            },
+            svgIcon('refresh', { size: 14 }),
+            el('span', null, '刷新'),
+          ),
+          detailMoreWrap,
+        ),
+      ),
+      el(
+        'div',
+        { className: 'dash-detail-meta-row' },
         renderManualProductBadge(product, { tag: true }),
-        (() => {
-          const detailBrand = product.brand || findBrandById(state.brands, product.brand_id);
-          return renderBrandBadge(detailBrand, {
-            compact: true,
-            title: detailBrand?.name ? `所属品牌：${detailBrand.name}` : '未设置品牌',
-            onClick: null,
-          });
-        })(),
+        renderBrandBadge(detailBrand, {
+          compact: true,
+          title: detailBrand?.name ? `所属品牌：${detailBrand.name}` : '未设置品牌',
+          onClick: null,
+        }),
         el(
           'span',
           { className: 'dash-tag', title: '来源店铺' },
@@ -3804,55 +4120,6 @@ function renderProductDetailView() {
           ? el('span', { className: 'dash-tag dash-mono', title: '具体型号' }, product.specific_model)
           : null,
         hasFeature(state.auth, FEATURE_KEYS.AI_CHAT) ? renderDifyKbStatusBadge(product, { tag: true }) : null,
-      ),
-      el(
-        'div',
-        { className: 'dash-row-actions' },
-        hasFeature(state.auth, FEATURE_KEYS.AI_CHAT)
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-sm',
-                onClick: () => navigateTo(`#chat/${encodeURIComponent(coreId)}`),
-              },
-              '💬 AI 助手',
-            )
-          : null,
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'dash-btn dash-btn-sm',
-            onClick: () => void loadCurrentProduct().then(render),
-          },
-          '刷新商品',
-        ),
-        !isPackEditPage && canCapture
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-sm',
-                title: canAi
-                  ? '与其他同型号或手工新建档案事后无损合并（保留留档素材并清理 Dify 重复文档）'
-                  : '与其他同型号或手工新建档案事后无损合并（保留留档素材）',
-                onClick: () => void openMergeProductModal([product]),
-              },
-              '🔀 合并档案',
-            )
-          : null,
-        !isPackEditPage && canCapture
-          ? el(
-              'button',
-              {
-                type: 'button',
-                className: 'dash-btn dash-btn-danger-soft dash-btn-sm',
-                onClick: () => openDeleteConfirmModal(product),
-              },
-              '删除商品',
-            )
-          : null,
       ),
     ),
     !isPackEditPage
@@ -3867,6 +4134,8 @@ function renderProductDetailView() {
                 className: `dash-tab ${state.detailTab === t.key ? 'is-active' : ''} ${t.badge ? 'has-update-alert' : ''}`,
                 dataset: { tabKey: t.key },
                 onClick: () => {
+                  if (state.detailTab === t.key) return;
+                  if (!confirmDiscardCoreDirty()) return;
                   state.detailTab = t.key;
                   state.detailMode = 'view';
                   if (typeof window !== 'undefined' && window.history?.replaceState) {
@@ -3941,53 +4210,60 @@ function renderPublicationsView() {
       state.publications.length === 0
         ? el('div', { className: 'dash-empty' }, '暂无三平台发布回执记录。')
         : el(
-            'table',
-            { className: 'dash-table' },
+            'div',
+            { className: 'dash-table-scroll' },
             el(
-              'thead',
-              null,
+              'table',
+              { className: 'dash-table' },
               el(
-                'tr',
+                'thead',
                 null,
-                el('th', null, '平台'),
-                el('th', null, '核心商品'),
-                el('th', null, '店铺'),
-                el('th', null, '草稿 / 仓库 ID'),
-                el('th', null, '状态'),
-                el('th', null, '时间'),
-              ),
-            ),
-            el(
-              'tbody',
-              null,
-              ...state.publications.map((pub) => {
-                const matchedProd = state.products.find((p) => (p.core_id || p.id) === pub.core_id);
-                const prodLabel = matchedProd?.title
-                  ? matchedProd.title.slice(0, 24)
-                  : '查看商品';
-                return el(
+                el(
                   'tr',
                   null,
-                  el('td', null, PLATFORM_URLS[pub.platform]?.label || pub.platform),
-                  el(
-                    'td',
+                  el('th', null, '平台'),
+                  el('th', null, '核心商品'),
+                  el('th', null, '店铺'),
+                  el('th', null, '草稿 / 仓库 ID'),
+                  el('th', null, '状态'),
+                  el('th', null, '时间'),
+                ),
+              ),
+              el(
+                'tbody',
+                null,
+                ...state.publications.map((pub) => {
+                  const matchedProd = state.products.find((p) => (p.core_id || p.id) === pub.core_id);
+                  const fullProdTitle = String(matchedProd?.title || '').trim();
+                  const prodLabel = fullProdTitle
+                    ? (fullProdTitle.length > 24 ? `${fullProdTitle.slice(0, 24)}…` : fullProdTitle)
+                    : '查看商品';
+                  return el(
+                    'tr',
                     null,
+                    el('td', null, PLATFORM_URLS[pub.platform]?.label || pub.platform),
                     el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn dash-btn-sm',
-                        onClick: () => navigateTo(`#product/${encodeURIComponent(pub.core_id || '')}`),
-                      },
-                      prodLabel,
+                      'td',
+                      null,
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm',
+                          title: fullProdTitle || pub.core_id || '查看商品',
+                          style: { maxWidth: '280px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                          onClick: () => navigateTo(`#product/${encodeURIComponent(pub.core_id || '')}`),
+                        },
+                        prodLabel,
+                      ),
                     ),
-                  ),
-                  el('td', { className: 'dash-mono' }, pub.shop_id || '—'),
-                  el('td', { className: 'dash-mono' }, pub.draft_id || pub.remote_goods_id || '—'),
-                  el('td', null, el('span', { className: 'dash-tag tag-ok' }, pub.status || '草稿已归档')),
-                  el('td', { className: 'dash-mono dash-muted' }, pub.created_at || '—'),
-                );
-              }),
+                    el('td', { className: 'dash-mono' }, pub.shop_id || '—'),
+                    el('td', { className: 'dash-mono' }, pub.draft_id || pub.remote_goods_id || '—'),
+                    el('td', null, el('span', { className: 'dash-tag tag-ok' }, pub.status || '草稿已归档')),
+                    el('td', { className: 'dash-mono dash-muted' }, pub.created_at || '—'),
+                  );
+                }),
+              ),
             ),
           ),
     ),
@@ -4001,7 +4277,7 @@ function renderAiView() {
     el(
       'div',
       { className: 'dash-page-header' },
-      el('h1', { className: 'dash-page-title' }, '✨ AI 能力与规范中心'),
+      el('h1', { className: 'dash-page-title' }, svgIcon('sparkles', { size: 18 }), ' AI 能力与规范中心'),
     ),
     renderAiCenter({
       loadConfig: () => swOrThrow(MSG.AI_CONFIG_GET),
@@ -4029,8 +4305,14 @@ function renderSettingsView() {
   let curPwd = '';
   let newPwd = '';
   let confirmPwd = '';
+  let showCurPwd = false;
+  let showNewPwd = false;
+  let showConfirmPwd = false;
+  let showTotpDisablePwd = false;
   let pwdBusy = false;
   let difyTokenPlain = '';
+  let confirmRotateDify = false;
+  let confirmResetRisk = false;
   let totpSetup = null; // { secret, otpauth_uri }
   let totpVerifyCode = '';
   let totpRecoveryCodes = [];
@@ -4043,6 +4325,40 @@ function renderSettingsView() {
   let updateFeedback = null;
 
   const wrap = el('div', { className: 'dash-main' });
+
+  function renderPasswordInput({ value, autocomplete, ariaLabel, isVisible, onToggleVisible, onInput }) {
+    let visible = Boolean(isVisible);
+    const inputEl = el('input', {
+      type: visible ? 'text' : 'password',
+      className: 'dash-input',
+      autocomplete,
+      'aria-label': ariaLabel,
+      value,
+      onInput,
+    });
+    const toggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sp-pwd-toggle',
+        'aria-label': visible ? `隐藏${ariaLabel}` : `显示${ariaLabel}`,
+        'aria-pressed': visible ? 'true' : 'false',
+        title: visible ? '隐藏密码' : '显示密码',
+        onClick: (e) => {
+          e.preventDefault();
+          visible = !visible;
+          inputEl.type = visible ? 'text' : 'password';
+          toggleBtn.textContent = visible ? '隐藏' : '显示';
+          toggleBtn.setAttribute('aria-label', visible ? `隐藏${ariaLabel}` : `显示${ariaLabel}`);
+          toggleBtn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+          toggleBtn.title = visible ? '隐藏密码' : '显示密码';
+          onToggleVisible?.(visible);
+        },
+      },
+      visible ? '隐藏' : '显示',
+    );
+    return el('div', { className: 'sp-pwd-wrap' }, inputEl, toggleBtn);
+  }
 
   function draw() {
     const activeBreaks = Object.values(state.riskBreaks || {}).filter((b) => b?.broken);
@@ -4101,6 +4417,9 @@ function renderSettingsView() {
                     curPwd = '';
                     newPwd = '';
                     confirmPwd = '';
+                    showCurPwd = false;
+                    showNewPwd = false;
+                    showConfirmPwd = false;
                     statusMsg = { tone: 'ok', text: '密码修改成功，其他终端会话已自动下线' };
                   } catch (err) {
                     statusMsg = { tone: 'err', text: err?.message || '修改密码失败' };
@@ -4114,11 +4433,12 @@ function renderSettingsView() {
                 'label',
                 { className: 'dash-field' },
                 el('span', { className: 'dash-field-label' }, '当前密码'),
-                el('input', {
-                  type: 'password',
-                  className: 'dash-input',
-                  autocomplete: 'current-password',
+                renderPasswordInput({
                   value: curPwd,
+                  autocomplete: 'current-password',
+                  ariaLabel: '当前密码',
+                  isVisible: showCurPwd,
+                  onToggleVisible: (v) => { showCurPwd = v; },
                   onInput: (e) => { curPwd = e.target.value; },
                 }),
               ),
@@ -4126,11 +4446,12 @@ function renderSettingsView() {
                 'label',
                 { className: 'dash-field' },
                 el('span', { className: 'dash-field-label' }, '新密码（至少 8 位）'),
-                el('input', {
-                  type: 'password',
-                  className: 'dash-input',
-                  autocomplete: 'new-password',
+                renderPasswordInput({
                   value: newPwd,
+                  autocomplete: 'new-password',
+                  ariaLabel: '新密码',
+                  isVisible: showNewPwd,
+                  onToggleVisible: (v) => { showNewPwd = v; },
                   onInput: (e) => { newPwd = e.target.value; },
                 }),
               ),
@@ -4138,11 +4459,12 @@ function renderSettingsView() {
                 'label',
                 { className: 'dash-field' },
                 el('span', { className: 'dash-field-label' }, '确认新密码'),
-                el('input', {
-                  type: 'password',
-                  className: 'dash-input',
-                  autocomplete: 'new-password',
+                renderPasswordInput({
                   value: confirmPwd,
+                  autocomplete: 'new-password',
+                  ariaLabel: '确认新密码',
+                  isVisible: showConfirmPwd,
+                  onToggleVisible: (v) => { showConfirmPwd = v; },
                   onInput: (e) => { confirmPwd = e.target.value; },
                 }),
               ),
@@ -4151,25 +4473,53 @@ function renderSettingsView() {
                 { className: 'dash-form-actions' },
                 el('button', { type: 'submit', className: 'dash-btn dash-btn-primary', disabled: pwdBusy }, pwdBusy ? '保存中...' : '修改密码'),
                 canAi
-                  ? el(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dash-btn',
-                        onClick: async () => {
-                          try {
-                            const res = await swOrThrow(MSG.AUTH_ROTATE_DIFY_TOKEN);
-                            difyTokenPlain = res?.token || '';
-                            statusMsg = { tone: 'ok', text: '已生成当前租户专属 Dify 回调令牌（仅显示一次，请妥善复制）' };
+                  ? confirmRotateDify
+                    ? [
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn dash-btn-danger',
+                            onClick: async () => {
+                              confirmRotateDify = false;
+                              try {
+                                const res = await swOrThrow(MSG.AUTH_ROTATE_DIFY_TOKEN);
+                                difyTokenPlain = res?.token || '';
+                                statusMsg = { tone: 'ok', text: '已生成当前租户专属 Dify 回调令牌（仅显示一次，请妥善复制）' };
+                                draw();
+                              } catch (err) {
+                                statusMsg = { tone: 'err', text: err?.message || '生成回调令牌失败' };
+                                draw();
+                              }
+                            },
+                          },
+                          '确认轮换（旧令牌立即失效）',
+                        ),
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'dash-btn',
+                            onClick: () => {
+                              confirmRotateDify = false;
+                              draw();
+                            },
+                          },
+                          '取消',
+                        ),
+                      ]
+                    : el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn',
+                          onClick: () => {
+                            confirmRotateDify = true;
                             draw();
-                          } catch (err) {
-                            statusMsg = { tone: 'err', text: err?.message || '生成回调令牌失败' };
-                            draw();
-                          }
+                          },
                         },
-                      },
-                      '轮换本租户 Dify 回调令牌',
-                    )
+                        '轮换本租户 Dify 回调令牌',
+                      )
                   : null,
               ),
             ),
@@ -4333,6 +4683,7 @@ function renderSettingsView() {
                         state.auth = { checking: false, ...updated };
                         totpDisablePwd = '';
                         totpDisableCode = '';
+                        showTotpDisablePwd = false;
                         totpRecoveryCodes = [];
                         statusMsg = { tone: 'ok', text: '已关闭当前账号的两步验证' };
                       } catch (err) {
@@ -4347,11 +4698,12 @@ function renderSettingsView() {
                     'label',
                     { className: 'dash-field' },
                     el('span', { className: 'dash-field-label' }, '当前密码'),
-                    el('input', {
-                      type: 'password',
-                      className: 'dash-input',
-                      autocomplete: 'current-password',
+                    renderPasswordInput({
                       value: totpDisablePwd,
+                      autocomplete: 'current-password',
+                      ariaLabel: '关闭两步验证的当前密码',
+                      isVisible: showTotpDisablePwd,
+                      onToggleVisible: (v) => { showTotpDisablePwd = v; },
                       onInput: (e) => { totpDisablePwd = e.target.value; },
                     }),
                   ),
@@ -4587,7 +4939,7 @@ function renderSettingsView() {
           isAdmin && Array.isArray(state.extensionReleases) && state.extensionReleases.length > 0
             ? el(
                 'div',
-                { style: 'margin-top:12px;border-top:1px solid var(--border-soft, #e5e7eb);padding-top:10px' },
+                { style: 'margin-top:12px;border-top:1px solid var(--sp-border-soft);padding-top:10px' },
                 el('div', { className: 'dash-field-label', style: 'margin-bottom:6px' }, 'NAS 已托管发行历史（管理员可见）'),
                 ...state.extensionReleases.slice(0, 6).map((rel) =>
                   el(
@@ -4619,20 +4971,48 @@ function renderSettingsView() {
               el(
                 'div',
                 { className: 'dash-form-actions' },
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dash-btn dash-btn-danger',
-                    onClick: async () => {
-                      await sendSw(MSG.RISK_RESET_MANUAL, { all: true });
-                      await refreshSystemStatus();
-                      statusMsg = { tone: 'ok', text: '已人工解除全部风控熔断状态' };
-                      draw();
-                    },
-                  },
-                  '人工处理完毕，解除全部熔断',
-                ),
+                confirmResetRisk
+                  ? [
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-danger',
+                          onClick: async () => {
+                            confirmResetRisk = false;
+                            await sendSw(MSG.RISK_RESET_MANUAL, { all: true });
+                            await refreshSystemStatus();
+                            statusMsg = { tone: 'ok', text: '已人工解除全部风控熔断状态' };
+                            draw();
+                          },
+                        },
+                        '确认解除全部熔断',
+                      ),
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn',
+                          onClick: () => {
+                            confirmResetRisk = false;
+                            draw();
+                          },
+                        },
+                        '取消',
+                      ),
+                    ]
+                  : el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dash-btn dash-btn-danger',
+                        onClick: () => {
+                          confirmResetRisk = true;
+                          draw();
+                        },
+                      },
+                      '人工处理完毕，解除全部熔断',
+                    ),
               ),
             ),
       ),
@@ -4767,8 +5147,10 @@ function renderAiChatView() {
             state.analytics.draft = draft;
           },
           onSend: () => void sendAnalyticsQuestion(state.analytics.draft),
+          onStopStream: () => stopActiveAnalyticsStream(),
           onQuickPrompt: (qp) => void sendAnalyticsQuestion(qp.question, qp.scene),
           onResetConversation: () => {
+            stopActiveAnalyticsStream();
             analyticsChatSeq += 1;
             state.analytics.sending = false;
             state.analytics.conversationKey = '';
@@ -4987,6 +5369,10 @@ function renderKbView() {
     loadDocText: (docId, rev) => swOrThrow(MSG.KB_DOCUMENT_TEXT_GET, { doc_id: docId, rev }),
     searchKb: (query) => swOrThrow(MSG.KB_SEARCH, query || {}),
     askKb: canAi ? (payload) => swOrThrow(MSG.KB_ASK, payload) : null,
+    askKbStream:
+      canAi && typeof chrome !== 'undefined' && typeof chrome.runtime?.connect === 'function'
+        ? (payload, handlers) => streamChatViaPort('kb', payload, handlers)
+        : null,
     onCreateMarkdown: (payload) => swOrThrow(MSG.KB_DOCUMENT_CREATE, payload),
     onUploadFile: (payload) => swOrThrow(MSG.KB_DOCUMENT_UPLOAD, payload),
     onUpdateDoc: (docId, patch) => swOrThrow(MSG.KB_DOCUMENT_UPDATE, { doc_id: docId, ...patch }),
@@ -5220,21 +5606,36 @@ if (rootEl && typeof window !== 'undefined' && typeof chrome !== 'undefined' && 
     if (e.key === 'Escape') {
       if (closeOpenRowMoreMenu) {
         dismissOpenRowMoreMenu();
-      } else if (state.createProductModal && !state.createProductModal.creating) {
-        closeCreateProductModal();
-      } else if (state.deleteModal && !state.deleteModal.deleting) {
-        closeDeleteConfirmModal();
-      } else if (state.mergeModal && !state.mergeModal.merging) {
-        closeMergeProductModal();
+      } else if (state.createProductModal) {
+        if (!state.createProductModal.creating) closeCreateProductModal();
+      } else if (state.deleteModal) {
+        if (!state.deleteModal.deleting) closeDeleteConfirmModal();
+      } else if (state.mergeModal) {
+        if (!state.mergeModal.merging) closeMergeProductModal();
       } else if (state.brandBatchConfirm) {
-        state.brandBatchConfirm = null;
-        render();
+        const busyEl =
+          typeof document !== 'undefined' &&
+          document.querySelector?.('.dash-modal-backdrop[data-modal="brand-batch-confirm"][data-busy="true"]');
+        if (!busyEl && !state.brandBatchConfirm.busy) {
+          state.brandBatchConfirm = null;
+          render();
+        }
       } else if (state.brandSuggestOpen) {
-        state.brandSuggestOpen = false;
-        render();
+        const busyEl =
+          typeof document !== 'undefined' &&
+          document.querySelector?.('.dash-modal-backdrop[data-modal="brand-suggest"][data-busy="true"]');
+        if (!busyEl) {
+          state.brandSuggestOpen = false;
+          render();
+        }
       } else if (state.brandManagerOpen) {
-        state.brandManagerOpen = false;
-        render();
+        const busyEl =
+          typeof document !== 'undefined' &&
+          document.querySelector?.('.dash-modal-backdrop[data-modal="brand-manager"][data-busy="true"]');
+        if (!busyEl) {
+          state.brandManagerOpen = false;
+          render();
+        }
       }
     }
   });

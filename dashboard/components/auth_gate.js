@@ -7,6 +7,46 @@
 import { clearNode, el } from '../../shared/dom_primitives.js';
 import { APP_NAME } from '../../shared/protocol.js';
 
+function createPasswordField({
+  value,
+  placeholder,
+  autocomplete,
+  visible,
+  onInput,
+  onToggleVisible,
+  toggleLabel = '密码',
+}) {
+  const inputEl = el('input', {
+    type: visible ? 'text' : 'password',
+    className: 'dash-input',
+    placeholder,
+    autocomplete,
+    value,
+    onInput,
+  });
+  const toggleBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'sp-pwd-toggle',
+      'aria-pressed': visible ? 'true' : 'false',
+      'aria-label': visible ? `隐藏${toggleLabel}` : `显示${toggleLabel}`,
+      onClick: (e) => {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        const next = !onToggleVisible();
+        inputEl.type = next ? 'text' : 'password';
+        inputEl.setAttribute('type', next ? 'text' : 'password');
+        toggleBtn.textContent = next ? '隐藏' : '显示';
+        toggleBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
+        toggleBtn.setAttribute('aria-label', next ? `隐藏${toggleLabel}` : `显示${toggleLabel}`);
+      },
+    },
+    visible ? '隐藏' : '显示',
+  );
+  return el('div', { className: 'sp-pwd-wrap' }, inputEl, toggleBtn);
+}
+
 export function renderAuthGateView({
   health = null,
   healthError = '',
@@ -28,6 +68,8 @@ export function renderAuthGateView({
     inviteCode: '',
     password: '',
     confirmPassword: '',
+    showPassword: false,
+    showConfirmPassword: false,
     totpRequired: false,
     totpCode: '',
     busy: false,
@@ -175,14 +217,19 @@ export function renderAuthGateView({
         'label',
         { className: 'auth-field' },
         el('span', { className: 'auth-label' }, isReg ? '设置密码（至少 8 位） *' : '密码 *'),
-        el('input', {
-          type: 'password',
-          className: 'dash-input',
+        createPasswordField({
+          value: local.password,
           placeholder: isReg ? '至少 8 位密码' : '输入登录密码',
           autocomplete: isReg ? 'new-password' : 'current-password',
-          value: local.password,
+          visible: local.showPassword,
+          toggleLabel: '密码',
           onInput: (e) => {
             local.password = e.target.value;
+          },
+          onToggleVisible: () => {
+            const prev = local.showPassword;
+            local.showPassword = !prev;
+            return prev;
           },
         }),
       ),
@@ -196,6 +243,7 @@ export function renderAuthGateView({
           el('span', { className: 'auth-label' }, '两步验证码（Authenticator 6 位动态码或恢复码） *'),
           el('input', {
             type: 'text',
+            inputmode: 'numeric',
             className: 'dash-input',
             placeholder: '输入 6 位动态码（如 123456）或 8 位恢复码',
             autocomplete: 'one-time-code',
@@ -214,14 +262,19 @@ export function renderAuthGateView({
           'label',
           { className: 'auth-field' },
           el('span', { className: 'auth-label' }, '确认密码 *'),
-          el('input', {
-            type: 'password',
-            className: 'dash-input',
+          createPasswordField({
+            value: local.confirmPassword,
             placeholder: '再次输入密码',
             autocomplete: 'new-password',
-            value: local.confirmPassword,
+            visible: local.showConfirmPassword,
+            toggleLabel: '确认密码',
             onInput: (e) => {
               local.confirmPassword = e.target.value;
+            },
+            onToggleVisible: () => {
+              const prev = local.showConfirmPassword;
+              local.showConfirmPassword = !prev;
+              return prev;
             },
           }),
         ),
@@ -231,7 +284,7 @@ export function renderAuthGateView({
     const card = el(
       'div',
       { className: 'auth-gate-card' },
-      el('div', { className: 'auth-gate-title' }, APP_NAME),
+      el('h1', { className: 'auth-gate-title', style: { margin: '0' } }, APP_NAME),
       el(
         'div',
         { className: 'auth-gate-sub' },
@@ -267,7 +320,7 @@ export function renderAuthGateView({
           '邀请码注册',
         ),
       ),
-      local.error ? el('div', { className: 'auth-alert err' }, local.error) : null,
+      local.error ? el('div', { className: 'auth-alert err', role: 'alert' }, local.error) : null,
       el(
         'form',
         { className: 'auth-form', onSubmit: handleSubmit },
@@ -325,6 +378,9 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
     currentPassword: '',
     newPassword: '',
     confirmPassword: '',
+    showCurrentPassword: false,
+    showNewPassword: false,
+    showConfirmPassword: false,
     busy: false,
     error: '',
   };
@@ -368,13 +424,13 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
       el(
         'div',
         { className: 'dash-modal-card auth-pwd-modal' },
-        el('h3', null, '🔐 首次登录请修改初始密码'),
+        el('h2', { style: { margin: '0', fontSize: '16px', fontWeight: '700', color: 'var(--sp-fg)' } }, '🔐 首次登录请修改初始密码'),
         el(
           'p',
           { className: 'dash-muted' },
           `当前账号「${user?.username || ''}」正使用系统生成的初始密码或管理员重置密码，修改密码后将自动解锁全部已授权功能。`,
         ),
-        local.error ? el('div', { className: 'auth-alert err' }, local.error) : null,
+        local.error ? el('div', { className: 'auth-alert err', role: 'alert' }, local.error) : null,
         el(
           'form',
           { className: 'auth-form', onSubmit: submit },
@@ -382,13 +438,18 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
             'label',
             { className: 'auth-field' },
             el('span', { className: 'auth-label' }, '当前密码'),
-            el('input', {
-              type: 'password',
-              className: 'dash-input',
-              autocomplete: 'current-password',
+            createPasswordField({
               value: local.currentPassword,
+              autocomplete: 'current-password',
+              visible: local.showCurrentPassword,
+              toggleLabel: '当前密码',
               onInput: (e) => {
                 local.currentPassword = e.target.value;
+              },
+              onToggleVisible: () => {
+                const prev = local.showCurrentPassword;
+                local.showCurrentPassword = !prev;
+                return prev;
               },
             }),
           ),
@@ -396,13 +457,18 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
             'label',
             { className: 'auth-field' },
             el('span', { className: 'auth-label' }, '新密码（至少 8 位）'),
-            el('input', {
-              type: 'password',
-              className: 'dash-input',
-              autocomplete: 'new-password',
+            createPasswordField({
               value: local.newPassword,
+              autocomplete: 'new-password',
+              visible: local.showNewPassword,
+              toggleLabel: '新密码',
               onInput: (e) => {
                 local.newPassword = e.target.value;
+              },
+              onToggleVisible: () => {
+                const prev = local.showNewPassword;
+                local.showNewPassword = !prev;
+                return prev;
               },
             }),
           ),
@@ -410,13 +476,18 @@ export function renderMustChangePasswordModal({ user, onChangePassword, onLogout
             'label',
             { className: 'auth-field' },
             el('span', { className: 'auth-label' }, '确认新密码'),
-            el('input', {
-              type: 'password',
-              className: 'dash-input',
-              autocomplete: 'new-password',
+            createPasswordField({
               value: local.confirmPassword,
+              autocomplete: 'new-password',
+              visible: local.showConfirmPassword,
+              toggleLabel: '确认新密码',
               onInput: (e) => {
                 local.confirmPassword = e.target.value;
+              },
+              onToggleVisible: () => {
+                const prev = local.showConfirmPassword;
+                local.showConfirmPassword = !prev;
+                return prev;
               },
             }),
           ),

@@ -7,7 +7,8 @@
  * - 严禁 AI 自动改价格/库存/商家编码/SKU ID 或执行删除商品、发布上架操作。
  */
 
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, isImeComposing } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import { openMediaLightbox } from './media_lightbox.js';
 
 const MAX_IMAGES_PER_MSG = 4;
@@ -15,25 +16,25 @@ const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 
 const QUICK_PROMPTS = [
   {
-    icon: '📋',
+    icon: 'check',
     title: '检查上架缺项',
     desc: '排查标题、SKU 编码与素材准备度',
     prompt: '检查当前商品还缺哪些上架准备条件',
   },
   {
-    icon: '🖼️',
+    icon: 'layers',
     title: '素材筛选与归类',
     desc: '识别低质或可移入备用区的素材',
     prompt: '帮我看看哪些素材建议排除或移入备用资源区',
   },
   {
-    icon: '✍️',
+    icon: 'sparkles',
     title: '合规标题建议',
     desc: '基于客观资料生成不夸大的标题',
     prompt: '根据当前标题和来源文字，给一条合规、不夸大的商品标题建议',
   },
   {
-    icon: '📊',
+    icon: 'chart',
     title: '三平台整理进度',
     desc: '汇总拼多多 / 淘宝 / 京东发包状态',
     prompt: '汇总资料库里所有商品的三平台整理进度',
@@ -47,7 +48,7 @@ const ACTION_BADGE_MAP = {
   EXCLUDE: { cls: 'exclude', label: '− 不采用→补充区' },
   RESTORE_USE: { cls: 'add', label: '恢复采用' },
   NEEDS_HUMAN: { cls: 'human', label: '! 需人工处理' },
-  RULE_BLOCKED: { cls: 'blocked', label: '⛔ 规则拦截' },
+  RULE_BLOCKED: { cls: 'blocked', label: '规则拦截', icon: 'ban' },
   APPLIED: { cls: 'applied', label: '✓ 已生效' },
 };
 
@@ -168,6 +169,7 @@ export function renderAiChat({
   const textareaEl = el('textarea', {
     className: 'chat-composer-textarea',
     rows: 2,
+    'aria-label': '给 AI 助手发消息',
     placeholder: '给 AI 助手发消息，支持粘贴或拖拽图片（Enter 发送，Shift+Enter 换行）',
     value: state.draftInput,
     onInput: (e) => {
@@ -176,7 +178,7 @@ export function renderAiChat({
       syncComposerControls();
     },
     onKeydown: (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
         e.preventDefault();
         void handleComposerSubmit();
       }
@@ -244,7 +246,8 @@ export function renderAiChat({
             title: '添加图片（也支持直接 Ctrl/Cmd+V 粘贴或拖拽）',
             onClick: () => fileInputEl.click?.(),
           },
-          '🖼️ 图片',
+          svgIcon('layers', { size: 14 }),
+          ' 图片',
         ),
         attachCountEl,
       ),
@@ -587,13 +590,23 @@ export function renderAiChat({
                     renderFeed();
                   },
                 }),
-                el('span', { className: `chat-op-badge op-${badge.cls}` }, badge.label),
+                el(
+                  'span',
+                  { className: `chat-op-badge op-${badge.cls}` },
+                  badge.icon ? svgIcon(badge.icon, { size: 12 }) : null,
+                  badge.icon ? ` ${badge.label}` : badge.label,
+                ),
                 el('span', { className: 'chat-diff-title' }, action.title || action.target_key),
               )
             : el(
                 'div',
                 { className: 'chat-diff-check is-static' },
-                el('span', { className: `chat-op-badge op-${badge.cls}` }, badge.label),
+                el(
+                  'span',
+                  { className: `chat-op-badge op-${badge.cls}` },
+                  badge.icon ? svgIcon(badge.icon, { size: 12 }) : null,
+                  badge.icon ? ` ${badge.label}` : badge.label,
+                ),
                 el('span', { className: 'chat-diff-title' }, action.title || action.target_key),
               );
 
@@ -751,6 +764,7 @@ export function renderAiChat({
       'select',
       {
         className: 'dash-select chat-scope-select',
+        'aria-label': '选择对话商品范围',
         value: state.coreId || '',
         onChange: (e) => {
           state.coreId = e.target.value;
@@ -774,7 +788,7 @@ export function renderAiChat({
         el(
           'div',
           { className: 'chat-topbar-left' },
-          el('span', { className: 'chat-brand-title' }, '✨ AI 资料库助手'),
+          el('span', { className: 'chat-brand-title' }, svgIcon('sparkles', { size: 15 }), ' AI 资料库助手'),
           scopeSelect,
           state.coreId
             ? el(
@@ -800,7 +814,8 @@ export function renderAiChat({
                   className: 'dash-btn dash-btn-sm',
                   onClick: () => onOpenAiSettings?.(),
                 },
-                '⚠ 去配置 AI',
+                svgIcon('alert', { size: 14 }),
+                ' 去配置 AI',
               ),
           onRefreshContext
             ? el(
@@ -846,7 +861,7 @@ export function renderAiChat({
         el(
           'div',
           { className: 'dash-notice err chat-inline-notice' },
-          '尚未配置 OpenAI 兼容 AI 接口（Base URL / API Key / 模型），请先前往左侧「✨ AI 能力与规范中心」保存配置后再开始对话。',
+          '尚未配置 OpenAI 兼容 AI 接口（Base URL / API Key / 模型），请先前往左侧「AI 能力与规范中心」保存配置后再开始对话。',
         ),
       );
     }
@@ -879,8 +894,17 @@ export function renderAiChat({
               src: img.data_url,
               alt: img.name,
               className: 'chat-attach-thumb is-zoomable',
+              role: 'button',
+              tabindex: '0',
+              'aria-label': `放大查看 ${img.name}`,
               title: `${img.name}（点击放大）`,
               onClick: () => openMediaLightbox({ items: lbItems, startIndex: idx }),
+              onKeydown: (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault?.();
+                  openMediaLightbox({ items: lbItems, startIndex: idx });
+                }
+              },
             }),
             el(
               'button',
@@ -916,9 +940,10 @@ export function renderAiChat({
           el(
             'span',
             { className: 'chat-queue-title' },
+            svgIcon('history', { size: 13 }),
             state.queuePaused
-              ? `⏸ 队列已暂停（剩余 ${state.queue.length} 条）`
-              : `⏳ 待发送队列（${state.queue.length} 条 · 当前回复结束后自动依次发送）`,
+              ? ` 队列已暂停（剩余 ${state.queue.length} 条）`
+              : ` 待发送队列（${state.queue.length} 条 · 当前回复结束后自动依次发送）`,
           ),
           el(
             'div',
@@ -967,7 +992,7 @@ export function renderAiChat({
                 q.text || '（仅图片消息）',
               ),
               q.images?.length
-                ? el('span', { className: 'dash-tag' }, `🖼️ ${q.images.length} 张`)
+                ? el('span', { className: 'dash-tag' }, svgIcon('layers', { size: 12 }), ` ${q.images.length} 张`)
                 : null,
               el(
                 'button',
@@ -1001,7 +1026,7 @@ export function renderAiChat({
         ? el(
             'div',
             { className: 'chat-hero' },
-            el('div', { className: 'chat-hero-icon' }, '✨'),
+            el('div', { className: 'chat-hero-icon', 'aria-hidden': 'true' }, svgIcon('sparkles', { size: 22 })),
             el('h2', { className: 'chat-hero-title' }, '有什么可以帮你整理资料库？'),
             el(
               'p',
@@ -1019,7 +1044,7 @@ export function renderAiChat({
                     className: 'chat-prompt-card',
                     onClick: () => void handleComposerSubmit(q.prompt, []),
                   },
-                  el('span', { className: 'chat-prompt-icon' }, q.icon),
+                  el('span', { className: 'chat-prompt-icon', 'aria-hidden': 'true' }, svgIcon(q.icon, { size: 16 })),
                   el(
                     'div',
                     { className: 'chat-prompt-body' },
@@ -1056,7 +1081,16 @@ export function renderAiChat({
                         src: img.data_url,
                         alt: img.name || `图片 ${idx + 1}`,
                         className: 'chat-msg-thumb is-zoomable',
+                        role: 'button',
+                        tabindex: '0',
+                        'aria-label': `放大查看 ${img.name || `图片 ${idx + 1}`}`,
                         onClick: () => openMediaLightbox({ items: imgLbItems, startIndex: idx }),
+                        onKeydown: (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault?.();
+                            openMediaLightbox({ items: imgLbItems, startIndex: idx });
+                          }
+                        },
                       }),
                     ),
                   )
@@ -1069,7 +1103,7 @@ export function renderAiChat({
         return el(
           'div',
           { className: 'chat-turn is-assistant' },
-          el('div', { className: 'chat-ai-avatar', 'aria-hidden': 'true' }, '✨'),
+          el('div', { className: 'chat-ai-avatar', 'aria-hidden': 'true' }, svgIcon('sparkles', { size: 14 })),
           el(
             'div',
             { className: 'chat-ai-body' },
@@ -1078,7 +1112,7 @@ export function renderAiChat({
               ? el(
                   'div',
                   { className: 'kb-cite-list', style: { marginTop: '6px' } },
-                  el('span', { className: 'dash-muted', style: { fontSize: '11px' } }, '📚 参考知识库：'),
+                  el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, svgIcon('book', { size: 13 }), ' 参考知识库：'),
                   ...msg.knowledgeSources.map((src) =>
                     el(
                       'button',
@@ -1107,7 +1141,7 @@ export function renderAiChat({
         ? el(
             'div',
             { className: 'chat-turn is-assistant is-thinking' },
-            el('div', { className: 'chat-ai-avatar', 'aria-hidden': 'true' }, '✨'),
+            el('div', { className: 'chat-ai-avatar', 'aria-hidden': 'true' }, svgIcon('sparkles', { size: 14 })),
             el(
               'div',
               { className: 'chat-ai-body' },

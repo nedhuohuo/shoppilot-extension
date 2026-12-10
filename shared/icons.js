@@ -1,6 +1,6 @@
 /**
  * 共享内联 SVG 线性图标工厂（零 innerHTML，纯 createElementNS）。
- * 统一 1.5px 描边风格，用于替代原始 Emoji 图标，保证跨端视觉一致与清晰层级。
+ * 统一 1.75px 描边风格，用于替代原始 Emoji 图标，保证跨端视觉一致与清晰层级。
  */
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -83,6 +83,27 @@ const ICON_PATHS = Object.freeze({
     'M10 8h4',
     'M18 16h4',
   ],
+  folder: [
+    'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
+  ],
+  lock: [
+    'M7 11V7a5 5 0 0 1 10 0v4',
+    'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z',
+  ],
+  ban: [
+    'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z',
+    'm4.9 4.9 14.2 14.2',
+  ],
+  merge: [
+    'M8 6 12 2 16 6',
+    'M12 2v10.3a4 4 0 0 1-1.17 2.83L4 22',
+    'm20 22-5-5',
+  ],
+  download: [
+    'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4',
+    'm7 10 5 5 5-5',
+    'M12 15V3',
+  ],
 });
 
 /**
@@ -90,12 +111,13 @@ const ICON_PATHS = Object.freeze({
  */
 export function svgIcon(name, { size = 16, className = 'sp-icon' } = {}) {
   const paths = ICON_PATHS[name];
+  const mergedClass = className && className !== 'sp-icon' ? `sp-icon ${className}` : 'sp-icon';
   if (typeof document === 'undefined' || typeof document.createElementNS !== 'function' || !paths) {
     const fallback = typeof document !== 'undefined' && typeof document.createElement === 'function'
       ? document.createElement('span')
       : null;
     if (fallback) {
-      fallback.className = className;
+      fallback.className = mergedClass;
       fallback.setAttribute?.('aria-hidden', 'true');
     }
     return fallback;
@@ -111,7 +133,7 @@ export function svgIcon(name, { size = 16, className = 'sp-icon' } = {}) {
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  if (className) svg.setAttribute('class', className);
+  if (mergedClass) svg.setAttribute('class', mergedClass);
 
   for (const d of paths) {
     const p = document.createElementNS(SVG_NS, 'path');

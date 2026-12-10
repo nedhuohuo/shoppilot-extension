@@ -8,7 +8,9 @@
  * 4. Dify 统一问答应用（Chat App API：独立可选，联通后启用工作台 Dify 对话问答）。
  */
 
-import { appendChildren, clearNode, el, replaceChildrenStable } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, isImeComposing, replaceChildrenStable } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
+import { formatDifyToolName, formatStreamStatusEvent } from '../../shared/dify_tool_labels.js';
 import {
   createSecretDraft,
   getSecretDisplayValue,
@@ -64,6 +66,19 @@ function sameStringMap(a, b) {
   return ka.every((k) => na[k] === nb[k]);
 }
 
+function confirmClearSecret(message) {
+  const confirmFn =
+    typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm.bind(window)
+      : typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function'
+        ? globalThis.confirm.bind(globalThis)
+        : null;
+  if (confirmFn) {
+    return Boolean(confirmFn(message));
+  }
+  return true;
+}
+
 function formatDifyError(actionLabel, err) {
   const raw = String(err?.message || err || '未知错误');
   if (raw.includes('invalid_ext_token')) {
@@ -112,7 +127,11 @@ export function renderDifyConfigSection({
   syncBrands = null,
   bridgeBaseUrl = 'http://127.0.0.1:8000',
 } = {}) {
-  const wrap = el('section', { className: 'dash-card', style: { marginTop: '16px' } });
+  const wrap = el('section', {
+    className: 'dash-card',
+    'data-dify-config-section': '1',
+    style: { marginTop: '16px' },
+  });
 
   const activeBrands = (Array.isArray(brands) ? brands : []).filter((b) => b && b.status !== 'archived');
 
@@ -127,6 +146,7 @@ export function renderDifyConfigSection({
     chat_app_api_key_masked: '',
     has_analytics_app_api_key: false,
     analytics_app_api_key_masked: '',
+    analytics_mode: 'v2_fact_pack',
     auto_sync_enabled: true,
     timeout_seconds: 90,
   };
@@ -150,6 +170,9 @@ export function renderDifyConfigSection({
   };
   const chatKeyDraft = createSecretDraft(false);
   const analyticsKeyDraft = createSecretDraft(false);
+  let analyticsDraft = {
+    analytics_mode: 'v2_fact_pack',
+  };
 
   let datasets = [];
   let testState = {
@@ -166,6 +189,11 @@ export function renderDifyConfigSection({
     analytics: null,
   };
   let busyScope = '';
+  const revealedSecrets = {
+    dataset: false,
+    chat: false,
+    analytics: false,
+  };
 
   // 轻量 DOM 引用，仅用于输入时无闪烁刷新脏状态提示与 OpenAPI 预览，绝不重建 DOM
   let moduleUiRefs = {};
@@ -179,6 +207,7 @@ export function renderDifyConfigSection({
       public_base_url: String(loaded.public_base_url || '').trim(),
       brand_dataset_map: normalizeBrandMap(loaded.brand_dataset_map),
       global_dataset_id: String(loaded.global_dataset_id || '').trim(),
+      analytics_mode: loaded.analytics_mode === 'v3_agent' ? 'v3_agent' : 'v2_fact_pack',
       auto_sync_enabled: loaded.auto_sync_enabled !== undefined ? Boolean(loaded.auto_sync_enabled) : true,
     };
     mediaDraft = { public_base_url: savedCfg.public_base_url };
@@ -195,6 +224,9 @@ export function renderDifyConfigSection({
     };
     syncSecretDraftSaved(chatKeyDraft, Boolean(savedCfg.has_chat_app_api_key));
     syncSecretDraftSaved(analyticsKeyDraft, Boolean(savedCfg.has_analytics_app_api_key));
+    analyticsDraft = {
+      analytics_mode: savedCfg.analytics_mode,
+    };
   }
 
   function mergeSavedSnapshot(saved, updatedScope) {
@@ -219,6 +251,10 @@ export function renderDifyConfigSection({
           : savedCfg.global_dataset_id,
       auto_sync_enabled:
         saved.auto_sync_enabled !== undefined ? Boolean(saved.auto_sync_enabled) : savedCfg.auto_sync_enabled,
+      analytics_mode:
+        saved.analytics_mode !== undefined
+          ? (saved.analytics_mode === 'v3_agent' ? 'v3_agent' : 'v2_fact_pack')
+          : savedCfg.analytics_mode,
     };
 
     if (updatedScope === 'media') {
@@ -226,6 +262,7 @@ export function renderDifyConfigSection({
     } else if (updatedScope === 'dataset') {
       datasetDraft.base_url = savedCfg.base_url;
       syncSecretDraftSaved(datasetKeyDraft, Boolean(savedCfg.has_dataset_api_key));
+      revealedSecrets.dataset = false;
       if (chatBaseWasClean) {
         chatDraft.base_url = savedCfg.base_url;
       }
@@ -235,6 +272,7 @@ export function renderDifyConfigSection({
       brandsDraft.auto_sync_enabled = savedCfg.auto_sync_enabled;
     } else if (updatedScope === 'chat') {
       syncSecretDraftSaved(chatKeyDraft, Boolean(savedCfg.has_chat_app_api_key));
+      revealedSecrets.chat = false;
       chatDraft.base_url = savedCfg.base_url;
       chatDraft.editBaseUrlOpen = false;
       if (datasetBaseWasClean) {
@@ -242,6 +280,8 @@ export function renderDifyConfigSection({
       }
     } else if (updatedScope === 'analytics') {
       syncSecretDraftSaved(analyticsKeyDraft, Boolean(savedCfg.has_analytics_app_api_key));
+      revealedSecrets.analytics = false;
+      analyticsDraft.analytics_mode = savedCfg.analytics_mode;
     }
   }
 
@@ -275,7 +315,10 @@ export function renderDifyConfigSection({
   }
 
   function isAnalyticsDirty() {
-    return isSecretDraftDirty(analyticsKeyDraft);
+    return (
+      isSecretDraftDirty(analyticsKeyDraft) ||
+      String(analyticsDraft.analytics_mode || 'v2_fact_pack') !== String(savedCfg.analytics_mode || 'v2_fact_pack')
+    );
   }
 
   function getModuleDirty(modKey) {
@@ -287,9 +330,14 @@ export function renderDifyConfigSection({
     return false;
   }
 
-  function computeOpenApiUrl(rawPublicUrl) {
+  function computeOpenApiUrl(rawPublicUrl, scope = '') {
     const base = normalizeUrlCompare(rawPublicUrl || savedCfg.public_base_url || bridgeBaseUrl || 'http://127.0.0.1:8000');
-    return `${base}/api/ext/v1/dify/openapi.json`;
+    return scope ? `${base}/api/ext/v1/dify/openapi.json?scope=${encodeURIComponent(scope)}` : `${base}/api/ext/v1/dify/openapi.json`;
+  }
+
+  function computeMcpUrl(rawPublicUrl) {
+    const base = normalizeUrlCompare(rawPublicUrl || savedCfg.public_base_url || bridgeBaseUrl || 'http://127.0.0.1:8000');
+    return `${base}/api/ext/v1/dify/mcp`;
   }
 
   function syncModuleDirtyUi(modKey) {
@@ -299,7 +347,7 @@ export function renderDifyConfigSection({
     if (refs.saveBtn) {
       refs.saveBtn.className = dirty
         ? 'dash-btn dash-btn-sm dash-btn-save-dirty'
-        : 'dash-btn dash-btn-primary dash-btn-sm';
+        : 'dash-btn dash-btn-sm';
     }
     if (refs.dirtyHint) {
       refs.dirtyHint.textContent = dirty ? '有未保存修改' : '';
@@ -307,6 +355,9 @@ export function renderDifyConfigSection({
     }
     if (modKey === 'media' && refs.openApiPreview) {
       refs.openApiPreview.textContent = computeOpenApiUrl(mediaDraft.public_base_url);
+    }
+    if (modKey === 'media' && refs.mcpPreview) {
+      refs.mcpPreview.textContent = computeMcpUrl(mediaDraft.public_base_url);
     }
     if (modKey === 'dataset' && !chatDraft.editBaseUrlOpen && moduleUiRefs.chat?.sharedUrlSpan) {
       moduleUiRefs.chat.sharedUrlSpan.textContent = `当前共用 Dify 访问地址：${resolveChatBaseUrl() || '（未填写）'}`;
@@ -349,7 +400,7 @@ export function renderDifyConfigSection({
       if (scheduled > 0) {
         syncHint = `已自动触发后台更新 ${scheduled} 款已同步 Dify 产品档案的外链域名（刷新后即可点击下载/播放）。`;
       } else if (needed > 0) {
-        syncHint = `检测到已有 ${needed} 款产品曾同步到 Dify，请前往下方模块 3 点击「🔄 同步已绑定产品到 Dify」刷新为完整外链。`;
+        syncHint = `检测到已有 ${needed} 款产品曾同步到 Dify，请前往下方模块 3 点击「同步已绑定产品到 Dify」刷新为完整外链。`;
       }
       notices.media = savedCfg.public_base_url
         ? {
@@ -368,14 +419,25 @@ export function renderDifyConfigSection({
     }
   }
 
-  async function handleCopyOpenApiUrl() {
-    const openApiUrl = computeOpenApiUrl(mediaDraft.public_base_url);
+  async function handleCopyToolUrl(kind = 'openapi_all') {
+    let targetUrl = computeOpenApiUrl(mediaDraft.public_base_url);
+    let label = 'OpenAPI 全量工具地址（12 个只读工具）';
+    if (kind === 'mcp') {
+      targetUrl = computeMcpUrl(mediaDraft.public_base_url);
+      label = 'MCP Streamable HTTP 地址（Dify 1.20+ 推荐，Header 填 X-Ext-Token）';
+    } else if (kind === 'openapi_analytics') {
+      targetUrl = computeOpenApiUrl(mediaDraft.public_base_url, 'analytics');
+      label = 'OpenAPI 经营分析与测算工具地址（9 个工具）';
+    } else if (kind === 'openapi_kb') {
+      targetUrl = computeOpenApiUrl(mediaDraft.public_base_url, 'kb');
+      label = 'OpenAPI 商品与知识库工具地址（3 个工具）';
+    }
     try {
       if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(openApiUrl);
-        notices.media = { tone: 'ok', text: `已复制 Dify 自定义工具 OpenAPI 地址：${openApiUrl}` };
+        await navigator.clipboard.writeText(targetUrl);
+        notices.media = { tone: 'ok', text: `已复制 ${label}：${targetUrl}` };
       } else {
-        notices.media = { tone: 'warn', text: `当前环境不支持自动剪贴板，请手动复制：${openApiUrl}` };
+        notices.media = { tone: 'warn', text: `当前环境不支持自动剪贴板，请手动复制：${targetUrl}` };
       }
     } catch (err) {
       notices.media = { tone: 'err', text: `复制失败：${err?.message || err}` };
@@ -458,6 +520,9 @@ export function renderDifyConfigSection({
   }
 
   async function handleClearDatasetKey() {
+    if (!confirmClearSecret('确定要清除已加密保存的「Dify 知识库 API Key（Dataset Key）」吗？清除后将无法同步知识库，需重新填入 Key。')) {
+      return;
+    }
     busyScope = 'dataset:clear';
     notices.dataset = null;
     draw();
@@ -749,7 +814,7 @@ export function renderDifyConfigSection({
       notices.chat = ok
         ? {
             tone: 'ok',
-            text: `聊天应用 API 连通（${res?.latency_ms ?? 0}ms）${isChatDirty() || urlDiffersFromSaved ? '；当前为表单输入试连，请点击「保存问答配置」生效。' : '；工作台「Dify 资料库问答」已就绪。'}`,
+            text: `聊天应用 API 连通（${res?.latency_ms ?? 0}ms）${isChatDirty() || urlDiffersFromSaved ? '；当前为表单输入试连，请点击「保存问答配置」生效。' : '；工作台「品牌知识问答」已就绪。'}`,
           }
         : {
             tone: 'err',
@@ -793,7 +858,7 @@ export function renderDifyConfigSection({
       notices.chat = savedCfg.has_chat_app_api_key
         ? {
             tone: 'ok',
-            text: `统一问答应用配置已加密保存（${savedCfg.base_url} · Key ${savedCfg.chat_app_api_key_masked}）。现在可直接使用工作台「Dify 资料库问答」。`,
+            text: `统一问答应用配置已加密保存（${savedCfg.base_url} · Key ${savedCfg.chat_app_api_key_masked}）。现在可直接使用工作台「品牌知识问答」。`,
           }
         : {
             tone: 'ok',
@@ -808,6 +873,9 @@ export function renderDifyConfigSection({
   }
 
   async function handleClearChatKey() {
+    if (!confirmClearSecret('确定要清除已加密保存的「Dify 聊天应用 API Key（App Key）」吗？清除后品牌问答将回退至本地知识库检索。')) {
+      return;
+    }
     busyScope = 'chat:clear';
     notices.chat = null;
     draw();
@@ -854,7 +922,7 @@ export function renderDifyConfigSection({
       notices.analytics = ok
         ? {
             tone: 'ok',
-            text: `经营分析应用 API 连通（${res?.latency_ms ?? 0}ms）${isAnalyticsDirty() ? '；请点击「保存分析配置」生效。' : '；「📊 店铺经营分析」将优先使用 Dify 引擎。'}`,
+            text: `经营分析应用 API 连通（${res?.latency_ms ?? 0}ms）${isAnalyticsDirty() ? '；请点击「保存分析配置」生效。' : '；「店铺经营分析」将优先使用 Dify 引擎。'}`,
           }
         : {
             tone: 'err',
@@ -871,12 +939,14 @@ export function renderDifyConfigSection({
 
   async function handleSaveAnalytics() {
     const nextKey = resolveSecretForSave(analyticsKeyDraft);
-    if (!nextKey) {
+    const modeChanged =
+      String(analyticsDraft.analytics_mode || 'v2_fact_pack') !== String(savedCfg.analytics_mode || 'v2_fact_pack');
+    if (!nextKey && !modeChanged) {
       if (savedCfg.has_analytics_app_api_key) {
         syncSecretDraftSaved(analyticsKeyDraft, true);
         notices.analytics = {
           tone: 'ok',
-          text: `经营分析 App API Key 已加密保存（${savedCfg.analytics_app_api_key_masked}），无需重复提交。`,
+          text: `经营分析配置已是最新（${savedCfg.analytics_app_api_key_masked} · ${savedCfg.analytics_mode === 'v3_agent' ? 'v3 自由测算 Agent' : 'v2 兼容模式'}），无需重复提交。`,
         };
       } else {
         notices.analytics = { tone: 'warn', text: '请先输入 Dify 经营分析应用 API Key（app-...）后再保存。' };
@@ -888,11 +958,19 @@ export function renderDifyConfigSection({
     notices.analytics = null;
     draw();
     try {
-      const saved = await saveConfig({ analytics_app_api_key: nextKey });
+      const payload = { analytics_mode: analyticsDraft.analytics_mode };
+      if (nextKey) payload.analytics_app_api_key = nextKey;
+      const saved = await saveConfig(payload);
       mergeSavedSnapshot(saved, 'analytics');
+      const modeLabel =
+        savedCfg.analytics_mode === 'v3_agent'
+          ? 'v3 自由测算 Agent（L0 轻上下文 + 工具回调 + SSE 流式）'
+          : 'v2 兼容模式（推送事实包 + SSE 流式）';
       notices.analytics = {
         tone: 'ok',
-        text: `店铺经营分析应用 Key 已加密保存（${savedCfg.analytics_app_api_key_masked}）。工作台「📊 店铺经营分析」将优先走 Dify Chatflow。`,
+        text: savedCfg.has_analytics_app_api_key
+          ? `店铺经营分析配置已保存（${savedCfg.analytics_app_api_key_masked} · ${modeLabel}）。`
+          : `运行模式已切换为「${modeLabel}」；填入经营分析 App Key 后即生效。`,
       };
     } catch (err) {
       notices.analytics = { tone: 'err', text: formatDifyError('保存经营分析配置', err) };
@@ -903,6 +981,9 @@ export function renderDifyConfigSection({
   }
 
   async function handleClearAnalyticsKey() {
+    if (!confirmClearSecret('确定要清除已加密保存的「Dify 经营分析 App API Key」吗？清除后经营分析将回退使用内置 AI 模型。')) {
+      return;
+    }
     busyScope = 'analytics:clear';
     notices.analytics = null;
     draw();
@@ -912,7 +993,7 @@ export function renderDifyConfigSection({
       testState.analyticsOk = null;
       notices.analytics = {
         tone: 'warn',
-        text: '已清除经营分析 App API Key，「📊 店铺经营分析」将自动回退使用内置 BYOK AI 模型。',
+        text: '已清除经营分析 App API Key，「店铺经营分析」将自动回退使用内置 BYOK AI 模型。',
       };
     } catch (err) {
       notices.analytics = { tone: 'err', text: formatDifyError('清除经营分析 Key', err) };
@@ -959,6 +1040,7 @@ export function renderDifyConfigSection({
       selectorEl = el('input', {
         type: 'text',
         className: 'dash-input dash-mono',
+        'aria-label': '通用知识库对应 Dify Dataset ID',
         'data-dify-input': 'global_dataset_id',
         placeholder: '留空即未绑定；用于单独同步「通用知识库」平台规则与通用文档',
         value: currentDsId,
@@ -975,8 +1057,8 @@ export function renderDifyConfigSection({
       el(
         'td',
         null,
-        el('div', { style: { fontWeight: '600' } }, '🌐 通用知识库'),
-        el('div', { className: 'dash-muted', style: { fontSize: '11px' } }, '平台规则 / 违禁词 / 全局通用文档（独立知识库）'),
+        el('div', { style: { fontWeight: '600' } }, svgIcon('book', { size: 14 }), ' 通用知识库'),
+        el('div', { className: 'dash-muted', style: { fontSize: '12px' } }, '平台规则 / 违禁词 / 全局通用文档（独立知识库）'),
       ),
       el('td', null, selectorEl),
       el(
@@ -1024,6 +1106,7 @@ export function renderDifyConfigSection({
       selectorEl = el('input', {
         type: 'text',
         className: 'dash-input dash-mono',
+        'aria-label': `${brand.name || brand.brand_id} 对应 Dify Dataset ID`,
         placeholder: '留空即未绑定；或填 Dataset ID / 先在上方拉取知识库',
         value: currentDsId,
         onInput: (e) => {
@@ -1042,7 +1125,7 @@ export function renderDifyConfigSection({
         el('div', { style: { fontWeight: '600' } }, brand.name || brand.brand_id),
         el(
           'div',
-          { className: 'dash-muted', style: { fontSize: '11px' } },
+          { className: 'dash-muted', style: { fontSize: '12px' } },
           `商品 ${brand.product_count ?? 0} 款${brand.publish_name && brand.publish_name !== brand.name ? ` · 发布名 ${brand.publish_name}` : ''}`,
         ),
       ),
@@ -1070,7 +1153,8 @@ export function renderDifyConfigSection({
       el(
         'span',
         { className: `dash-tag ${mediaReady ? 'tag-ok' : 'tag-warn'}` },
-        mediaReady ? '🔗 媒体外链：已启用域名' : '🔗 媒体外链：未配置（同步 Dify 必配）',
+        svgIcon('external', { size: 13 }),
+        mediaReady ? ' 媒体外链：已启用域名' : ' 媒体外链：未配置（同步 Dify 必配）',
       ),
       el(
         'span',
@@ -1079,24 +1163,26 @@ export function renderDifyConfigSection({
             testState.datasetOk === false ? 'tag-danger' : datasetReady ? 'tag-ok' : 'tag-warn'
           }`,
         },
+        svgIcon('book', { size: 13 }),
         testState.datasetOk === true
-          ? `📚 知识库 API：已连通（${datasets.length} 库）`
+          ? ` 知识库 API：已连通（${datasets.length} 库）`
           : testState.datasetOk === false
-            ? '📚 知识库 API：测试未通'
+            ? ' 知识库 API：测试未通'
             : datasetReady
-              ? '📚 知识库 API：已配置'
-              : '📚 知识库 API：未配置',
+              ? ' 知识库 API：已配置'
+              : ' 知识库 API：未配置',
       ),
       el(
         'span',
         { className: `dash-tag ${brandSyncReady ? 'tag-ok' : 'tag-warn'}` },
+        svgIcon('layers', { size: 13 }),
         brandSyncReady
-          ? `🏷 品牌同步：可同步（${savedBoundCount}/${activeBrands.length}）`
+          ? ` 品牌同步：可同步（${savedBoundCount}/${activeBrands.length}）`
           : savedBoundCount > 0 && !mediaReady
-            ? `🏷 品牌同步：已绑 ${savedBoundCount} 个（待配外链域名）`
+            ? ` 品牌同步：已绑 ${savedBoundCount} 个（待配外链域名）`
             : savedBoundCount > 0
-              ? `🏷 品牌同步：已绑 ${savedBoundCount} 个（待配知识库 Key）`
-              : `🏷 品牌同步：待绑定（0/${activeBrands.length}）`,
+              ? ` 品牌同步：已绑 ${savedBoundCount} 个（待配知识库 Key）`
+              : ` 品牌同步：待绑定（0/${activeBrands.length}）`,
       ),
       el(
         'span',
@@ -1105,13 +1191,14 @@ export function renderDifyConfigSection({
             testState.chatOk === false ? 'tag-danger' : chatReady ? 'tag-ok' : 'tag-neutral'
           }`,
         },
+        svgIcon('message', { size: 13 }),
         testState.chatOk === true
-          ? '💬 统一问答：已连通'
+          ? ' 统一问答：已连通'
           : testState.chatOk === false
-            ? '💬 统一问答：测试未通'
+            ? ' 统一问答：测试未通'
             : chatReady
-              ? '💬 统一问答：已启用'
-              : '💬 统一问答：未配置（可选）',
+              ? ' 统一问答：已启用'
+              : ' 统一问答：未配置（可选）',
       ),
       el(
         'span',
@@ -1124,13 +1211,14 @@ export function renderDifyConfigSection({
                 : 'tag-neutral'
           }`,
         },
+        svgIcon('chart', { size: 13 }),
         testState.analyticsOk === true
-          ? '📊 经营分析：已连通'
+          ? ' 经营分析：已连通'
           : testState.analyticsOk === false
-            ? '📊 经营分析：测试未通'
+            ? ' 经营分析：测试未通'
             : savedCfg.has_analytics_app_api_key
-              ? '📊 经营分析：已启用'
-              : '📊 经营分析：未配置（默认内置 AI 兜底）',
+              ? ' 经营分析：已启用'
+              : ' 经营分析：未配置（默认内置 AI 兜底）',
       ),
     );
   }
@@ -1148,6 +1236,68 @@ export function renderDifyConfigSection({
     return hint;
   }
 
+  function renderSecretKeyInput({ modKey, draft, dataInputName, placeholder, toggleLabel }) {
+    const isSavedSentinel = !draft.touched && draft.hasSaved;
+    const isRevealed = Boolean(revealedSecrets[modKey] && !isSavedSentinel && String(draft.value || '').length > 0);
+    const inputEl = el('input', {
+      type: isRevealed ? 'text' : 'password',
+      className: 'dash-input',
+      autocomplete: 'new-password',
+      'data-dify-input': dataInputName,
+      placeholder,
+      value: getSecretDisplayValue(draft),
+      onFocus: (e) => {
+        handleSecretFocus(draft, e.target);
+      },
+      onInput: (e) => {
+        handleSecretInput(draft, e.target.value, e.target);
+        if (!draft.value) {
+          revealedSecrets[modKey] = false;
+          inputEl.type = 'password';
+          inputEl.setAttribute('type', 'password');
+          toggleBtn.textContent = '显示';
+          toggleBtn.setAttribute('aria-pressed', 'false');
+        }
+        syncModuleDirtyUi(modKey);
+      },
+    });
+    const toggleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'sp-pwd-toggle',
+        'aria-pressed': isRevealed ? 'true' : 'false',
+        'aria-label': isRevealed ? `隐藏${toggleLabel}` : `显示${toggleLabel}`,
+        title: isSavedSentinel ? '已加密保存的密钥不支持明文回显，输入新密钥后可切换显示' : '切换密钥显示/隐藏',
+        onClick: (e) => {
+          e.preventDefault?.();
+          e.stopPropagation?.();
+          if (!draft.touched && draft.hasSaved) {
+            revealedSecrets[modKey] = false;
+            notices[modKey] = {
+              tone: 'warn',
+              text: `已加密保存的${toggleLabel}不支持明文回显，如需更换请直接输入新密钥后再切换显隐。`,
+            };
+            draw();
+            return;
+          }
+          if (!String(draft.value || '')) {
+            revealedSecrets[modKey] = false;
+            return;
+          }
+          revealedSecrets[modKey] = !revealedSecrets[modKey];
+          inputEl.type = revealedSecrets[modKey] ? 'text' : 'password';
+          inputEl.setAttribute('type', revealedSecrets[modKey] ? 'text' : 'password');
+          toggleBtn.textContent = revealedSecrets[modKey] ? '隐藏' : '显示';
+          toggleBtn.setAttribute('aria-pressed', revealedSecrets[modKey] ? 'true' : 'false');
+          toggleBtn.setAttribute('aria-label', revealedSecrets[modKey] ? `隐藏${toggleLabel}` : `显示${toggleLabel}`);
+        },
+      },
+      isRevealed ? '隐藏' : '显示',
+    );
+    return el('div', { className: 'sp-pwd-wrap' }, inputEl, toggleBtn);
+  }
+
   function renderMediaModule() {
     const dirty = isMediaDirty();
     const saving = busyScope === 'media:save';
@@ -1158,18 +1308,23 @@ export function renderDifyConfigSection({
       { className: 'dash-mono dify-inline-url' },
       computeOpenApiUrl(mediaDraft.public_base_url),
     );
+    const mcpPreview = el(
+      'code',
+      { className: 'dash-mono dify-inline-url' },
+      computeMcpUrl(mediaDraft.public_base_url),
+    );
     const saveBtn = el(
       'button',
       {
         type: 'button',
-        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-primary dash-btn-sm',
+        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-sm',
         disabled: Boolean(busyScope),
         'data-dify-save': 'media',
         onClick: () => void handleSaveMedia(),
       },
       saving ? '保存中...' : '保存外链域名',
     );
-    moduleUiRefs.media = { saveBtn, dirtyHint, openApiPreview };
+    moduleUiRefs.media = { saveBtn, dirtyHint, openApiPreview, mcpPreview };
 
     const suggestedBridgeUrl = isNonLoopbackHttpUrl(bridgeBaseUrl) ? normalizeUrlCompare(bridgeBaseUrl) : '';
     const showSuggestBridgeBtn =
@@ -1185,11 +1340,11 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('div', { className: 'dify-module-title' }, '1. 🔗 对外媒体直链域名（视频 / 图片下载与播放外链）'),
+          el('div', { className: 'dify-module-title' }, '1. ', svgIcon('external', { size: 14 }), ' 对外媒体直链域名 & Dify 只读工具口子（MCP / OpenAPI）'),
           el(
             'div',
             { className: 'dash-muted dify-module-desc' },
-            '独立生效（同步 Dify 知识库必配）：保存后，同步到 Dify 的单品档案与分享短链均会带上此外链域名，避免 Dify 聊天页点击相对链接 /s/... 跳到 Dify 域名报 404。',
+            '独立生效：除提供同步知识库所需的媒体直链外，后端已统一开放 12 个只读工具（经营查数、按天走势、省市区分析、SKU 拆解、自由情景测算与目标反推、商品直链与本地知识库实时检索），供所有 Dify 应用通过 MCP 或 OpenAPI 按需回调（Header 鉴权：X-Ext-Token；同 NAS 部署可直接使用内网地址降延迟至 ~10ms）。',
           ),
         ),
         el(
@@ -1225,9 +1380,67 @@ export function renderDifyConfigSection({
       ),
       el(
         'div',
-        { className: 'dash-muted dify-openapi-row' },
-        el('span', null, 'OpenAPI 工具地址：'),
-        openApiPreview,
+        { className: 'dify-tools-callout' },
+        el(
+          'div',
+          { className: 'dash-muted dify-openapi-row' },
+          el('span', null, svgIcon('sliders', { size: 13 }), ' MCP 地址（Dify 1.20+ 推荐直连）：'),
+          mcpPreview,
+        ),
+        el(
+          'div',
+          { className: 'dash-muted dify-openapi-row' },
+          el('span', null, svgIcon('box', { size: 13 }), ' OpenAPI 地址（自定义工具导入）：'),
+          openApiPreview,
+        ),
+        el(
+          'div',
+          { className: 'dify-tool-copy-bar' },
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn dash-btn-sm',
+              'data-dify-action': 'copy_mcp',
+              onClick: () => void handleCopyToolUrl('mcp'),
+            },
+            svgIcon('sliders', { size: 13 }),
+            ' 复制 MCP 全量地址',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn dash-btn-sm',
+              'data-dify-action': 'copy_openapi',
+              onClick: () => void handleCopyToolUrl('openapi_all'),
+            },
+            svgIcon('box', { size: 13 }),
+            ' 复制 OpenAPI 全量',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn dash-btn-sm',
+              'data-dify-action': 'copy_openapi_analytics',
+              onClick: () => void handleCopyToolUrl('openapi_analytics'),
+            },
+            svgIcon('chart', { size: 13 }),
+            ' 仅经营与测算 (9个)',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-btn dash-btn-sm',
+              'data-dify-action': 'copy_openapi_kb',
+              onClick: () => void handleCopyToolUrl('openapi_kb'),
+            },
+            svgIcon('book', { size: 13 }),
+            ' 仅知识库与商品 (3个)',
+          ),
+        ),
       ),
       el(
         'div',
@@ -1248,19 +1461,10 @@ export function renderDifyConfigSection({
                     draw();
                   },
                 },
-                `✨ 填入当前服务地址 (${suggestedBridgeUrl})`,
+                svgIcon('sparkles', { size: 13 }),
+                ` 填入当前服务地址 (${suggestedBridgeUrl})`,
               )
             : null,
-          el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn dash-btn-sm',
-              'data-dify-action': 'copy_openapi',
-              onClick: () => void handleCopyOpenApiUrl(),
-            },
-            '📋 复制 Dify 工具 Schema 地址',
-          ),
           saveBtn,
         ),
       ),
@@ -1278,7 +1482,7 @@ export function renderDifyConfigSection({
       'button',
       {
         type: 'button',
-        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-primary dash-btn-sm',
+        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-sm',
         disabled: Boolean(busyScope),
         'data-dify-save': 'dataset',
         onClick: () => void handleSaveDataset(),
@@ -1296,7 +1500,7 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('div', { className: 'dify-module-title' }, '2. 📚 Dify 知识库连接（Dataset API）'),
+          el('div', { className: 'dify-module-title' }, '2. ', svgIcon('book', { size: 14 }), ' Dify 知识库连接（Dataset API）'),
           el(
             'div',
             { className: 'dash-muted dify-module-desc' },
@@ -1339,21 +1543,14 @@ export function renderDifyConfigSection({
             { className: 'dash-field-label' },
             `Dify 知识库 API Key（Dataset Key${ready ? ` · 已保存 ${savedCfg.dataset_api_key_masked}` : ''}）`,
           ),
-          el('input', {
-            type: 'password',
-            className: 'dash-input',
-            'data-dify-input': 'dataset_api_key',
+          renderSecretKeyInput({
+            modKey: 'dataset',
+            draft: datasetKeyDraft,
+            dataInputName: 'dataset_api_key',
             placeholder: ready
               ? '已清空（测试将按空 Key 试连；直接保存保留原密钥）'
               : '输入 Dify 知识库 API Key (dataset-...)',
-            value: getSecretDisplayValue(datasetKeyDraft),
-            onFocus: (e) => {
-              handleSecretFocus(datasetKeyDraft, e.target);
-            },
-            onInput: (e) => {
-              handleSecretInput(datasetKeyDraft, e.target.value, e.target);
-              syncModuleDirtyUi('dataset');
-            },
+            toggleLabel: '知识库 API Key',
           }),
         ),
       ),
@@ -1386,7 +1583,7 @@ export function renderDifyConfigSection({
               'data-dify-test': 'dataset',
               onClick: () => void handleTestDataset(),
             },
-            testing ? '测试中...' : '🔌 测试知识库并拉取列表',
+            testing ? '测试中...' : [svgIcon('refresh', { size: 13 }), ' 测试知识库并拉取列表'],
           ),
           saveBtn,
         ),
@@ -1407,7 +1604,7 @@ export function renderDifyConfigSection({
       'button',
       {
         type: 'button',
-        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-primary dash-btn-sm',
+        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-sm',
         disabled: Boolean(busyScope),
         'data-dify-save': 'brands',
         onClick: () => void handleSaveBrands(),
@@ -1425,11 +1622,11 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('div', { className: 'dify-module-title' }, '3. 🏷 品牌 & 通用知识库 ↔ Dify 知识库映射与同步策略'),
+          el('div', { className: 'dify-module-title' }, '3. ', svgIcon('layers', { size: 14 }), ' 品牌 & 通用知识库 ↔ Dify 知识库映射与同步策略'),
           el(
             'div',
             { className: 'dash-muted dify-module-desc' },
-            '按品牌将单品资源档案同步至对应品牌库；同时支持在「📚 品牌与通用知识库」中单独整理品牌文档/通用文档（规则分段 + 可选 AI 润色预览确认）并独立上传至对应 Dify 知识库，两者互不干扰。',
+            '按品牌将单品资源档案同步至对应品牌库；同时支持在「品牌与通用知识库」中单独整理品牌文档/通用文档（规则分段 + 可选 AI 润色预览确认）并独立上传至对应 Dify 知识库，两者互不干扰。',
           ),
         ),
         el(
@@ -1449,7 +1646,7 @@ export function renderDifyConfigSection({
               'data-dify-action': 'auto_match',
               onClick: () => void handleAutoMatchBrands(),
             },
-            matching ? '拉取并匹配中...' : '✨ 按名称自动匹配',
+            matching ? '拉取并匹配中...' : [svgIcon('sparkles', { size: 13 }), ' 按名称自动匹配'],
           ),
         ),
       ),
@@ -1515,7 +1712,7 @@ export function renderDifyConfigSection({
                   title: '按规则增量同步已绑定品牌与通用知识库中的品牌文档到对应 Dify 知识库（不动单品档案）',
                   onClick: () => void handleSyncBrandsDocs(),
                 },
-                busyScope === 'brands:sync_docs' ? '同步品牌文档中...' : '📚 同步品牌文档到 Dify',
+                busyScope === 'brands:sync_docs' ? '同步品牌文档中...' : [svgIcon('book', { size: 13 }), ' 同步品牌文档到 Dify'],
               )
             : null,
           el(
@@ -1527,7 +1724,7 @@ export function renderDifyConfigSection({
               'data-dify-action': 'sync_products',
               onClick: () => void handleSyncProducts(),
             },
-            syncing ? '同步中...' : '🔄 同步已绑定产品到 Dify',
+            syncing ? '同步中...' : [svgIcon('refresh', { size: 13 }), ' 同步已绑定产品到 Dify'],
           ),
           saveBtn,
         ),
@@ -1546,7 +1743,7 @@ export function renderDifyConfigSection({
       'button',
       {
         type: 'button',
-        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-primary dash-btn-sm',
+        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-sm',
         disabled: Boolean(busyScope),
         'data-dify-save': 'chat',
         onClick: () => void handleSaveChat(),
@@ -1571,11 +1768,11 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('div', { className: 'dify-module-title' }, '4. 💬 Dify 统一问答应用（Chat App API，独立可选）'),
+          el('div', { className: 'dify-module-title' }, '4. ', svgIcon('message', { size: 14 }), ' Dify 统一问答应用（Chat App API，独立可选）'),
           el(
             'div',
             { className: 'dash-muted dify-module-desc' },
-            '独立接入 Dify 聊天应用（Chatflow / Agent），连通后即可启用工作台「Dify 资料库问答」；暂不配置不影响外链域名与知识库同步。',
+            '独立接入 Dify 聊天应用（支持 SSE 流式输出与实时工具回调）；建议在 Dify 挂载上方「仅知识库与商品 (scope=kb)」工具，实现毫秒级精确型号/直链/条款查询（对外客服固定 pricing_mode=external 自动剥离内部报价）。',
           ),
         ),
         el(
@@ -1598,21 +1795,14 @@ export function renderDifyConfigSection({
             { className: 'dash-field-label' },
             `Dify 聊天应用 API Key（App Key${ready ? ` · 已加密保存 ${savedCfg.chat_app_api_key_masked}` : ''}）`,
           ),
-          el('input', {
-            type: 'password',
-            className: 'dash-input',
-            'data-dify-input': 'chat_app_api_key',
+          renderSecretKeyInput({
+            modKey: 'chat',
+            draft: chatKeyDraft,
+            dataInputName: 'chat_app_api_key',
             placeholder: ready
               ? '已清空（测试将按空 Key 试连；直接保存保留原密钥）'
               : '输入 Dify 聊天 App API Key (app-...)',
-            value: getSecretDisplayValue(chatKeyDraft),
-            onFocus: (e) => {
-              handleSecretFocus(chatKeyDraft, e.target);
-            },
-            onInput: (e) => {
-              handleSecretInput(chatKeyDraft, e.target.value, e.target);
-              syncModuleDirtyUi('chat');
-            },
+            toggleLabel: '聊天应用 API Key',
           }),
         ),
         chatDraft.editBaseUrlOpen
@@ -1684,7 +1874,7 @@ export function renderDifyConfigSection({
               'data-dify-test': 'chat',
               onClick: () => void handleTestChat(),
             },
-            testing ? '测试中...' : '🔌 测试问答连通',
+            testing ? '测试中...' : [svgIcon('refresh', { size: 13 }), ' 测试问答连通'],
           ),
           saveBtn,
         ),
@@ -1703,7 +1893,7 @@ export function renderDifyConfigSection({
       'button',
       {
         type: 'button',
-        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-primary dash-btn-sm',
+        className: dirty ? 'dash-btn dash-btn-sm dash-btn-save-dirty' : 'dash-btn dash-btn-sm',
         disabled: Boolean(busyScope),
         'data-dify-save': 'analytics',
         onClick: () => void handleSaveAnalytics(),
@@ -1721,17 +1911,19 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('div', { className: 'dify-module-title' }, '5. 📊 Dify 店铺经营分析应用（Analytics Chatflow，独立可选）'),
+          el('div', { className: 'dify-module-title' }, '5. ', svgIcon('chart', { size: 14 }), ' Dify 店铺经营分析应用（支持 v3 自由测算 Agent + SSE 流式）'),
           el(
             'div',
             { className: 'dash-muted dify-module-desc' },
-            '绑定独立的「店铺经营分析」Chatflow App Key（不建知识库，仅接收事实包）；未配置时工作台自动回退使用上方内置 AI 模型兜底。',
+            '推荐在 Dify 导入新版单 Agent（app_v3_agent.yml）并挂载上方只读工具，再切换到「v3 自由测算 Agent」模式：后端仅传 <2KB 轻概览，由 Agent 按需回调按天走势、省市区、SKU 拆解与自由测算引擎，响应更快更灵活。',
           ),
         ),
         el(
           'span',
           { className: `dash-tag ${ready ? 'tag-ok' : 'tag-neutral'}` },
-          ready ? `已启用 · ${savedCfg.analytics_app_api_key_masked}` : '未配置（内置 AI 兜底）',
+          ready
+            ? `已启用 · ${savedCfg.analytics_mode === 'v3_agent' ? 'v3 Agent' : 'v2 兼容'} · ${savedCfg.analytics_app_api_key_masked}`
+            : '未配置（内置 AI 兜底）',
         ),
       ),
       notices.analytics
@@ -1742,26 +1934,48 @@ export function renderDifyConfigSection({
         { className: 'dash-form-grid', style: { marginTop: '10px' } },
         el(
           'label',
-          { className: 'dash-field dash-field-full' },
+          { className: 'dash-field' },
           el(
             'span',
             { className: 'dash-field-label' },
             `Dify 经营分析 App API Key（${ready ? `已加密保存 ${savedCfg.analytics_app_api_key_masked}` : '独立于资料库问答 App Key'}）`,
           ),
-          el('input', {
-            type: 'password',
-            className: 'dash-input',
-            'data-dify-input': 'analytics_app_api_key',
+          renderSecretKeyInput({
+            modKey: 'analytics',
+            draft: analyticsKeyDraft,
+            dataInputName: 'analytics_app_api_key',
             placeholder: ready
               ? '已清空（测试将按空 Key 试连；直接保存保留原密钥）'
-              : '输入「店铺经营分析」Chatflow App API Key (app-...)',
-            value: getSecretDisplayValue(analyticsKeyDraft),
-            onFocus: (e) => handleSecretFocus(analyticsKeyDraft, e.target),
-            onInput: (e) => {
-              handleSecretInput(analyticsKeyDraft, e.target.value, e.target);
-              syncModuleDirtyUi('analytics');
-            },
+              : '输入「店铺经营分析」App API Key (app-...)',
+            toggleLabel: '经营分析 API Key',
           }),
+        ),
+        el(
+          'label',
+          { className: 'dash-field' },
+          el('span', { className: 'dash-field-label' }, '上下文与工具编排模式'),
+          el(
+            'select',
+            {
+              className: 'dash-select',
+              'data-dify-input': 'analytics_mode',
+              value: analyticsDraft.analytics_mode || 'v2_fact_pack',
+              onChange: (e) => {
+                analyticsDraft.analytics_mode = e.target.value === 'v3_agent' ? 'v3_agent' : 'v2_fact_pack';
+                syncModuleDirtyUi('analytics');
+              },
+            },
+            el(
+              'option',
+              { value: 'v3_agent', selected: analyticsDraft.analytics_mode === 'v3_agent' },
+              'v3 自由测算 Agent（推荐：L0 轻概览 + 工具回调 + SSE 流式）',
+            ),
+            el(
+              'option',
+              { value: 'v2_fact_pack', selected: analyticsDraft.analytics_mode !== 'v3_agent' },
+              'v2 兼容模式（推送精简事实包，兼容旧版 14 节点 Chatflow）',
+            ),
+          ),
         ),
       ),
       el(
@@ -1793,7 +2007,7 @@ export function renderDifyConfigSection({
               'data-dify-test': 'analytics',
               onClick: () => void handleTestAnalytics(),
             },
-            testing ? '测试中...' : '🔌 测试分析连通',
+            testing ? '测试中...' : [svgIcon('refresh', { size: 13 }), ' 测试分析连通'],
           ),
           saveBtn,
         ),
@@ -1815,7 +2029,7 @@ export function renderDifyConfigSection({
         el(
           'div',
           null,
-          el('h2', { style: { margin: '0', fontSize: '16px' } }, '🤖 Dify 按品牌分库同步与统一问答配置'),
+          el('h2', { style: { margin: '0', fontSize: '16px' } }, svgIcon('sparkles', { size: 16 }), ' Dify 按品牌分库同步与统一问答配置'),
           el(
             'div',
             { className: 'dash-muted', style: { fontSize: '12px', marginTop: '4px' } },
@@ -1849,7 +2063,9 @@ export function renderDifyConfigSection({
  * 若历史档案仍返回相对路径 /s/...，自动补全为 mediaBaseUrl 避免扩展页内 404。
  */
 function renderRichDifyText(text, mediaBaseUrl = '') {
-  const container = el('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: '1.65' } });
+  const container = el('div', {
+    style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', overflowWrap: 'anywhere', minWidth: '0', lineHeight: '1.65' },
+  });
   const raw = String(text || '');
   const base = normalizeUrlCompare(mediaBaseUrl);
   const tokenRe = /\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/s\/[^\s)]+)\)|(https?:\/\/[^\s)<>]+)/g;
@@ -1869,7 +2085,7 @@ function renderRichDifyText(text, mediaBaseUrl = '') {
           href,
           target: '_blank',
           rel: 'noopener noreferrer',
-          style: { color: '#2563eb', textDecoration: 'underline' },
+          style: { color: 'var(--sp-primary)', textDecoration: 'underline' },
         },
         label,
       ),
@@ -1887,6 +2103,7 @@ function renderRichDifyText(text, mediaBaseUrl = '') {
  */
 export function renderDifyChatPanel({
   onAskDify,
+  onAskDifyStream = null,
   onOpenAiSettings,
   chatStore,
   mediaBaseUrl = '',
@@ -1894,122 +2111,392 @@ export function renderDifyChatPanel({
   const state = chatStore || { conversationId: '', messages: [], sending: false, error: '' };
   const wrap = el('div', { className: 'dash-card', style: { display: 'flex', flexDirection: 'column', flex: '1', minHeight: '0', gap: '12px' } });
 
-  let inputEl = null;
+  let activeAbort = null;
+  let lastAssistantParts = null;
+
+  const msgListEl = el('div', {
+    style: { flex: '1', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', padding: '4px 0' },
+  });
+
+  const statusBarEl = el('div', {
+    className: 'dash-muted',
+    style: { display: 'none', fontSize: '12px', alignItems: 'center', gap: '6px' },
+  });
+
+  const inputEl = el('textarea', {
+    rows: '2',
+    className: 'dash-input ana-textarea',
+    'aria-label': '向品牌知识库提问',
+    style: { flex: '1', minHeight: '44px', resize: 'vertical' },
+    placeholder: '问知识库：例如「发我一下某型号的发布视频」「有没有该款商品的使用说明」（Enter 发送，Shift+Enter 换行）',
+    onKeydown: (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !isImeComposing(e)) {
+        e.preventDefault?.();
+        void sendNow();
+      }
+    },
+  });
+
+  const stopBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'dash-btn',
+      style: { display: 'none' },
+      onClick: () => stopStream(),
+    },
+    svgIcon('ban', { size: 13 }),
+    ' 停止',
+  );
+
+  const sendBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'dash-btn dash-btn-primary',
+      onClick: () => void sendNow(),
+    },
+    '发送',
+  );
+
+  const headerEl = el(
+    'div',
+    { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+    el(
+      'div',
+      { style: { display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap' } },
+      el('strong', null, '品牌知识问答'),
+      el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '查视频 / 图片下载链 / 使用说明 / 品牌资料'),
+    ),
+    el(
+      'div',
+      { style: { display: 'flex', gap: '6px' } },
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'dash-btn dash-btn-sm',
+          onClick: () => {
+            if (activeAbort) stopStream();
+            state.conversationId = '';
+            state.messages = [];
+            state.error = '';
+            renderMessageList();
+            syncControls();
+          },
+        },
+        '新对话',
+      ),
+      el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, 'Dify 配置'),
+    ),
+  );
+
+  const composerEl = el(
+    'div',
+    { style: { display: 'flex', gap: '8px', alignItems: 'flex-end' } },
+    inputEl,
+    stopBtn,
+    sendBtn,
+  );
+
+  appendChildren(wrap, headerEl, msgListEl, statusBarEl, composerEl);
+
+  function isNearBottom() {
+    const sh = Number(msgListEl.scrollHeight || 0);
+    const ch = Number(msgListEl.clientHeight || 0);
+    const st = Number(msgListEl.scrollTop || 0);
+    if (sh <= 0 || ch <= 0) return true;
+    return sh - (st + ch) <= 80;
+  }
+
+  function scrollToBottomIfNear(shouldScroll) {
+    if (!shouldScroll) return;
+    const target = Number(msgListEl.scrollHeight || 0);
+    if (typeof msgListEl.scrollTo === 'function') {
+      try {
+        msgListEl.scrollTo({ top: target, behavior: 'smooth' });
+        return;
+      } catch {
+        // fallback to direct scrollTop assignment
+      }
+    }
+    if (typeof msgListEl.scrollHeight === 'number') {
+      msgListEl.scrollTop = target;
+    }
+  }
+
+  function renderBubbleStatus(statusSlot, m) {
+    clearNode(statusSlot);
+    if (m.streaming && m.streamStatus) {
+      statusSlot.appendChild(
+        el('div', { className: 'ana-stream-pill' }, el('span', { className: 'ana-stream-dot' }), el('span', null, m.streamStatus)),
+      );
+    }
+  }
+
+  function renderBubbleContent(bodySlot, m) {
+    clearNode(bodySlot);
+    bodySlot.appendChild(renderRichDifyText(m.content || (m.streaming ? '' : '（无内容）'), mediaBaseUrl));
+  }
+
+  function renderBubbleTraces(traceSlot, m) {
+    clearNode(traceSlot);
+    if (Array.isArray(m.tool_traces) && m.tool_traces.length > 0) {
+      traceSlot.appendChild(
+        el(
+          'div',
+          { className: 'dify-trace-pills' },
+          ...m.tool_traces.map((t) =>
+            el('span', { className: 'dify-trace-pill' }, svgIcon('sliders', { size: 12 }), ` ${formatDifyToolName(t.tool)}`),
+          ),
+        ),
+      );
+    }
+  }
+
+  function createMessageBubble(m) {
+    const statusSlot = el('div');
+    const bodySlot = el('div');
+    const traceSlot = el('div');
+    const bubbleEl = el(
+      'div',
+      {
+        style: {
+          alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
+          maxWidth: '88%',
+          minWidth: '0',
+          overflowWrap: 'anywhere',
+          padding: '10px 14px',
+          borderRadius: '10px',
+          background: m.role === 'user' ? 'var(--sp-primary-soft)' : (m.isError ? 'var(--sp-danger-bg)' : 'var(--sp-surface-warm)'),
+          border: '1px solid var(--sp-border-soft)',
+          fontSize: '13.5px',
+        },
+      },
+      statusSlot,
+      bodySlot,
+      traceSlot,
+    );
+    renderBubbleStatus(statusSlot, m);
+    renderBubbleContent(bodySlot, m);
+    renderBubbleTraces(traceSlot, m);
+    return { msg: m, bubbleEl, statusSlot, bodySlot, traceSlot };
+  }
+
+  function updateAssistantBubble(parts, m, { status = false, content = false, traces = false, bg = false } = {}) {
+    if (!parts) return;
+    if (bg && parts.bubbleEl?.style) {
+      parts.bubbleEl.style.background = m.isError ? 'var(--sp-danger-bg)' : 'var(--sp-surface-warm)';
+    }
+    if (status) renderBubbleStatus(parts.statusSlot, m);
+    if (content) renderBubbleContent(parts.bodySlot, m);
+    if (traces) renderBubbleTraces(parts.traceSlot, m);
+  }
+
+  function renderMessageList() {
+    clearNode(msgListEl);
+    lastAssistantParts = null;
+    if (state.messages.length === 0) {
+      msgListEl.appendChild(
+        el(
+          'div',
+          { className: 'dash-muted', style: { padding: '24px 12px', textAlign: 'center' } },
+          el('div', { style: { fontWeight: '600', marginBottom: '8px' } }, '品牌知识问答'),
+          el('div', { style: { fontSize: '12.5px', marginBottom: '12px' } }, '基于已同步的品牌资料库，快速查找对应型号的视频、主图素材与使用说明。'),
+          el(
+            'div',
+            { style: { display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' } },
+            el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('列出最近更新的商品使用说明') }, '查使用说明示例'),
+            el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('有哪些商品带有主图或发布视频资料？') }, '查视频资料示例'),
+            el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, '去配置知识库问答'),
+          ),
+        ),
+      );
+      return;
+    }
+    for (const m of state.messages) {
+      const parts = createMessageBubble(m);
+      msgListEl.appendChild(parts.bubbleEl);
+      if (m.role === 'assistant') {
+        lastAssistantParts = parts;
+      }
+    }
+  }
+
+  function syncControls() {
+    if (stopBtn.style) {
+      stopBtn.style.display = state.sending && activeAbort ? '' : 'none';
+    }
+    sendBtn.disabled = Boolean(state.sending);
+    sendBtn.textContent = state.sending ? '流式生成中...' : '发送';
+
+    clearNode(statusBarEl);
+    const activeStatus = state.sending
+      ? (lastAssistantParts?.msg?.streamStatus || '正在等待 Dify 响应…')
+      : '';
+    if (activeStatus) {
+      if (statusBarEl.style) statusBarEl.style.display = 'flex';
+      statusBarEl.appendChild(el('span', { className: 'ana-stream-dot' }));
+      statusBarEl.appendChild(el('span', null, activeStatus));
+    } else if (statusBarEl.style) {
+      statusBarEl.style.display = 'none';
+    }
+  }
+
+  function stopStream() {
+    if (activeAbort) {
+      try {
+        activeAbort();
+      } catch {
+        // ignore
+      }
+      activeAbort = null;
+    }
+    const last = state.messages[state.messages.length - 1];
+    if (last && last.streaming) {
+      last.streaming = false;
+      last.streamStatus = '';
+      if (!last.content) last.content = '（已手动停止生成）';
+      if (lastAssistantParts && lastAssistantParts.msg === last) {
+        updateAssistantBubble(lastAssistantParts, last, { status: true, content: true });
+      }
+    }
+    state.sending = false;
+    syncControls();
+  }
 
   async function sendNow(presetText = '') {
     const q = String(presetText || inputEl?.value || '').trim();
     if (!q || state.sending) return;
     if (inputEl) inputEl.value = '';
-    state.messages.push({ role: 'user', content: q });
+    const wasEmpty = state.messages.length === 0;
+    const userMsg = { role: 'user', content: q };
+    state.messages.push(userMsg);
     state.sending = true;
     state.error = '';
-    draw();
+
+    if (typeof onAskDifyStream === 'function') {
+      const assistantMsg = { role: 'assistant', content: '', streaming: true, streamStatus: '已连接，等待响应…', tool_traces: [] };
+      state.messages.push(assistantMsg);
+      if (wasEmpty) {
+        renderMessageList();
+      } else {
+        msgListEl.appendChild(createMessageBubble(userMsg).bubbleEl);
+        const parts = createMessageBubble(assistantMsg);
+        msgListEl.appendChild(parts.bubbleEl);
+        lastAssistantParts = parts;
+      }
+      const activeParts = lastAssistantParts;
+      syncControls();
+      scrollToBottomIfNear(true);
+      try {
+        await onAskDifyStream(
+          {
+            query: q,
+            conversation_id: state.conversationId || '',
+          },
+          {
+            onAbortHandle: (fn) => {
+              activeAbort = fn;
+              syncControls();
+            },
+            onEvent: (ev) => {
+              if (!ev || typeof ev !== 'object') return;
+              const near = isNearBottom();
+              if (ev.type === 'status') {
+                assistantMsg.streamStatus = formatStreamStatusEvent(ev);
+                updateAssistantBubble(activeParts, assistantMsg, { status: true });
+                syncControls();
+                scrollToBottomIfNear(near);
+              } else if (ev.type === 'tool_trace') {
+                assistantMsg.tool_traces.push(ev);
+                updateAssistantBubble(activeParts, assistantMsg, { traces: true });
+                scrollToBottomIfNear(near);
+              } else if (ev.type === 'delta') {
+                assistantMsg.content += String(ev.text || '');
+                assistantMsg.streamStatus = '流式回复中…';
+                updateAssistantBubble(activeParts, assistantMsg, { status: true, content: true });
+                syncControls();
+                scrollToBottomIfNear(near);
+              } else if (ev.type === 'replace') {
+                assistantMsg.content = String(ev.text || '');
+                updateAssistantBubble(activeParts, assistantMsg, { content: true });
+                scrollToBottomIfNear(near);
+              } else if (ev.type === 'done') {
+                if (ev.conversation_id) state.conversationId = ev.conversation_id;
+                if (ev.answer) assistantMsg.content = ev.answer;
+                if (Array.isArray(ev.tool_traces) && ev.tool_traces.length) {
+                  assistantMsg.tool_traces = ev.tool_traces;
+                }
+                assistantMsg.streaming = false;
+                assistantMsg.streamStatus = '';
+                updateAssistantBubble(activeParts, assistantMsg, { status: true, content: true, traces: true });
+                syncControls();
+                scrollToBottomIfNear(near);
+              }
+            },
+          },
+        );
+        if (!assistantMsg.content) assistantMsg.content = '（Dify 未返回文本内容）';
+        assistantMsg.streaming = false;
+        assistantMsg.streamStatus = '';
+        updateAssistantBubble(activeParts, assistantMsg, { status: true, content: true, traces: true });
+      } catch (err) {
+        state.error = err?.message || String(err);
+        assistantMsg.content = `调用 Dify 失败：${state.error}`;
+        assistantMsg.isError = true;
+        assistantMsg.streaming = false;
+        assistantMsg.streamStatus = '';
+        updateAssistantBubble(activeParts, assistantMsg, { status: true, content: true, bg: true });
+      } finally {
+        activeAbort = null;
+        state.sending = false;
+        syncControls();
+        scrollToBottomIfNear(isNearBottom());
+      }
+      return;
+    }
+
+    if (wasEmpty) {
+      renderMessageList();
+    } else {
+      msgListEl.appendChild(createMessageBubble(userMsg).bubbleEl);
+    }
+    syncControls();
+    scrollToBottomIfNear(true);
     try {
       const res = await onAskDify({
         query: q,
         conversation_id: state.conversationId || '',
       });
       if (res?.conversation_id) state.conversationId = res.conversation_id;
-      state.messages.push({
+      const replyMsg = {
         role: 'assistant',
         content: res?.answer || '（Dify 未返回文本内容）',
-      });
+      };
+      state.messages.push(replyMsg);
+      const parts = createMessageBubble(replyMsg);
+      msgListEl.appendChild(parts.bubbleEl);
+      lastAssistantParts = parts;
     } catch (err) {
       state.error = err?.message || String(err);
-      state.messages.push({
+      const errMsg = {
         role: 'assistant',
         content: `调用 Dify 失败：${state.error}`,
         isError: true,
-      });
+      };
+      state.messages.push(errMsg);
+      const parts = createMessageBubble(errMsg);
+      msgListEl.appendChild(parts.bubbleEl);
+      lastAssistantParts = parts;
     } finally {
       state.sending = false;
-      draw();
+      syncControls();
+      scrollToBottomIfNear(isNearBottom());
     }
   }
 
-  function draw() {
-    inputEl = el('input', {
-      type: 'text',
-      className: 'dash-input',
-      style: { flex: '1' },
-      placeholder: '问知识库：例如「发我一下某型号的发布视频」「有没有该款商品的使用说明」',
-      onKeydown: (e) => {
-        if (e.key === 'Enter' && !e.isComposing) {
-          e.preventDefault();
-          void sendNow();
-        }
-      },
-    });
-
-    const msgList = el(
-      'div',
-      { style: { flex: '1', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '10px', padding: '4px 0' } },
-      state.messages.length === 0
-        ? el(
-            'div',
-            { className: 'dash-muted', style: { padding: '24px 12px', textAlign: 'center' } },
-            el('div', { style: { fontWeight: '600', marginBottom: '8px' } }, '品牌资料库智能问答'),
-            el('div', { style: { fontSize: '12.5px', marginBottom: '12px' } }, '基于已同步的品牌资料库，快速查找对应型号的视频、主图素材与使用说明。'),
-            el(
-              'div',
-              { style: { display: 'flex', gap: '8px', justifyContent: 'center', flexWrap: 'wrap' } },
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('列出最近更新的商品使用说明') }, '查使用说明示例'),
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => void sendNow('有哪些商品带有主图或发布视频资料？') }, '查视频资料示例'),
-              el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, '去配置知识库问答'),
-            ),
-          )
-        : null,
-      ...state.messages.map((m) =>
-        el(
-          'div',
-          {
-            style: {
-              alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start',
-              maxWidth: '88%',
-              padding: '10px 14px',
-              borderRadius: '10px',
-              background: m.role === 'user' ? '#eff6ff' : (m.isError ? '#fef2f2' : '#f8fafc'),
-              border: '1px solid #e2e8f0',
-              fontSize: '13.5px',
-            },
-          },
-          renderRichDifyText(m.content, mediaBaseUrl),
-        ),
-      ),
-    );
-
-    replaceChildrenStable(
-      wrap,
-      el(
-        'div',
-        { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-        el('strong', null, '🤖 Dify 资料库问答（查视频 / 图片下载链 / 使用说明 / 品牌资料）'),
-        el(
-          'div',
-          { style: { display: 'flex', gap: '6px' } },
-          el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => { state.conversationId = ''; state.messages = []; draw(); } }, '新对话'),
-          el('button', { type: 'button', className: 'dash-btn dash-btn-sm', onClick: () => onOpenAiSettings?.() }, 'Dify 配置'),
-        ),
-      ),
-      msgList,
-      el(
-        'div',
-        { style: { display: 'flex', gap: '8px' } },
-        inputEl,
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'dash-btn dash-btn-primary',
-            disabled: state.sending,
-            onClick: () => void sendNow(),
-          },
-          state.sending ? '询问中...' : '发送',
-        ),
-      ),
-    );
-  }
-
-  draw();
+  renderMessageList();
+  syncControls();
   return wrap;
 }

@@ -333,8 +333,65 @@ export function createCategoryTreeField({
     '编辑类目树',
   );
 
-  const panelHost = el('div', { className: 'cat-panel-host' });
+  const panelHost = el('div', {
+    className: 'cat-panel-host',
+    onClick: (e) => e?.stopPropagation?.(),
+  });
   let treeListContainer = null;
+  let dismissListenersBound = false;
+
+  function closePanel() {
+    if (panelMode === 'closed') return;
+    panelMode = 'closed';
+    renderPanel();
+  }
+
+  const handleWindowKeydown = (e) => {
+    if (root.isConnected === false) {
+      unbindDismissListeners();
+      return;
+    }
+    if (panelMode === 'closed') return;
+    if (e?.key === 'Escape') {
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      closePanel();
+    }
+  };
+
+  const handleOutsideClick = (e) => {
+    if (root.isConnected === false) {
+      unbindDismissListeners();
+      return;
+    }
+    if (panelMode === 'closed') return;
+    const target = e?.target;
+    if (target && (target === root || root.contains?.(target))) return;
+    if (typeof e?.composedPath === 'function' && e.composedPath().includes(root)) return;
+    closePanel();
+  };
+
+  function bindDismissListeners() {
+    if (dismissListenersBound) return;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', handleWindowKeydown, true);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('click', handleOutsideClick);
+    }
+    dismissListenersBound = true;
+  }
+
+  function unbindDismissListeners() {
+    if (!dismissListenersBound) return;
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', handleWindowKeydown, true);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('click', handleOutsideClick);
+    }
+    dismissListenersBound = false;
+  }
 
   function selectPath(pathStr) {
     currentValue = pathStr;
@@ -443,8 +500,10 @@ export function createCategoryTreeField({
 
     if (panelMode === 'closed') {
       treeListContainer = null;
+      unbindDismissListeners();
       return;
     }
+    bindDismissListeners();
 
     if (panelMode === 'picker') {
       const searchInput = el('input', {
@@ -652,5 +711,7 @@ export function createCategoryTreeField({
         if (panelMode === 'picker') renderTreeList();
       }
     },
+    close: closePanel,
+    destroy: unbindDismissListeners,
   };
 }

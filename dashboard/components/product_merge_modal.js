@@ -8,6 +8,7 @@
  */
 
 import { el } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 
 function isManualProd(prod) {
   return String(prod?.source_platform || '').trim().toLowerCase() === 'manual';
@@ -76,7 +77,7 @@ function formatProductOptionLabel(prod, anchorModelNorm = '') {
     anchorModelNorm && norm && (norm === anchorModelNorm || norm.includes(anchorModelNorm) || anchorModelNorm.includes(norm)),
   );
   const tag = isManualProd(prod) ? '[手工] ' : '[TB] ';
-  const sameTag = sameModel ? '✨同型号 · ' : '';
+  const sameTag = sameModel ? '[同型号] ' : '';
   const modelPart = model ? ` (${model})` : '';
   const assetCnt = prod?.total_assets ?? prod?.assets?.length;
   const cntPart = typeof assetCnt === 'number' ? ` · ${assetCnt}素材` : '';
@@ -184,7 +185,7 @@ export function renderProductMergeModal({
     el(
       'div',
       { className: 'dash-modal-card', style: { maxWidth: '580px' } },
-      el('h2', { className: 'dash-modal-title' }, '🔀 合并两个商品档案'),
+      el('h2', { className: 'dash-modal-title' }, svgIcon('merge', { size: 16 }), ' 合并两个商品档案'),
       el(
         'div',
         { className: 'dash-muted', style: { marginBottom: '12px', lineHeight: '1.5' } },

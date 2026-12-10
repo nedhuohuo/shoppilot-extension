@@ -10,7 +10,8 @@
  * - 严格禁止 SKU 图混入详情图；零 innerHTML。
  */
 
-import { appendChildren, clearNode, el } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, isImeComposing } from '../../shared/dom_primitives.js';
+import { svgIcon } from '../../shared/icons.js';
 import { bytesToBase64, extractMediaFromZipBytes } from '../../shared/zip_extract.js';
 import {
   attachLocalMediaFallback,
@@ -572,7 +573,8 @@ export function renderDamGallery({
             onSelectFolder();
           },
         },
-        '📁 上传文件夹',
+        svgIcon('folder', { size: 14 }),
+        ' 上传文件夹',
       ),
       el(
         'button',
@@ -1116,6 +1118,43 @@ export function renderDamGallery({
   }
 
   const root = el('div', { className: 'dam-root' });
+
+  let modalEscBound = false;
+  const handleDamModalKeydown = (e) => {
+    if (root.isConnected === false) {
+      unbindDamModalEsc();
+      return;
+    }
+    if (!deleteModal && !skuImageModal) {
+      unbindDamModalEsc();
+      return;
+    }
+    if (e?.key === 'Escape') {
+      if (deleteModal) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        if (!deleteModal.deleting) closeDeleteModal();
+        return;
+      }
+      if (skuImageModal) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+        closeSkuImageModal();
+      }
+    }
+  };
+
+  function bindDamModalEsc() {
+    if (modalEscBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    window.addEventListener('keydown', handleDamModalKeydown);
+    modalEscBound = true;
+  }
+
+  function unbindDamModalEsc() {
+    if (!modalEscBound || typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
+    window.removeEventListener('keydown', handleDamModalKeydown);
+    modalEscBound = false;
+  }
 
   function recomputeOrdinals(list) {
     const counters = {};
@@ -1780,11 +1819,39 @@ export function renderDamGallery({
           loadLocalMediaUrl,
         });
       }
+      const openAssetLightbox = () => {
+        const group = assets.filter((a) => a.role === asset.role && !isVideoAsset(a));
+        const startIdx = Math.max(
+          0,
+          group.findIndex((a) => a.asset_id === asset.asset_id),
+        );
+        openMediaLightbox({
+          items: group.map((a, idx) => ({
+            type: 'image',
+            url: a.preview_url,
+            sha256: a.sha256,
+            title: `${ROLE_NAMES[a.role] || a.role} #${idx + 1} · ${a.filename}`,
+            subtitle: getSpecLabel(a),
+          })),
+          startIndex: startIdx,
+          loadLocalMediaUrl,
+        });
+      };
       previewNode = el(
         'div',
         {
           className: 'dam-thumb is-zoomable',
+          role: 'button',
+          tabindex: '0',
+          'aria-label': `放大查看 ${asset.filename}`,
           title: '点击放大查看（按住 Shift / Cmd 点击可多选）',
+          onKeydown: (e) => {
+            if (e?.target && e.target !== e.currentTarget && e.target.tagName === 'BUTTON') return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault?.();
+              openAssetLightbox();
+            }
+          },
           onClick: (e) => {
             if (e?.shiftKey || e?.metaKey || e?.ctrlKey) {
               toggleSelectAsset(asset.asset_id, {
@@ -1794,22 +1861,7 @@ export function renderDamGallery({
               });
               return;
             }
-            const group = assets.filter((a) => a.role === asset.role && !isVideoAsset(a));
-            const startIdx = Math.max(
-              0,
-              group.findIndex((a) => a.asset_id === asset.asset_id),
-            );
-            openMediaLightbox({
-              items: group.map((a, idx) => ({
-                type: 'image',
-                url: a.preview_url,
-                sha256: a.sha256,
-                title: `${ROLE_NAMES[a.role] || a.role} #${idx + 1} · ${a.filename}`,
-                subtitle: getSpecLabel(a),
-              })),
-              startIndex: startIdx,
-              loadLocalMediaUrl,
-            });
+            openAssetLightbox();
           },
         },
         selectCheckBtn,
@@ -1860,12 +1912,13 @@ export function renderDamGallery({
     };
 
     const isOtherZoneCard = isBackup || isSupplement;
+    const boundSkuForDisplay = asset.role === 'sku' ? findBoundSkuForAsset(asset) : null;
+    const skuDisplaySpec = asset.role === 'sku' ? String(boundSkuForDisplay?.spec || asset.spec || '').trim() : '';
+
     const moveButtons = [];
     if (!isOtherZoneCard) {
-      // 核心发布区：不采用 = 直接移动分区；SKU 卡片额外提供「换图」与「删SKU」
+      // 核心发布区：不采用 = 直接移动分区；SKU 卡片底部仅保留高频 2 动作（换图 + 弃用→补充），其余收拢至 ⋯ 菜单
       if (asset.role === 'sku') {
-        const boundSku = findBoundSkuForAsset(asset);
-        const skuSpecLabel = String(boundSku?.spec || asset.spec || '').trim();
         moveButtons.push(
           el(
             'button',
@@ -1873,10 +1926,10 @@ export function renderDamGallery({
               type: 'button',
               className: 'dash-btn dash-btn-sm',
               disabled: uploading,
-              title: skuSpecLabel
-                ? `更换 SKU「${skuSpecLabel}」的图片（可上传本地新图，或从补充区/留档区选图替换）`
+              title: skuDisplaySpec
+                ? `更换 SKU「${skuDisplaySpec}」的图片（可上传本地新图，或从补充区/留档区选图替换）`
                 : '更换该 SKU 图片',
-              onClick: () => openSkuImageModal({ sku: boundSku, asset }),
+              onClick: () => openSkuImageModal({ sku: boundSkuForDisplay, asset }),
             },
             '换图',
           ),
@@ -1894,45 +1947,37 @@ export function renderDamGallery({
           '弃用→补充',
         ),
       );
-      moveButtons.push(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'dash-btn dash-btn-sm',
-            title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
-            onClick: () => moveAssetToRole(asset.asset_id, 'backup'),
-          },
-          '留档',
-        ),
-      );
-      if (asset.role === 'sku') {
-        const boundSku = findBoundSkuForAsset(asset);
+      if (asset.role !== 'sku') {
         moveButtons.push(
           el(
             'button',
             {
               type: 'button',
-              className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
-              title: boundSku
-                ? `删除 SKU「${boundSku.spec}」（同步清理三平台，原图自动移入空间补充区保护）`
-                : '删除该 SKU 并将原图移入空间补充区',
-              onClick: () => stageDeleteSku({ sku: boundSku, asset }),
+              className: 'dash-btn dash-btn-sm',
+              title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
+              onClick: () => moveAssetToRole(asset.asset_id, 'backup'),
             },
-            '删SKU',
+            '留档',
           ),
         );
       }
     }
 
-    const boundSkuForDisplay = asset.role === 'sku' ? findBoundSkuForAsset(asset) : null;
-    const skuDisplaySpec = asset.role === 'sku' ? String(boundSkuForDisplay?.spec || asset.spec || '').trim() : '';
-
-    // 低频「更多」收纳菜单：目前收纳「备份到留档区」（复制副本保留原位）
+    // 低频与排序替代「更多」收纳菜单：含前移/后移/设为首图、备份到留档区，以及 SKU 卡的留档/删SKU
     const buildLowFreqMoreControl = () => {
-      if (isBackup) return null;
+      const roleItems = Array.isArray(scopeItems) ? scopeItems : assets.filter((a) => a.role === asset.role);
+      const posInRole = roleItems.findIndex((a) => a.asset_id === asset.asset_id);
+      const hasReorder = roleItems.length > 1 && posInRole >= 0;
+      const canMovePrev = hasReorder && posInRole > 0;
+      const canMoveNext = hasReorder && posInRole < roleItems.length - 1;
+      const isMainZone = asset.role === 'main' || asset.role === 'main_3x4';
+      const canSetCover = isMainZone && canMovePrev;
+
+      if (isBackup && !hasReorder) return null;
+
       let menuOpen = false;
       let outsideHandler = null;
+      let keydownHandler = null;
       const isBackingUp = backingUpAssetId === asset.asset_id;
       const menuEl = el('div', {
         className: 'dam-card-more-menu',
@@ -1946,7 +1991,8 @@ export function renderDamGallery({
           className: 'dash-btn dash-btn-sm dam-card-more-trigger',
           'aria-haspopup': 'menu',
           'aria-expanded': 'false',
-          title: '更多操作（备份到本地留档区）',
+          'aria-label': '更多操作',
+          title: '更多操作',
           disabled: Boolean(backingUpAssetId) || saving,
         },
         isBackingUp ? '备份中...' : '⋯',
@@ -1960,7 +2006,11 @@ export function renderDamGallery({
         if (outsideHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
           document.removeEventListener('click', outsideHandler);
         }
+        if (keydownHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('keydown', keydownHandler);
+        }
         outsideHandler = null;
+        keydownHandler = null;
         if (closeOpenCardMoreMenu === closeMenu) closeOpenCardMoreMenu = null;
       };
 
@@ -1975,8 +2025,12 @@ export function renderDamGallery({
             if (wrapEl && typeof wrapEl.contains === 'function' && wrapEl.contains(ev.target)) return;
             closeMenu();
           };
+          keydownHandler = (ev) => {
+            if (ev?.key === 'Escape') closeMenu();
+          };
           setTimeout(() => {
             if (menuOpen && outsideHandler) document.addEventListener('click', outsideHandler);
+            if (menuOpen && keydownHandler) document.addEventListener('keydown', keydownHandler);
           }, 0);
         }
       };
@@ -1987,24 +2041,131 @@ export function renderDamGallery({
         else openMenu();
       });
 
-      menuEl.append(
-        el(
-          'button',
-          {
-            type: 'button',
-            role: 'menuitem',
-            className: 'dash-more-item',
-            disabled: Boolean(backingUpAssetId) || saving,
-            title: '复制一份备份到本地留档区（不上传），原素材留在当前位置不动',
-            onClick: (e) => {
-              e.stopPropagation();
-              closeMenu();
-              void handleBackupAsset(asset);
+      const menuButtons = [];
+      if (asset.role === 'sku') {
+        menuButtons.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dash-more-item',
+              disabled: saving,
+              title: '移入「本地留档区（不上传）」（不参与平台打包也不上传）',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                moveAssetToRole(asset.asset_id, 'backup');
+              },
             },
-          },
-          '备份到留档区',
-        ),
-      );
+            '留档',
+          ),
+        );
+      }
+
+      if (hasReorder) {
+        menuButtons.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dash-more-item',
+              disabled: !canMovePrev || saving,
+              title: canMovePrev ? '在当前分区内前移一位' : '已是本区第一位',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                if (canMovePrev) swapByDrag(asset.asset_id, roleItems[posInRole - 1].asset_id);
+              },
+            },
+            '前移一位',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dash-more-item',
+              disabled: !canMoveNext || saving,
+              title: canMoveNext ? '在当前分区内后移一位' : '已是本区最后一位',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                if (canMoveNext) swapByDrag(asset.asset_id, roleItems[posInRole + 1].asset_id);
+              },
+            },
+            '后移一位',
+          ),
+        );
+        if (isMainZone) {
+          menuButtons.push(
+            el(
+              'button',
+              {
+                type: 'button',
+                role: 'menuitem',
+                className: 'dash-more-item',
+                disabled: !canSetCover || saving,
+                title: canSetCover ? '将此图设为当前主图区首图' : '已是当前主图区首图',
+                onClick: (e) => {
+                  e?.stopPropagation?.();
+                  closeMenu();
+                  if (canSetCover) swapByDrag(asset.asset_id, roleItems[0].asset_id);
+                },
+              },
+              '设为首图',
+            ),
+          );
+        }
+      }
+
+      if (!isBackup) {
+        menuButtons.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dash-more-item',
+              disabled: Boolean(backingUpAssetId) || saving,
+              title: '复制一份备份到本地留档区（不上传），原素材留在当前位置不动',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                void handleBackupAsset(asset);
+              },
+            },
+            '备份到留档区',
+          ),
+        );
+      }
+
+      if (asset.role === 'sku') {
+        menuButtons.push(
+          el(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'dash-more-item is-danger',
+              disabled: saving,
+              title: boundSkuForDisplay
+                ? `删除 SKU「${boundSkuForDisplay.spec}」（同步清理三平台，原图自动移入空间补充区保护）`
+                : '删除该 SKU 并将原图移入空间补充区',
+              onClick: (e) => {
+                e?.stopPropagation?.();
+                closeMenu();
+                stageDeleteSku({ sku: boundSkuForDisplay, asset });
+              },
+            },
+            '删SKU',
+          ),
+        );
+      }
+
+      if (menuButtons.length === 0) return null;
+      menuEl.append(...menuButtons);
 
       wrapEl = el('div', { className: 'dam-card-more-wrap' }, triggerBtn, menuEl);
       return wrapEl;
@@ -2061,10 +2222,12 @@ export function renderDamGallery({
           },
           onKeydown: (e) => {
             if (e.key === 'Enter') {
+              if (isImeComposing(e)) return;
               e.preventDefault();
               void commitAssetRename(asset);
             } else if (e.key === 'Escape') {
               e.preventDefault();
+              e.stopPropagation?.();
               cancelAssetRename(asset.role);
             }
           },
@@ -2083,6 +2246,7 @@ export function renderDamGallery({
             {
               type: 'button',
               className: 'dash-btn dash-btn-primary dash-btn-sm dam-rename-action',
+              'aria-label': '确认重命名',
               title: '保存名称',
               disabled: renamingAsset,
               onClick: () => void commitAssetRename(asset),
@@ -2094,6 +2258,7 @@ export function renderDamGallery({
             {
               type: 'button',
               className: 'dash-btn dash-btn-sm dam-rename-action',
+              'aria-label': '取消重命名',
               title: '取消',
               disabled: renamingAsset,
               onClick: () => cancelAssetRename(asset.role),
@@ -2255,7 +2420,16 @@ export function renderDamGallery({
                 type: 'button',
                 className: 'dash-btn dash-btn-sm dash-btn-danger-soft',
                 disabled: saving || uploading,
-                onClick: () => stageDeleteSkus(imagelessSkus),
+                onClick: () => {
+                  const confirmed =
+                    typeof window !== 'undefined' && typeof window.confirm === 'function'
+                      ? window.confirm(
+                          `确认清理全部 ${imagelessSkus.length} 个无图 SKU？清理后将标记为待删除，点击「保存变更并同步文件名」后同步至三平台。`,
+                        )
+                      : true;
+                  if (!confirmed) return;
+                  stageDeleteSkus(imagelessSkus);
+                },
               },
               `一键清理全部无图 SKU (${imagelessSkus.length})`,
             )
@@ -2333,6 +2507,7 @@ export function renderDamGallery({
     const imgInput = el('input', {
       type: 'file',
       accept: 'image/*',
+      'aria-label': '上传新增 SKU 图片',
       className: 'dash-input dash-input-sm',
       onChange: (e) => {
         newSkuFile = e.target.files?.[0] || null;
@@ -2344,6 +2519,7 @@ export function renderDamGallery({
       el('input', {
         type: 'text',
         className: 'dash-input dash-input-sm',
+        'aria-label': '新增 SKU 规格名称',
         placeholder: '新增 SKU 规格名称 *（如：升级款黑色）',
         value: newSkuSpec,
         onInput: (e) => {
@@ -2353,6 +2529,7 @@ export function renderDamGallery({
       el('input', {
         type: 'text',
         className: 'dash-input dash-input-sm dash-mono',
+        'aria-label': '新增 SKU 商家编码',
         placeholder: '商家编码（选填，如 BCT0210-BK）',
         value: newSkuCode,
         onInput: (e) => {
@@ -2528,7 +2705,7 @@ export function renderDamGallery({
                     'button',
                     {
                       type: 'button',
-                      className: 'dash-btn dash-btn-sm dash-btn-primary',
+                      className: 'dash-btn dash-btn-sm',
                       disabled: addingSku || uploading,
                       onClick: () => {
                         showAddSkuForm = !showAddSkuForm;
@@ -2665,7 +2842,25 @@ export function renderDamGallery({
       el(
         'div',
         { className: 'dash-modal-card' },
-        el('h2', { className: 'dash-modal-title' }, modalTitle),
+        el(
+          'div',
+          {
+            className: 'dash-modal-header',
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' },
+          },
+          el('h2', { className: 'dash-modal-title', style: { margin: '0' } }, modalTitle),
+          el(
+            'button',
+            {
+              type: 'button',
+              className: 'dash-modal-close-btn',
+              'aria-label': '关闭弹窗',
+              disabled: Boolean(modal.deleting),
+              onClick: closeDeleteModal,
+            },
+            '×',
+          ),
+        ),
         el(
           'div',
           { className: 'dash-modal-summary' },
@@ -2776,14 +2971,28 @@ export function renderDamGallery({
             ),
           ),
           el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn dash-btn-primary dash-btn-sm',
-              disabled: uploading,
-              onClick: () => triggerQuickUpload('sku', modal.skuSpec, modal.currentAssetId || ''),
-            },
-            isReplace ? '+ 上传本地新图替换' : '+ 上传本地 SKU 图',
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-btn dash-btn-primary dash-btn-sm',
+                disabled: uploading,
+                onClick: () => triggerQuickUpload('sku', modal.skuSpec, modal.currentAssetId || ''),
+              },
+              isReplace ? '+ 上传本地新图替换' : '+ 上传本地 SKU 图',
+            ),
+            el(
+              'button',
+              {
+                type: 'button',
+                className: 'dash-modal-close-btn',
+                'aria-label': '关闭弹窗',
+                onClick: closeSkuImageModal,
+              },
+              '×',
+            ),
           ),
         ),
         candidates.length === 0
@@ -3094,13 +3303,14 @@ export function renderDamGallery({
       'select',
       {
         className: 'dash-select',
+        'aria-label': '选择上传目标分区',
         value: uploadRole,
         onChange: (e) => {
           uploadRole = e.target.value;
         },
       },
-      el('option', { value: 'backup', selected: uploadRole === 'backup' }, '归类：本地备份（不上传）'),
-      el('option', { value: 'supplement', selected: uploadRole === 'supplement' }, '归类：平台备用（随包上传）'),
+      el('option', { value: 'backup', selected: uploadRole === 'backup' }, '归类：本地留档区（不上传）'),
+      el('option', { value: 'supplement', selected: uploadRole === 'supplement' }, '归类：空间补充区（上传）'),
       el('option', { value: 'main', selected: uploadRole === 'main' }, '归类：1:1 主图'),
       el('option', { value: 'main_3x4', selected: uploadRole === 'main_3x4' }, '归类：3:4 主图'),
       el('option', { value: 'sku', selected: uploadRole === 'sku' }, '归类：SKU 图'),
@@ -3113,7 +3323,19 @@ export function renderDamGallery({
       el(
         'div',
         { className: 'dam-guard-banner' },
-        '🔒 核心发布区原件受保护 · 「空间补充区（上传）」随资料包上传，「本地留档区（不上传）」仅存本地，两区均支持自由命名（自动防重名）与删除 · 迁移/排序后请点击「保存变更并同步文件名」生效',
+        el('span', null, '核心发布区原件受保护；分区调整或排序后点击底部「保存变更并同步文件名」生效。'),
+        el(
+          'details',
+          { className: 'dam-guard-details' },
+          el('summary', null, '查看分区与同步规则'),
+          el(
+            'ul',
+            { className: 'dam-guard-rules' },
+            el('li', null, '「空间补充区（上传）」：支持图片与视频，随平台资料包上传（不自动占主图/SKU/详情槽位），支持自由命名（自动防重名）与删除。'),
+            el('li', null, '「本地留档区（不上传）」：支持图片与视频，仅保存在本地资料库，永不打包也不上传，支持自由命名（自动防重名）与删除。'),
+            el('li', null, '安全隔离：SKU 图禁止移入详情图；视频仅支持主图视频、空间补充区与本地留档区。'),
+          ),
+        ),
       ),
       el(
         'div',
@@ -3196,6 +3418,12 @@ export function renderDamGallery({
       renderDeleteAssetModal(),
       renderReplaceSkuImageModal(triggerQuickUpload),
     ].filter((n) => n !== null && n !== undefined);
+
+    if (deleteModal || skuImageModal) {
+      bindDamModalEsc();
+    } else {
+      unbindDamModalEsc();
+    }
 
     // 使用 replaceChildren 原子替换 DOM，避免 clearNode 瞬时塌陷高度触发浏览器滚动回弹
     if (typeof root.replaceChildren === 'function') {

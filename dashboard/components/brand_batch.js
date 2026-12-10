@@ -31,6 +31,10 @@ export function renderBrandSuggestModal({
 
   const backdrop = el('div', {
     className: 'dash-modal-backdrop',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': '品牌识别助手',
+    dataset: { modal: 'brand-suggest', busy: 'false' },
     onClick: (e) => {
       if (e.target === backdrop && !applying) onClose?.();
     },
@@ -106,6 +110,7 @@ export function renderBrandSuggestModal({
   }
 
   function draw() {
+    backdrop.setAttribute?.('data-busy', applying ? 'true' : 'false');
     clearNode(dialog);
     const checkedCount = rows.filter((r) => r.checked && r.targetBrandId !== r.current_brand_id).length;
     const recommendedCount = rows.filter((r) => r.selected_by_default).length;
@@ -380,6 +385,10 @@ export function renderBatchAssignModal({
 
   const backdrop = el('div', {
     className: 'dash-modal-backdrop',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': '确认批量设置品牌',
+    dataset: { modal: 'brand-batch-confirm', busy: 'false' },
     onClick: (e) => {
       if (e.target === backdrop && !busy) onClose?.();
     },
@@ -407,6 +416,7 @@ export function renderBatchAssignModal({
   }
 
   function draw() {
+    backdrop.setAttribute?.('data-busy', busy ? 'true' : 'false');
     clearNode(dialog);
     appendChildren(
       dialog,

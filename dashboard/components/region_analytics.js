@@ -24,6 +24,23 @@ function returnToneClass(rate) {
   return 'is-ok';
 }
 
+function returnRiskLabel(tone) {
+  if (tone === 'is-err') return '高风险';
+  if (tone === 'is-warn') return '预警';
+  return '';
+}
+
+function renderReturnPill(rate, prefix = '') {
+  const tone = returnToneClass(rate);
+  const riskLabel = returnRiskLabel(tone);
+  return el(
+    'span',
+    { className: `region-ret-pill ${tone}` },
+    `${prefix}${fmtPct(rate)}`,
+    riskLabel ? el('span', { className: 'region-risk-tag' }, ` · ${riskLabel}`) : null,
+  );
+}
+
 function kpiCard(title, value, sub, tone = '') {
   return el(
     'div',
@@ -166,7 +183,6 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
     curSortDir,
   );
   const topBars = filteredRows.slice(0, 10);
-  const maxBarGmv = topBars.reduce((m, r) => Math.max(m, Number(r.effective_gmv || 0)), 0);
 
   const onQueryChange = (patch) => callbacks.onRegionQueryChange?.(patch);
   const onLocalChange = (patch) => callbacks.onRegionLocalChange?.(patch);
@@ -301,38 +317,46 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
     ['flat', 'district', '全量看区', curMode === 'flat' && curLevel === 'district'],
   ];
 
+  const isRootCurrent = !curProv;
   const breadcrumbs = [
     el(
       'button',
       {
         type: 'button',
-        className: `region-crumb-btn${!curProv ? ' is-current' : ''}`,
-        onClick: () =>
-          onQueryChange({
-            regionMode: 'drill',
-            regionLevel: 'province',
-            regionProvince: '',
-            regionCity: '',
-          }),
+        className: `region-crumb-btn${isRootCurrent ? ' is-current' : ''}`,
+        'aria-current': isRootCurrent ? 'location' : null,
+        onClick: isRootCurrent
+          ? null
+          : () =>
+              onQueryChange({
+                regionMode: 'drill',
+                regionLevel: 'province',
+                regionProvince: '',
+                regionCity: '',
+              }),
       },
       '全国（按省）',
     ),
   ];
   if (curProv) {
+    const isProvCurrent = !curCity;
     breadcrumbs.push(el('span', { className: 'region-crumb-sep' }, '/'));
     breadcrumbs.push(
       el(
         'button',
         {
           type: 'button',
-          className: `region-crumb-btn${!curCity ? ' is-current' : ''}`,
-          onClick: () =>
-            onQueryChange({
-              regionMode: 'drill',
-              regionLevel: 'city',
-              regionProvince: curProv,
-              regionCity: '',
-            }),
+          className: `region-crumb-btn${isProvCurrent ? ' is-current' : ''}`,
+          'aria-current': isProvCurrent ? 'location' : null,
+          onClick: isProvCurrent
+            ? null
+            : () =>
+                onQueryChange({
+                  regionMode: 'drill',
+                  regionLevel: 'city',
+                  regionProvince: curProv,
+                  regionCity: '',
+                }),
         },
         `${curProv}（按市）`,
       ),
@@ -341,214 +365,105 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
   if (curCity) {
     breadcrumbs.push(el('span', { className: 'region-crumb-sep' }, '/'));
     breadcrumbs.push(
-      el('span', { className: 'region-crumb-btn is-current' }, `${curCity}（按区/县）`),
+      el('span', { className: 'region-crumb-btn is-current', 'aria-current': 'location' }, `${curCity}（按区/县）`),
     );
   }
 
-  const controlCard = el(
-    'div',
-    { className: 'dash-card region-controls-card' },
-    el(
-      'div',
-      { className: 'region-controls-row' },
-      el(
-        'div',
-        { className: 'region-mode-group', role: 'group', 'aria-label': '地域维度视角' },
-        ...modeButtons.map(([mode, lvl, label, active]) =>
-          el(
-            'button',
-            {
-              type: 'button',
-              className: `dash-btn dash-btn-sm${active ? ' dash-btn-primary' : ''}`,
-              'aria-pressed': active ? 'true' : 'false',
-              onClick: () => {
-                if (mode === 'drill') {
-                  onQueryChange({
-                    regionMode: 'drill',
-                    regionLevel: curCity ? 'district' : curProv ? 'city' : 'province',
-                  });
-                } else {
-                  onQueryChange({
-                    regionMode: 'flat',
-                    regionLevel: lvl,
-                    regionProvince: '',
-                    regionCity: '',
-                  });
-                }
-              },
-            },
-            label,
-          ),
-        ),
-      ),
-      curMode === 'drill'
-        ? el('nav', { className: 'region-breadcrumb', 'aria-label': '地域下钻路径' }, ...breadcrumbs)
-        : el('span', { className: 'dash-muted' }, `当前平铺展示全国全部${levelLabel(curLevel)}排行`),
-      ps.regionLoading ? el('span', { className: 'dash-muted' }, '刷新中…') : null,
-    ),
-    el(
-      'div',
-      { className: 'region-controls-row' },
-      el(
-        'select',
-        {
-          className: 'dash-select region-item-select',
-          'aria-label': '按单品筛选地域数据',
-          onChange: (e) => onQueryChange({ regionItemId: e.target.value }),
-        },
-        el('option', { value: '', selected: !curItemId }, '全部商品（全店口径）'),
-        ...itemOptions.map((opt) =>
-          el(
-            'option',
-            { value: opt.item_id, selected: opt.item_id === curItemId },
-            `${opt.item_name.slice(0, 22)}${opt.item_name.length > 22 ? '…' : ''} [ID:${String(opt.item_id || '').slice(-6)}]（${opt.effective_orders}单 · ${fmtMoney(opt.effective_gmv)}）`,
-          ),
-        ),
-      ),
-      el('input', {
-        type: 'search',
-        className: 'dash-input region-search-input',
-        'aria-label': '搜索省市区名称',
-        placeholder: `搜索${levelLabel(curLevel)}名称…`,
-        value: curSearch,
-        onInput: (e) => onLocalChange({ regionSearch: e.target.value }),
-      }),
-      !isSalesOnly
-        ? el(
-            'button',
-            {
-              type: 'button',
-              className: `profit-alert-pill is-warn${curQuickFilter === 'high_return' ? ' is-active' : ''}`,
-              onClick: () =>
-                onLocalChange({
-                  regionQuickFilter: curQuickFilter === 'high_return' ? 'all' : 'high_return',
-                  regionSortBy: 'post_ship_return_rate',
-                  regionSortDir: 'desc',
-                }),
-            },
-            `高退货(≥15%) ${highReturnCnt}`,
-          )
-        : null,
-      !isSalesOnly
-        ? el(
-            'button',
-            {
-              type: 'button',
-              className: `profit-alert-pill${curQuickFilter === 'high_pre' ? ' is-active' : ''}`,
-              onClick: () =>
-                onLocalChange({
-                  regionQuickFilter: curQuickFilter === 'high_pre' ? 'all' : 'high_pre',
-                  regionSortBy: 'pre_ship_refund_rate',
-                  regionSortDir: 'desc',
-                }),
-            },
-            '高秒退(≥20%)',
-          )
-        : null,
-      curQuickFilter !== 'all' || curSearch || curItemId
-        ? el(
-            'button',
-            {
-              type: 'button',
-              className: 'dash-btn dash-btn-sm',
-              onClick: () => {
-                onLocalChange({ regionSearch: '', regionQuickFilter: 'all' });
-                if (curItemId) onQueryChange({ regionItemId: '' });
-              },
-            },
-            '重置筛选',
-          )
-        : null,
-    ),
-  );
-
-  // Top 10 水平对比条（根据 focusMode 聚焦销售占比或售后退货率）
-  const maxBarRate = topBars.reduce((m, r) => Math.max(m, Number(r.post_ship_return_rate || 0)), 0);
-  const barsTitle = isSalesOnly
-    ? `Top ${topBars.length} ${levelLabel(curLevel)}销售占比排行`
-    : isAftersalesOnly
-      ? `Top ${topBars.length} ${levelLabel(curLevel)}发货后退货率预警排行`
-      : `Top ${topBars.length} ${levelLabel(curLevel)}成交 × 退货率对比`;
+  // Top 10 水平对比条与明细表局部刷新构建器（保证搜索框输入时不触发全页重绘导致失焦/打断中文 IME）
+  const rangeBadge = data.range?.start && data.range?.end ? `（${data.range.start} ~ ${data.range.end}）` : '';
   const barsSub = isSalesOnly
     ? '点击地区可下钻至市 / 区；条长代表有效实付成交占比'
     : '点击地区可直接下钻；退货率色标：绿 <10% · 黄 10–15% · 红 ≥15%';
+  const getBarsTitle = (count) =>
+    isSalesOnly
+      ? `Top ${count} ${levelLabel(curLevel)}销售占比排行${rangeBadge}`
+      : isAftersalesOnly
+        ? `Top ${count} ${levelLabel(curLevel)}发货后退货率预警排行${rangeBadge}`
+        : `Top ${count} ${levelLabel(curLevel)}成交 × 退货率对比${rangeBadge}`;
+  const getTableTitle = (count) =>
+    isSalesOnly
+      ? `${levelLabel(curLevel)}销售分布明细（展示 ${count}/${allRows.length} 个）`
+      : isAftersalesOnly
+        ? `${levelLabel(curLevel)}售后退货明细（展示 ${count}/${allRows.length} 个）`
+        : `${levelLabel(curLevel)}销售 × 售后明细（展示 ${count}/${allRows.length} 个）`;
+  const lowCoverageWarn =
+    Number(cov.unmatched_orders || 0) > 0
+      ? el(
+          'div',
+          { className: 'dash-muted', style: { fontSize: '12px', marginBottom: '8px' } },
+          `当前仅统计已含省市区的 ${cov.matched_orders}/${cov.total_orders} 单（地区识别率 ${fmtPct(cov.coverage_rate)}）；其余 ${cov.unmatched_orders} 单历史订单未含省市区列（已归入下方明细表「未识别地区」行，如需看全量省市区退货分布，请在拼多多/千牛重新导出含省市区的订单表覆盖导入，不会重复计单）。`,
+        )
+      : null;
 
-  const barsCard = topBars.length
-    ? el(
+  const buildBarRows = (bars) => {
+    const maxGmv = bars.reduce((m, r) => Math.max(m, Number(r.effective_gmv || 0)), 0);
+    const maxRate = bars.reduce((m, r) => Math.max(m, Number(r.post_ship_return_rate || 0)), 0);
+    return bars.map((r) => {
+      const pctWidth = isAftersalesOnly
+        ? maxRate > 0
+          ? Math.max(2, Math.round((Number(r.post_ship_return_rate || 0) / maxRate) * 100))
+          : 0
+        : maxGmv > 0
+          ? Math.max(2, Math.round((Number(r.effective_gmv || 0) / maxGmv) * 100))
+          : 0;
+      const pTag = parentTagForRow(r, curLevel, curProv, curCity);
+      const rTone = returnToneClass(r.post_ship_return_rate);
+      const barFillCls = isSalesOnly ? 'is-sales' : rTone;
+      return el(
         'div',
-        { className: 'dash-card' },
+        {
+          className: `region-bar-row${r.drillable ? ' is-drillable' : ''}`,
+          role: r.drillable ? 'button' : null,
+          tabindex: r.drillable ? '0' : null,
+          onClick: r.drillable ? () => onDrillRow(r) : null,
+          onKeydown: r.drillable
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault?.();
+                  onDrillRow(r);
+                }
+              }
+            : null,
+        },
         el(
           'div',
-          { className: 'profit-card-head' },
-          el('span', { className: 'profit-card-title' }, barsTitle),
-          el('span', { className: 'dash-muted' }, barsSub),
+          { className: 'region-bar-label' },
+          el('span', { className: 'region-bar-name' }, r.name),
+          pTag ? el('span', { className: 'region-sub-tag' }, pTag) : null,
         ),
         el(
           'div',
-          { className: 'region-bars-list' },
-          ...topBars.map((r) => {
-            const pctWidth = isAftersalesOnly
-              ? maxBarRate > 0
-                ? Math.max(2, Math.round((Number(r.post_ship_return_rate || 0) / maxBarRate) * 100))
-                : 0
-              : maxBarGmv > 0
-                ? Math.max(2, Math.round((Number(r.effective_gmv || 0) / maxBarGmv) * 100))
-                : 0;
-            const pTag = parentTagForRow(r, curLevel, curProv, curCity);
-            const rTone = returnToneClass(r.post_ship_return_rate);
-            const barFillCls = isSalesOnly ? 'is-sales' : rTone;
-            return el(
-              'div',
-              {
-                className: `region-bar-row${r.drillable ? ' is-drillable' : ''}`,
-                onClick: r.drillable ? () => onDrillRow(r) : null,
-              },
-              el(
-                'div',
-                { className: 'region-bar-label' },
-                el('span', { className: 'region-bar-name' }, r.name),
-                pTag ? el('span', { className: 'region-sub-tag' }, pTag) : null,
-              ),
-              el(
-                'div',
-                { className: 'region-bar-track' },
-                el('div', {
-                  className: `region-bar-fill ${barFillCls}`,
-                  style: { width: `${pctWidth}%` },
-                }),
-              ),
-              el(
-                'div',
-                { className: 'region-bar-metrics' },
-                isSalesOnly
-                  ? el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`)
-                  : isAftersalesOnly
-                    ? el('span', { className: `region-ret-pill ${rTone}` }, `发后退货 ${fmtPct(r.post_ship_return_rate)}`)
-                    : el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`),
-                isSalesOnly
-                  ? el('span', { className: 'dash-muted' }, `${r.effective_orders} 单 · 净 ${fmtMoney(r.net_sales)}`)
-                  : isAftersalesOnly
-                    ? el(
-                        'span',
-                        { className: 'dash-muted' },
-                        `${r.post_ship_return_orders}/${r.shipped_orders}单 · ${fmtMoney(r.post_ship_return_amount)} · 秒退 ${fmtPct(r.pre_ship_refund_rate)}`,
-                      )
-                    : el(
-                        'span',
-                        { className: `region-ret-pill ${rTone}` },
-                        `发后退货 ${fmtPct(r.post_ship_return_rate)}`,
-                      ),
-              ),
-            );
+          { className: 'region-bar-track' },
+          el('div', {
+            className: `region-bar-fill ${barFillCls}`,
+            style: { width: `${pctWidth}%` },
           }),
         ),
-      )
-    : null;
+        el(
+          'div',
+          { className: 'region-bar-metrics' },
+          isSalesOnly
+            ? el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`)
+            : isAftersalesOnly
+              ? renderReturnPill(r.post_ship_return_rate, '发后退货 ')
+              : el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`),
+          isSalesOnly
+            ? el('span', { className: 'dash-muted' }, `${r.effective_orders} 单 · 净 ${fmtMoney(r.net_sales)}`)
+            : isAftersalesOnly
+              ? el(
+                  'span',
+                  { className: 'dash-muted' },
+                  `${r.post_ship_return_orders}/${r.shipped_orders}单 · ${fmtMoney(r.post_ship_return_amount)} · 秒退 ${fmtPct(r.pre_ship_refund_rate)}`,
+                )
+              : renderReturnPill(r.post_ship_return_rate, '发后退货 '),
+        ),
+      );
+    });
+  };
 
   // 明细表（根据 focusMode 只呈现对应业务列，消除冗余宽表）
   const renderTableRow = (r, { isUnmatched = false } = {}) => {
     const pTag = isUnmatched ? '' : parentTagForRow(r, curLevel, curProv, curCity);
-    const rTone = returnToneClass(r.post_ship_return_rate);
     const nameCell =
       !isUnmatched && r.drillable
         ? el(
@@ -597,7 +512,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
     const postTd = el(
       'td',
       { className: 'num' },
-      el('span', { className: `region-ret-pill ${rTone}` }, fmtPct(r.post_ship_return_rate)),
+      renderReturnPill(r.post_ship_return_rate),
       el(
         'div',
         { className: 'dash-muted' },
@@ -692,11 +607,35 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
           el('th', null, '主力热销商品'),
         ];
 
-  const tableTitle = isSalesOnly
-    ? `${levelLabel(curLevel)}销售分布明细（展示 ${filteredRows.length}/${allRows.length} 个）`
-    : isAftersalesOnly
-      ? `${levelLabel(curLevel)}售后退货明细（展示 ${filteredRows.length}/${allRows.length} 个）`
-      : `${levelLabel(curLevel)}销售 × 售后明细（展示 ${filteredRows.length}/${allRows.length} 个）`;
+  const buildTableBodyNodes = (rows, kw) => {
+    const out = rows.length
+      ? rows.map((r) => renderTableRow(r))
+      : [
+          el(
+            'tr',
+            null,
+            el('td', { colSpan: tableHeaders.length, className: 'dash-muted', style: { textAlign: 'center', padding: '20px' } }, '当前筛选条件下无匹配地区'),
+          ),
+        ];
+    if (unmatchedRow && !kw && curQuickFilter === 'all') {
+      out.push(renderTableRow(unmatchedRow, { isUnmatched: true }));
+    }
+    return out;
+  };
+
+  const barsTitleEl = el('span', { className: 'profit-card-title' }, topBars.length ? getBarsTitle(topBars.length) : '');
+  const barsSubEl = el('span', { className: 'dash-muted' }, topBars.length ? barsSub : '');
+  const barsListEl = el('div', { className: 'region-bars-list' }, ...buildBarRows(topBars));
+  const barsCard = el(
+    'div',
+    { className: 'dash-card', style: topBars.length ? null : { display: 'none' } },
+    el('div', { className: 'profit-card-head' }, barsTitleEl, barsSubEl),
+    lowCoverageWarn,
+    barsListEl,
+  );
+
+  const tableTitleEl = el('span', { className: 'profit-card-title' }, getTableTitle(filteredRows.length));
+  const tbodyEl = el('tbody', null, ...buildTableBodyNodes(filteredRows, curSearch));
 
   const tableCard = el(
     'div',
@@ -704,7 +643,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
     el(
       'div',
       { className: 'profit-card-head' },
-      el('span', { className: 'profit-card-title' }, tableTitle),
+      tableTitleEl,
       el(
         'div',
         { className: 'profit-sort-row' },
@@ -735,22 +674,169 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
         'table',
         { className: 'dash-table profit-table' },
         el('thead', null, el('tr', null, ...tableHeaders)),
+        tbodyEl,
+      ),
+    ),
+  );
+
+  const resetBtn = el(
+    'button',
+    {
+      type: 'button',
+      className: 'dash-btn dash-btn-sm',
+      onClick: () => {
+        onLocalChange({ regionSearch: '', regionQuickFilter: 'all' });
+        if (curItemId) onQueryChange({ regionItemId: '' });
+      },
+    },
+    '重置筛选',
+  );
+
+  const controlFilterRow = el(
+    'div',
+    { className: 'region-controls-row' },
+    el(
+      'select',
+      {
+        className: 'dash-select region-item-select',
+        'aria-label': '按单品筛选地域数据',
+        onChange: (e) => onQueryChange({ regionItemId: e.target.value }),
+      },
+      el('option', { value: '', selected: !curItemId }, '全部商品（全店口径）'),
+      ...itemOptions.map((opt) =>
         el(
-          'tbody',
-          null,
-          ...(filteredRows.length
-            ? filteredRows.map((r) => renderTableRow(r))
-            : [
-                el(
-                  'tr',
-                  null,
-                  el('td', { colSpan: tableHeaders.length, className: 'dash-muted', style: { textAlign: 'center', padding: '20px' } }, '当前筛选条件下无匹配地区'),
-                ),
-              ]),
-          unmatchedRow && !curSearch && curQuickFilter === 'all' ? renderTableRow(unmatchedRow, { isUnmatched: true }) : null,
+          'option',
+          { value: opt.item_id, selected: opt.item_id === curItemId },
+          `${opt.item_name.slice(0, 22)}${opt.item_name.length > 22 ? '…' : ''} [ID:${String(opt.item_id || '').slice(-6)}]（${opt.effective_orders}单 · ${fmtMoney(opt.effective_gmv)}）`,
         ),
       ),
     ),
+    el('input', {
+      type: 'search',
+      className: 'dash-input region-search-input',
+      'data-region-search': '1',
+      'aria-label': '搜索省市区名称',
+      placeholder: `搜索${levelLabel(curLevel)}名称…`,
+      value: curSearch,
+      onInput: (e) => {
+        const val = e.target?.value ?? '';
+        if (typeof tbodyEl.replaceChildren === 'function') {
+          ps.regionSearch = val;
+          callbacks.onRegionSearchOnly?.(val);
+          syncFilteredView(val);
+          return;
+        }
+        if (callbacks.onRegionSearchOnly) {
+          callbacks.onRegionSearchOnly(val);
+        } else {
+          onLocalChange({ regionSearch: val });
+        }
+      },
+    }),
+    !isSalesOnly
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: `profit-alert-pill is-warn${curQuickFilter === 'high_return' ? ' is-active' : ''}`,
+            onClick: () =>
+              onLocalChange({
+                regionQuickFilter: curQuickFilter === 'high_return' ? 'all' : 'high_return',
+                regionSortBy: 'post_ship_return_rate',
+                regionSortDir: 'desc',
+              }),
+          },
+          `高退货(≥15%) ${highReturnCnt}`,
+        )
+      : null,
+    !isSalesOnly
+      ? el(
+          'button',
+          {
+            type: 'button',
+            className: `profit-alert-pill${curQuickFilter === 'high_pre' ? ' is-active' : ''}`,
+            onClick: () =>
+              onLocalChange({
+                regionQuickFilter: curQuickFilter === 'high_pre' ? 'all' : 'high_pre',
+                regionSortBy: 'pre_ship_refund_rate',
+                regionSortDir: 'desc',
+              }),
+          },
+          '高秒退(≥20%)',
+        )
+      : null,
+    curQuickFilter !== 'all' || curSearch || curItemId ? resetBtn : null,
+  );
+
+  const syncFilteredView = (kw) => {
+    const nextFiltered = sortRegionRows(
+      filterRegionRows(allRows, { search: kw, quickFilter: curQuickFilter, minShipped }),
+      curSortBy,
+      curSortDir,
+    );
+    const nextTopBars = nextFiltered.slice(0, 10);
+    if (typeof barsListEl.replaceChildren === 'function') {
+      barsTitleEl.textContent = nextTopBars.length ? getBarsTitle(nextTopBars.length) : '';
+      barsSubEl.textContent = nextTopBars.length ? barsSub : '';
+      barsListEl.replaceChildren(...buildBarRows(nextTopBars));
+      barsCard.style.display = nextTopBars.length ? '' : 'none';
+    }
+    if (typeof tbodyEl.replaceChildren === 'function') {
+      tableTitleEl.textContent = getTableTitle(nextFiltered.length);
+      tbodyEl.replaceChildren(...buildTableBodyNodes(nextFiltered, kw));
+    }
+    if (typeof controlFilterRow.append === 'function' && typeof resetBtn.remove === 'function') {
+      const shouldShowReset = curQuickFilter !== 'all' || Boolean(kw) || Boolean(curItemId);
+      if (shouldShowReset && !resetBtn.parentNode) {
+        controlFilterRow.append(resetBtn);
+      } else if (!shouldShowReset && resetBtn.parentNode) {
+        resetBtn.remove();
+      }
+    }
+  };
+
+  const controlCard = el(
+    'div',
+    { className: 'dash-card region-controls-card' },
+    el(
+      'div',
+      { className: 'region-controls-row' },
+      el(
+        'div',
+        { className: 'region-mode-group', role: 'group', 'aria-label': '地域维度视角' },
+        ...modeButtons.map(([mode, lvl, label, active]) =>
+          el(
+            'button',
+            {
+              type: 'button',
+              className: `dash-btn dash-btn-sm${active ? ' dash-btn-primary' : ''}`,
+              'aria-pressed': active ? 'true' : 'false',
+              onClick: () => {
+                if (mode === 'drill') {
+                  onQueryChange({
+                    regionMode: 'drill',
+                    regionLevel: curCity ? 'district' : curProv ? 'city' : 'province',
+                  });
+                } else {
+                  onQueryChange({
+                    regionMode: 'flat',
+                    regionLevel: lvl,
+                    regionProvince: '',
+                    regionCity: '',
+                  });
+                }
+              },
+            },
+            label,
+          ),
+        ),
+      ),
+      curMode === 'drill'
+        ? el('nav', { className: 'region-breadcrumb', 'aria-label': '地域下钻路径' }, ...breadcrumbs)
+        : el('span', { className: 'dash-muted' }, `当前平铺展示全国全部${levelLabel(curLevel)}排行`),
+      ps.regionLoading ? el('span', { className: 'dash-muted' }, '刷新中…') : null,
+    ),
+    controlFilterRow,
   );
 
   return el(

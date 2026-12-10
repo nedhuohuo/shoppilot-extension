@@ -498,7 +498,7 @@ test('datasource_hub.js: 渲染三类数据源（✓ / ● / ↻）、展开步�
   });
 
   const text = card.textContent;
-  assert.match(text, /📥 数据采集中心/);
+  assert.match(text, /数据采集中心/);
   assert.match(text, /推广数据（汇总 \+ 商品）/);
   assert.match(text, /订单明细（对账报表）/);
   assert.match(text, /售后 \/ 退款明细/);
