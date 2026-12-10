@@ -9,10 +9,11 @@ import {
   renderCompletenessBanner,
   renderMarkdownBlocks,
 } from './analytics_chat.js';
+import { renderRegionAnalyticsTab } from './region_analytics.js';
 
 export function createProfitAnalyticsState(overrides = {}) {
   return {
-    tab: 'overview', // 'overview' | 'promo' | 'import' | 'costs'
+    tab: 'overview', // 'overview' | 'region' | 'promo' | 'import' | 'costs'
     platformFilter: 'all', // 'all' | 'pdd' | 'tb'
     shopKey: '',
     startDate: '',
@@ -21,6 +22,19 @@ export function createProfitAnalyticsState(overrides = {}) {
     sortBy: 'gross_gmv', // 'gross_gmv' | 'estimated_profit' | 'post_ship_return_rate' | 'promo_cost'
     sortDir: 'desc', // 'desc' | 'asc'
     itemFilter: 'all', // 'all' | 'loss' | 'high_return' | 'missing_cost'
+    // 省 / 市 / 区地域分析状态
+    regionMode: 'drill', // 'drill' | 'flat'
+    regionLevel: 'province', // 'province' | 'city' | 'district'
+    regionProvince: '',
+    regionCity: '',
+    regionItemId: '',
+    regionSearch: '',
+    regionQuickFilter: 'all', // 'all' | 'high_return' | 'high_pre'
+    regionSortBy: 'effective_gmv',
+    regionSortDir: 'desc',
+    regionLoading: false,
+    regionError: '',
+    regionData: null,
     promoSummary: null, // 可直接导入 tb_promo_daily_summary.v1 本地快照
     promoSummaryError: '',
     loading: false,
@@ -684,7 +698,7 @@ function renderImportTab(ps, callbacks) {
               el(
                 'div',
                 { className: 'dash-muted' },
-                `• ${sh.kind_label}（${sh.sheet_name}）：${sh.row_count} 行（将新增 ${sh.would_insert} · 更新 ${sh.would_update}）${sh.date_start ? ` · 日期 ${sh.date_start} ~ ${sh.date_end}` : ''}`,
+                `• ${sh.kind_label}（${sh.sheet_name}）：${sh.row_count} 行（将新增 ${sh.would_insert} · 更新 ${sh.would_update}）${sh.date_start ? ` · 日期 ${sh.date_start} ~ ${sh.date_end}` : ''}${sh.kind === 'orders' ? (sh.region_matched_rows > 0 ? ` · 含省市区 ${sh.region_matched_rows}/${sh.row_count} 行` : ' · 不含省市区列') : ''}`,
               ),
             ),
             el(
@@ -1216,6 +1230,7 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
         { className: 'profit-tabs' },
         ...[
           ['overview', '利润与退货'],
+          ['region', '地域分析'],
           ['promo', '推广诊断'],
           ['import', '数据导入'],
           ['costs', '成本与费率'],
@@ -1470,11 +1485,13 @@ export function renderProfitAnalyticsView({ state: ps, callbacks }) {
       : null,
     ps.tab === 'overview'
       ? renderOverviewTab(ps, callbacks)
-      : ps.tab === 'promo'
-        ? renderPromoDiagnosticsTab(ps, callbacks)
-        : ps.tab === 'import'
-          ? renderImportTab(ps, callbacks)
-          : renderCostsTab(ps, callbacks),
+      : ps.tab === 'region'
+        ? renderRegionAnalyticsTab(ps, callbacks)
+        : ps.tab === 'promo'
+          ? renderPromoDiagnosticsTab(ps, callbacks)
+          : ps.tab === 'import'
+            ? renderImportTab(ps, callbacks)
+            : renderCostsTab(ps, callbacks),
   );
 }
 

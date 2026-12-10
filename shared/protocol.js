@@ -220,6 +220,7 @@ export const API_ENDPOINTS = Object.freeze({
   promoRecords: '/api/ext/v1/promo/records',
   financeOverview: '/api/ext/v1/finance/overview',
   financeAnalysis: '/api/ext/v1/finance/analysis',
+  financeRegions: '/api/ext/v1/finance/regions',
   financeImportFile: '/api/ext/v1/finance/import-file',
   financeCosts: '/api/ext/v1/finance/costs',
   financeCostDelete: (costKey) => `/api/ext/v1/finance/costs/${encodeURIComponent(costKey)}`,
@@ -390,6 +391,7 @@ export const MSG = Object.freeze({
   // 经营利润与退货分析（方案 C：订单 + 售后 + 推广 + SKU 成本）
   FINANCE_OVERVIEW: 'ext.finance.overview',
   FINANCE_ANALYSIS: 'ext.finance.analysis',
+  FINANCE_REGIONS: 'ext.finance.regions',
   FINANCE_IMPORT_FILE: 'ext.finance.import_file',
   FINANCE_COSTS_LIST: 'ext.finance.costs.list',
   FINANCE_COST_SAVE: 'ext.finance.cost.save',

@@ -787,6 +787,45 @@ async function loadProfitData() {
   if (seq !== profitLoadSeq) return;
   ps.loading = false;
   render();
+  if (ps.tab === 'region' && ps.shopKey) {
+    void loadRegionData();
+  }
+}
+
+let regionLoadSeq = 0;
+
+async function loadRegionData() {
+  const ps = state.profit;
+  if (!ps.shopKey) {
+    ps.regionData = null;
+    ps.regionError = '';
+    ps.regionLoading = false;
+    render();
+    return;
+  }
+  const seq = ++regionLoadSeq;
+  ps.regionLoading = true;
+  ps.regionError = '';
+  render();
+  const res = await sendSw(MSG.FINANCE_REGIONS, {
+    shop_key: ps.shopKey,
+    include_pending: ps.includePendingRefunds === false ? '0' : '1',
+    level: ps.regionLevel || 'province',
+    ...(ps.startDate ? { start: ps.startDate } : {}),
+    ...(ps.endDate ? { end: ps.endDate } : {}),
+    ...(ps.regionProvince ? { province: ps.regionProvince } : {}),
+    ...(ps.regionCity ? { city: ps.regionCity } : {}),
+    ...(ps.regionItemId ? { item_id: ps.regionItemId } : {}),
+  });
+  if (seq !== regionLoadSeq) return;
+  ps.regionLoading = false;
+  if (res.ok) {
+    ps.regionData = res.data;
+    ps.regionError = '';
+  } else {
+    ps.regionError = res.error || '地域数据加载失败';
+  }
+  render();
 }
 
 async function runFinanceFileImport({ dryRun }) {
@@ -1022,6 +1061,17 @@ function renderProfitView() {
         ps.tab = tab;
         ps.notice = null;
         render();
+        if (tab === 'region' && ps.shopKey) {
+          void loadRegionData();
+        }
+      },
+      onRegionQueryChange: (patch) => {
+        Object.assign(ps, patch || {});
+        void loadRegionData();
+      },
+      onRegionLocalChange: (patch) => {
+        Object.assign(ps, patch || {});
+        render();
       },
       onSortChange: (sortBy) => {
         if (ps.sortBy === sortBy) {
@@ -1051,6 +1101,11 @@ function renderProfitView() {
         ps.aiSummaryError = '';
         if ('shopKey' in patch || 'platformFilter' in patch) {
           ps.defaultsDraft = null;
+          ps.regionData = null;
+          ps.regionProvince = '';
+          ps.regionCity = '';
+          ps.regionItemId = '';
+          if (ps.regionMode === 'drill') ps.regionLevel = 'province';
           if ('shopKey' in patch) {
             ps.startDate = '';
             ps.endDate = '';

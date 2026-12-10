@@ -106,6 +106,24 @@ test('SW 经营利润处理器：严禁第三方网页调用，正确转发查�
   );
   assert.equal(uploads[0][0], API_ENDPOINTS.financeImportFile);
   assert.equal(uploads[0][1].fields.dry_run, 'true');
+
+  await assert.rejects(
+    handlers[MSG.FINANCE_REGIONS]({ shop_key: 'pdd:1' }, { url: 'https://evil.example/' }),
+    /仅允许扩展工作台/,
+  );
+  await handlers[MSG.FINANCE_REGIONS](
+    { shop_key: 'pdd:1', start: '2026-12-01', end: '2026-12-08', level: 'city', province: '浙江省', item_id: '1031577400251', evil: 'x' },
+    extSender,
+  );
+  assert.equal(calls[2][0], API_ENDPOINTS.financeRegions);
+  assert.deepEqual(calls[2][1].query, {
+    shop_key: 'pdd:1',
+    start: '2026-12-01',
+    end: '2026-12-08',
+    level: 'city',
+    province: '浙江省',
+    item_id: '1031577400251',
+  });
 });
 
 test('经营利润工作台视图：渲染 KPI、单品退货率与利润、缺成本提醒与快捷配成本回调', () => {
@@ -353,8 +371,142 @@ test('经营利润工作台视图：待发单数展示、混合成本文案与�
   assert.equal(badges.length, 2, '推广费比与估算净利两张卡片应展示口径错配徽标');
 });
 
+test('地域分析 Tab：渲染省市区 KPI、双轨对比条、未识别地区汇总行与下钻/平铺交互', () => {
+  let lastQueryPatch = null;
+  let lastLocalPatch = null;
+  const ps = createProfitAnalyticsState({
+    tab: 'region',
+    shopKey: 'pdd:n_abc',
+    startDate: '2026-12-01',
+    endDate: '2026-12-08',
+    overview: {
+      shops: [{ shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' }],
+      imports: [],
+    },
+    regionData: {
+      filter: { level: 'province', province: '', city: '', item_id: '' },
+      coverage: {
+        total_orders: 100,
+        effective_orders: 90,
+        matched_orders: 95,
+        unmatched_orders: 5,
+        coverage_rate: 0.95,
+        provinces_count: 18,
+        cities_count: 52,
+        districts_count: 110,
+      },
+      kpis: {
+        top_sales_region: { name: '浙江省', effective_gmv: 6200, sales_share: 0.31, effective_orders: 26 },
+        high_return_count: 1,
+        high_return_min_orders: 3,
+        top_aov_region: { name: '上海市', avg_order_value: 268.5, effective_orders: 8 },
+      },
+      rows: [
+        {
+          region_key: '浙江省',
+          name: '浙江省',
+          province: '浙江省',
+          city: '',
+          district: '',
+          level: 'province',
+          drillable: true,
+          child_count: 6,
+          total_orders: 30,
+          effective_orders: 26,
+          shipped_orders: 25,
+          unshipped_orders: 1,
+          net_qty: 23,
+          sales_share: 0.31,
+          effective_gmv: 6200,
+          net_sales: 5400,
+          avg_order_value: 238.46,
+          pre_ship_refund_orders: 4,
+          pre_ship_refund_rate: 0.1333,
+          pre_ship_refund_amount: 800,
+          post_ship_return_orders: 5,
+          post_ship_return_rate: 0.2,
+          post_ship_return_amount: 800,
+          top_refund_reason: { reason: '尺寸不合适', count: 3 },
+          top_item: { item_id: '1031577400251', item_name: 'BCT0212车前包', effective_orders: 20, effective_gmv: 4889.8 },
+        },
+      ],
+      unmatched_row: {
+        region_key: '__unmatched__',
+        name: '未识别地区',
+        level: 'unmatched',
+        drillable: false,
+        child_count: 0,
+        total_orders: 5,
+        effective_orders: 5,
+        shipped_orders: 5,
+        net_qty: 5,
+        sales_share: 0.05,
+        effective_gmv: 1000,
+        net_sales: 1000,
+        pre_ship_refund_orders: 0,
+        pre_ship_refund_rate: 0,
+        pre_ship_refund_amount: 0,
+        post_ship_return_orders: 0,
+        post_ship_return_rate: 0,
+        post_ship_return_amount: 0,
+        top_refund_reason: null,
+        top_item: null,
+      },
+      item_options: [{ item_id: '1031577400251', item_name: 'BCT0212车前包', effective_orders: 20, effective_gmv: 4889.8 }],
+    },
+  });
+
+  const view = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onSortChange: () => {},
+      onFilterChange: () => {},
+      onRefresh: () => {},
+      onRegionQueryChange: (p) => (lastQueryPatch = p),
+      onRegionLocalChange: (p) => (lastLocalPatch = p),
+    },
+  });
+  const text = view.textContent;
+  assert.match(text, /地域分析/);
+  assert.match(text, /18 省 · 52 市/);
+  assert.match(text, /已识别地区订单 95\.0%/);
+  assert.match(text, /浙江省/);
+  assert.match(text, /尺寸不合适 \(3\)/);
+  assert.match(text, /未识别地区/);
+
+  const drillBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.className === 'region-drill-btn')[0];
+  assert.ok(drillBtn, '省份行应支持点击下钻');
+  drillBtn.dispatch('click');
+  assert.deepEqual(lastQueryPatch, {
+    regionMode: 'drill',
+    regionLevel: 'city',
+    regionProvince: '浙江省',
+    regionCity: '',
+  });
+
+  const flatDistBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent === '全量看区')[0];
+  assert.ok(flatDistBtn, '应渲染全量看区按钮');
+  flatDistBtn.dispatch('click');
+  assert.deepEqual(lastQueryPatch, {
+    regionMode: 'flat',
+    regionLevel: 'district',
+    regionProvince: '',
+    regionCity: '',
+  });
+
+  const searchInp = findAll(view, (n) => n.tagName === 'INPUT' && n.attrs.get('aria-label') === '搜索省市区名称')[0];
+  searchInp.value = '浙江';
+  searchInp.dispatch('input');
+  assert.deepEqual(lastLocalPatch, { regionSearch: '浙江' });
+});
+
 test('经营利润模块静态安全检查：禁止 innerHTML 与 Token 泄露', () => {
-  for (const rel of ['background/finance_handlers.js', 'dashboard/components/profit_analytics.js']) {
+  for (const rel of [
+    'background/finance_handlers.js',
+    'dashboard/components/profit_analytics.js',
+    'dashboard/components/region_analytics.js',
+  ]) {
     const src = fs.readFileSync(path.join(EXT_ROOT, rel), 'utf8');
     assert.ok(!/\.innerHTML\s*=/.test(src), `${rel} 不得使用 innerHTML`);
     assert.ok(!/X-Ext-Token|bridgeToken/.test(src), `${rel} 不得接触配对 Token`);

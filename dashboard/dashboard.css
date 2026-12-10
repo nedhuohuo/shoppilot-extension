@@ -5844,6 +5844,48 @@ html, body {
 .profit-table-wrap { width: 100%; overflow-x: auto; }
 .profit-table th.num, .profit-table td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .profit-col-item { max-width: 260px; }
+
+/* 省 / 市 / 区 地域分析面板 */
+.region-controls-card { display: flex; flex-direction: column; gap: 10px; }
+.region-controls-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
+.region-mode-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.region-breadcrumb { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 10px; border-radius: 8px; background: var(--sp-surface); border: 1px solid var(--sp-border-soft); }
+.region-crumb-btn { appearance: none; border: none; background: transparent; padding: 2px 4px; font-size: var(--sp-text-xs); font-weight: 600; color: var(--sp-primary); cursor: pointer; border-radius: 4px; }
+.region-crumb-btn:hover { background: var(--sp-replace-bg); }
+.region-crumb-btn.is-current { color: var(--sp-fg); cursor: default; }
+.region-crumb-btn.is-current:hover { background: transparent; }
+.region-crumb-sep { color: var(--sp-muted); font-size: var(--sp-text-xs); }
+.region-item-select { width: auto; min-width: 210px; max-width: 340px; height: 32px; font-size: 12.5px; }
+.region-search-input { width: 190px; height: 32px; font-size: 12.5px; }
+.region-bars-list { display: flex; flex-direction: column; gap: 8px; }
+.region-bar-row { display: grid; grid-template-columns: minmax(120px, 180px) minmax(120px, 1fr) auto; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; transition: background 0.14s ease; }
+.region-bar-row.is-drillable { cursor: pointer; }
+.region-bar-row.is-drillable:hover { background: var(--sp-surface); }
+.region-bar-label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.region-bar-name { font-size: 13px; font-weight: 600; color: var(--sp-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.region-sub-tag { font-size: var(--sp-text-xs); color: var(--sp-muted); white-space: nowrap; }
+.region-bar-track { height: 10px; border-radius: 999px; background: var(--sp-surface); overflow: hidden; border: 1px solid var(--sp-border-soft); }
+.region-bar-fill { height: 100%; border-radius: 999px; transition: width 0.2s ease; }
+.region-bar-fill.is-ok { background: #10b981; }
+.region-bar-fill.is-warn { background: #f59e0b; }
+.region-bar-fill.is-err { background: #ef4444; }
+.region-bar-fill.is-muted { background: #94a3b8; }
+.region-bar-metrics { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.region-bar-gmv { font-size: 12.5px; font-weight: 600; color: var(--sp-fg); }
+.region-ret-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: var(--sp-text-xs); font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.region-ret-pill.is-ok { background: #f0fdf4; color: #166534; border: 1px solid var(--sp-success-border); }
+.region-ret-pill.is-warn { background: var(--sp-warn-bg); color: #92400e; border: 1px solid var(--sp-warn-border); }
+.region-ret-pill.is-err { background: var(--sp-danger-bg); color: #b91c1c; border: 1px solid var(--sp-danger-border); }
+.region-ret-pill.is-muted { background: var(--sp-surface); color: var(--sp-muted); border: 1px solid var(--sp-border-soft); }
+.region-drill-btn { appearance: none; border: none; background: transparent; padding: 0; font-size: 13px; font-weight: 600; color: var(--sp-primary); cursor: pointer; text-align: left; }
+.region-drill-btn:hover { text-decoration: underline; }
+.region-drill-arrow { font-size: var(--sp-text-xs); font-weight: 500; color: var(--sp-muted); }
+.region-name-plain { font-size: 13px; font-weight: 600; color: var(--sp-fg); }
+.region-top-item-name { font-size: 12.5px; color: var(--sp-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.region-unmatched-row td { background: var(--sp-surface); border-top: 2px solid var(--sp-border-soft); }
+@media (max-width: 820px) {
+  .region-bar-row { grid-template-columns: 1fr; gap: 6px; }
+}
 .profit-item-name { font-weight: 600; color: var(--sp-fg, var(--sp-fg)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profit-val { font-weight: 700; }
 .profit-val.is-pos { color: #15803d; }

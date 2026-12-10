@@ -12,6 +12,16 @@ import { API_ENDPOINTS, MSG } from '../shared/protocol.js';
 import { getDatasource, isFinanceDatasourcePageUrl } from '../shared/datasources/registry.js';
 
 const FINANCE_QUERY_KEYS = Object.freeze(['platform', 'shop_key', 'start', 'end', 'include_pending']);
+const REGION_QUERY_KEYS = Object.freeze([
+  'shop_key',
+  'start',
+  'end',
+  'include_pending',
+  'level',
+  'province',
+  'city',
+  'item_id',
+]);
 const COVERAGE_QUERY_KEYS = Object.freeze(['platform', 'shop_key', 'shop_id', 'shop_name']);
 
 function pickQuery(payload = {}, keys = FINANCE_QUERY_KEYS) {
@@ -75,6 +85,13 @@ export function createFinanceMessageHandlers({
       return bridge.requestJson(API_ENDPOINTS.financeAnalysis, {
         method: 'GET',
         query: pickQuery(payload, FINANCE_QUERY_KEYS),
+      });
+    },
+    [MSG.FINANCE_REGIONS]: async (payload, sender) => {
+      assertFirstParty(sender);
+      return bridge.requestJson(API_ENDPOINTS.financeRegions, {
+        method: 'GET',
+        query: pickQuery(payload, REGION_QUERY_KEYS),
       });
     },
     [MSG.FINANCE_COSTS_LIST]: async (payload, sender) => {
