@@ -468,7 +468,7 @@ test('地域分析 Tab：渲染省市区 KPI、双轨对比条、未识别地区
     },
   });
   const text = view.textContent;
-  assert.match(text, /地域分析/);
+  assert.match(text, /覆盖省 \/ 市 \/ 区/);
   assert.match(text, /18 省 · 52 市/);
   assert.match(text, /已识别地区订单 95\.0%/);
   assert.match(text, /浙江省/);
@@ -499,6 +499,362 @@ test('地域分析 Tab：渲染省市区 KPI、双轨对比条、未识别地区
   searchInp.value = '浙江';
   searchInp.dispatch('input');
   assert.deepEqual(lastLocalPatch, { regionSearch: '浙江' });
+});
+
+test('成本与费率 Tab：支持店铺 → 商品 → 多选 SKU 级联配置与手动模式切换', async () => {
+  // 1) SW cost-catalog 处理器权限隔离与路径转发校验
+  const calls = [];
+  const handlers = createFinanceMessageHandlers({
+    bridge: {
+      requestJson: async (p, o) => {
+        calls.push({ p, o });
+        return { shop: { shop_key: 'pdd:n_abc' }, items: [] };
+      },
+      uploadMultipart: async () => ({}),
+    },
+    getExtensionPrefix: () => 'chrome-extension://ext123/',
+  });
+  await assert.rejects(
+    handlers[MSG.FINANCE_COST_CATALOG]({ shop_key: 'pdd:n_abc' }, { url: 'https://evil.example/' }),
+    /仅允许扩展工作台/,
+  );
+  const extSender = { url: 'chrome-extension://ext123/dashboard/dashboard.html' };
+  const catRes = await handlers[MSG.FINANCE_COST_CATALOG]({ shop_key: 'pdd:n_abc', evil: 'x' }, extSender);
+  assert.equal(catRes.shop.shop_key, 'pdd:n_abc');
+  assert.equal(calls[0].p, API_ENDPOINTS.financeCostCatalog);
+  assert.deepEqual(calls[0].o.query, { shop_key: 'pdd:n_abc' });
+
+  // 2) 级联 UI 渲染与交互：选店 → 选品 → 多选 SKU → 设置成本与运费
+  const ps = createProfitAnalyticsState({
+    tab: 'costs',
+    shopKey: 'pdd:n_abc',
+    costCatalogShopKey: 'pdd:n_abc',
+    costSelectedItemId: '1031577400251',
+    costSelectedSkuKeys: ['sku:BCT0212-BK', 'sku:BCT0212-GN'],
+    overview: {
+      shops: [
+        { shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' },
+        { shop_key: 'tb:n_xyz', platform: 'tb', shop_name: '犀牛漫步骑行馆' },
+      ],
+      imports: [],
+    },
+    costCatalog: {
+      shop: { shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动', default_shipping_cost: 3 },
+      platform: 'pdd',
+      items: [
+        {
+          item_id: '1031577400251',
+          item_name: 'Rhinowalk犀牛车前包',
+          platform: 'pdd',
+          orders: 12,
+          gmv: 1200,
+          sku_count: 3,
+          configured_sku_count: 1,
+          skus: [
+            {
+              cost_key: 'sku:BCT0212-BK',
+              sku_code: 'BCT0212-BK',
+              sku_spec: '黑色 1L',
+              is_item_level: false,
+              orders: 5,
+              gmv: 500,
+              configured: false,
+              direct_configured: false,
+              inherited_from_item: false,
+              current_cost: null,
+            },
+            {
+              cost_key: 'sku:BCT0212-GN',
+              sku_code: 'BCT0212-GN',
+              sku_spec: '绿色 1L',
+              is_item_level: false,
+              orders: 4,
+              gmv: 400,
+              configured: false,
+              direct_configured: false,
+              inherited_from_item: false,
+              current_cost: null,
+            },
+            {
+              cost_key: 'sku:BCT0212-KH',
+              sku_code: 'BCT0212-KH',
+              sku_spec: '卡其 1L',
+              is_item_level: false,
+              orders: 3,
+              gmv: 300,
+              configured: true,
+              direct_configured: true,
+              inherited_from_item: false,
+              current_cost: { unit_cost: 45, shipping_cost: 7, platform_fee_rate: null },
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  let pickedShop = null;
+  let pickedItem = null;
+  let toggledSku = null;
+  let batchSelected = null;
+  let manualToggled = false;
+  let saveClicked = false;
+
+  const view = renderProfitAnalyticsView({
+    state: ps,
+    callbacks: {
+      onTabChange: () => {},
+      onSortChange: () => {},
+      onFilterChange: () => {},
+      onRefresh: () => {},
+      onDefaultsChange: () => {},
+      onSaveDefaults: () => {},
+      onCostFormChange: () => {},
+      onCostCatalogShopChange: (v) => (pickedShop = v),
+      onCostItemSelect: (v) => (pickedItem = v),
+      onCostSkuToggle: (k) => (toggledSku = k),
+      onCostSkuSelectBatch: (ks) => (batchSelected = ks),
+      onCostManualModeToggle: () => (manualToggled = true),
+      onSaveCost: () => (saveClicked = true),
+    },
+  });
+
+  const text = view.textContent;
+  assert.match(text, /选择店铺/);
+  assert.match(text, /选择商品/);
+  assert.match(text, /选择 SKU（支持多选批量写入）/);
+  assert.match(text, /黑色 1L/);
+  assert.match(text, /卡其 1L/);
+  assert.match(text, /已配 ¥45\.00 · 运 ¥7\.00/);
+  assert.match(text, /批量保存已选 2 个 SKU 的成本与运费/);
+
+  const shopSelect = findAll(view, (n) => n.tagName === 'SELECT' && n.attrs.get('aria-label') === '成本配置店铺')[0];
+  shopSelect.value = 'tb:n_xyz';
+  shopSelect.dispatch('change');
+  assert.equal(pickedShop, 'tb:n_xyz');
+
+  const itemSelect = findAll(view, (n) => n.tagName === 'SELECT' && n.attrs.get('aria-label') === '选择商品')[0];
+  itemSelect.value = '1031577400251';
+  itemSelect.dispatch('change');
+  assert.equal(pickedItem, '1031577400251');
+
+  const allBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent === '全选 (3)')[0];
+  allBtn.dispatch('click');
+  assert.deepEqual(batchSelected, ['sku:BCT0212-BK', 'sku:BCT0212-GN', 'sku:BCT0212-KH']);
+
+  const missBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent === '仅选未配置 (2)')[0];
+  missBtn.dispatch('click');
+  assert.deepEqual(batchSelected, ['sku:BCT0212-BK', 'sku:BCT0212-GN']);
+
+  const firstCb = findAll(
+    view,
+    (n) => n.tagName === 'INPUT' && n.attrs.get('type') === 'checkbox' && String(n.attrs.get('aria-label') || '').startsWith('选择 SKU'),
+  )[0];
+  firstCb.dispatch('change');
+  assert.equal(toggledSku, 'sku:BCT0212-BK');
+
+  const saveBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent.includes('批量保存已选 2 个 SKU'))[0];
+  saveBtn.dispatch('click');
+  assert.equal(saveClicked, true);
+
+  const manualBtn = findAll(view, (n) => n.tagName === 'BUTTON' && n.textContent === '手动输入编码 / 商品 ID')[0];
+  manualBtn.dispatch('click');
+  assert.equal(manualToggled, true);
+});
+
+test('经营驾驶舱一级目录重构：总体/销售/售后三主目录 + 地域下沉为销售/售后二级专版 + 工具区分离', () => {
+  const sharedOverview = {
+    shops: [{ shop_key: 'pdd:n_abc', platform: 'pdd', shop_name: '千万里户外运动' }],
+    imports: [],
+  };
+  const sharedAnalysis = {
+    platform: 'pdd',
+    range: { start: '2026-12-01', end: '2026-12-09' },
+    summary: {
+      total_orders: 100,
+      effective_orders: 90,
+      shipped_orders: 88,
+      effective_gmv: 9000,
+      net_sales: 7200,
+      post_ship_return_orders: 18,
+      post_ship_completed_orders: 16,
+      post_ship_pending_orders: 2,
+      post_ship_return_amount: 1800,
+      post_ship_return_rate: 0.2045,
+      pre_ship_refund_orders: 10,
+      pre_ship_refund_rate: 0.1,
+      total_promo_cost: 1500,
+      item_promo_cost: 1200,
+      unallocated_promo_cost: 300,
+      site_promo_ratio: 0.2083,
+      goods_cost: 3000,
+      estimated_profit: 1200,
+      profit_margin: 0.1667,
+      missing_cost_count: 5,
+      has_refund_table: true,
+    },
+    items: [
+      {
+        item_id: '1031577400251',
+        item_name: 'BCT0212车前包',
+        sku_codes: ['BCT0212-BK'],
+        total_orders: 50,
+        effective_orders: 45,
+        net_qty: 35,
+        gross_gmv: 5000,
+        effective_gmv: 4500,
+        net_sales: 3600,
+        pre_ship_refund_orders: 5,
+        pre_ship_refund_rate: 0.1,
+        post_ship_return_orders: 10,
+        post_ship_completed_orders: 9,
+        post_ship_pending_orders: 1,
+        post_ship_return_amount: 900,
+        post_ship_return_rate: 0.2222,
+        promo_cost: 800,
+        promo_roi: 5.62,
+        site_promo_ratio: 0.2222,
+        goods_cost: 1500,
+        shipping_cost: 135,
+        return_shipping_cost: 30,
+        platform_fee: 27,
+        estimated_profit: 800,
+        profit_margin: 0.2222,
+        breakeven_roi: 2.1,
+        cost_complete: false,
+      },
+    ],
+    missing_costs: [],
+    top_refund_reasons: [
+      { reason: '尺寸不合适', count: 12 },
+      { reason: '不想要了', count: 6 },
+    ],
+  };
+  const sharedRegionData = {
+    filter: { level: 'province', province: '', city: '', item_id: '' },
+    coverage: {
+      total_orders: 100,
+      effective_orders: 90,
+      matched_orders: 96,
+      unmatched_orders: 4,
+      coverage_rate: 0.96,
+      provinces_count: 15,
+      cities_count: 42,
+      districts_count: 90,
+    },
+    kpis: {
+      top_sales_region: { name: '浙江省', effective_gmv: 3200, sales_share: 0.3556, effective_orders: 32 },
+      high_return_count: 1,
+      high_return_min_orders: 3,
+      top_aov_region: { name: '上海市', avg_order_value: 145, effective_orders: 10 },
+    },
+    rows: [
+      {
+        name: '浙江省',
+        province: '浙江省',
+        drillable: true,
+        child_count: 6,
+        effective_orders: 32,
+        shipped_orders: 32,
+        net_qty: 24,
+        sales_share: 0.3556,
+        effective_gmv: 3200,
+        net_sales: 2400,
+        avg_order_value: 100,
+        pre_ship_refund_orders: 3,
+        pre_ship_refund_rate: 0.0857,
+        pre_ship_refund_amount: 300,
+        post_ship_return_orders: 8,
+        post_ship_return_rate: 0.25,
+        post_ship_return_amount: 800,
+        top_refund_reason: { reason: '尺寸不合适', count: 5 },
+        top_item: { item_id: '1031577400251', item_name: 'BCT0212车前包', effective_orders: 20, effective_gmv: 2000 },
+      },
+    ],
+    unmatched_row: null,
+    item_options: [{ item_id: '1031577400251', item_name: 'BCT0212车前包', effective_orders: 45, effective_gmv: 4500 }],
+  };
+
+  let tabSwitched = null;
+  let subSwitched = null;
+  const cbs = {
+    onTabChange: (t) => (tabSwitched = t),
+    onSubTabChange: (p, k) => (subSwitched = [p, k]),
+    onSortChange: () => {},
+    onFilterChange: () => {},
+    onRefresh: () => {},
+    onQuickEditCost: () => {},
+    onGenerateAiSummary: () => {},
+    onAskAiDetail: () => {},
+  };
+
+  // 1) 总体情况：仅 3 个一级主目录（总体情况 / 销售情况 / 售后情况）+ 右侧工具按钮带待配角标 + 无 🤖 emoji
+  const ovView = renderProfitAnalyticsView({
+    state: createProfitAnalyticsState({
+      tab: 'overview',
+      shopKey: 'pdd:n_abc',
+      overview: sharedOverview,
+      analysis: sharedAnalysis,
+    }),
+    callbacks: cbs,
+  });
+  const primaryTabs = findAll(ovView, (n) => n.tagName === 'BUTTON' && n.className.includes('profit-primary-tab'));
+  assert.deepEqual(
+    primaryTabs.map((b) => b.textContent),
+    ['总体情况', '销售情况', '售后情况'],
+  );
+  assert.doesNotMatch(ovView.textContent, /🤖/);
+  const utilBadges = findAll(ovView, (n) => n.className === 'profit-util-badge');
+  assert.equal(utilBadges[0]?.textContent, '5');
+  primaryTabs[1].dispatch('click');
+  assert.equal(tabSwitched, 'sales');
+
+  // 2) 销售情况 -> 按省市区分布：聚焦销售占比与客单价，不混入售后高频退货原因列
+  const salesRegionView = renderProfitAnalyticsView({
+    state: createProfitAnalyticsState({
+      tab: 'sales',
+      salesSubTab: 'region',
+      shopKey: 'pdd:n_abc',
+      overview: sharedOverview,
+      analysis: sharedAnalysis,
+      regionData: sharedRegionData,
+    }),
+    callbacks: cbs,
+  });
+  const salesSubBtns = findAll(salesRegionView, (n) => n.className.includes('profit-sub-btn'));
+  assert.deepEqual(
+    salesSubBtns.map((b) => b.textContent),
+    ['按商品销售', '按省市区分布', '推广日报诊断'],
+  );
+  salesSubBtns[2].dispatch('click');
+  assert.deepEqual(subSwitched, ['sales', 'promo']);
+  assert.match(salesRegionView.textContent, /省销售占比排行/);
+  assert.match(salesRegionView.textContent, /均单客单价/);
+  assert.doesNotMatch(salesRegionView.textContent, /高频退货原因/);
+
+  // 3) 售后情况 -> 按省市区退货：展示横向退货原因分布条 + 售后专版省市区退货预警表
+  const afterRegionView = renderProfitAnalyticsView({
+    state: createProfitAnalyticsState({
+      tab: 'aftersales',
+      aftersalesSubTab: 'region',
+      shopKey: 'pdd:n_abc',
+      overview: sharedOverview,
+      analysis: sharedAnalysis,
+      regionData: sharedRegionData,
+    }),
+    callbacks: cbs,
+  });
+  const afterSubBtns = findAll(afterRegionView, (n) => n.className.includes('profit-sub-btn'));
+  assert.deepEqual(
+    afterSubBtns.map((b) => b.textContent),
+    ['按商品退货', '按省市区退货'],
+  );
+  afterSubBtns[0].dispatch('click');
+  assert.deepEqual(subSwitched, ['aftersales', 'items']);
+  assert.match(afterRegionView.textContent, /主要退货原因分布/);
+  assert.match(afterRegionView.textContent, /省发货后退货率预警排行/);
+  assert.match(afterRegionView.textContent, /省售后退货明细/);
+  assert.match(afterRegionView.textContent, /高频退货原因/);
 });
 
 test('经营利润模块静态安全检查：禁止 innerHTML 与 Token 泄露', () => {

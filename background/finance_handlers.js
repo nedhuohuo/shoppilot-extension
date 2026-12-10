@@ -101,6 +101,13 @@ export function createFinanceMessageHandlers({
         query: pickQuery(payload, FINANCE_QUERY_KEYS),
       });
     },
+    [MSG.FINANCE_COST_CATALOG]: async (payload, sender) => {
+      assertFirstParty(sender);
+      return bridge.requestJson(API_ENDPOINTS.financeCostCatalog, {
+        method: 'GET',
+        query: pickQuery(payload, ['shop_key']),
+      });
+    },
     [MSG.FINANCE_COST_SAVE]: async (payload, sender) => {
       assertFirstParty(sender);
       return bridge.requestJson(API_ENDPOINTS.financeCosts, { method: 'POST', body: payload || {} });

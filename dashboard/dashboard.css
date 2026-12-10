@@ -6461,3 +6461,419 @@ html, body {
 .admin-create-modal {
   max-width: 560px;
 }
+
+/* 经营驾驶舱：店铺 → 商品 → 多选 SKU 级联成本与运费配置 */
+.cost-config-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.cost-config-head .profit-card-title {
+  margin: 0;
+}
+.cost-guided-stack,
+.cost-manual-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.cost-step-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-surface-warm);
+}
+.cost-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cost-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--sp-primary);
+  color: #fff;
+  font-size: var(--sp-text-xs);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.cost-step-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sp-fg);
+}
+.cost-step-select {
+  max-width: 420px;
+}
+.cost-item-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cost-item-picker-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(260px, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+.cost-item-search,
+.cost-item-select {
+  width: 100%;
+}
+.cost-item-meta {
+  font-size: var(--sp-text-xs);
+}
+.cost-sku-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.cost-sku-count {
+  font-size: 13px;
+  color: var(--sp-fg);
+}
+.cost-sku-quick-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cost-sku-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.cost-sku-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-bg);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.cost-sku-chip:hover {
+  border-color: var(--sp-primary);
+}
+.cost-sku-chip.is-selected {
+  border-color: var(--sp-primary);
+  background: var(--sp-replace-bg);
+  box-shadow: 0 0 0 1px var(--sp-primary);
+}
+.cost-sku-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cost-sku-chip-top input[type='checkbox'] {
+  flex-shrink: 0;
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+}
+.cost-sku-spec {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sp-fg);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cost-sku-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.cost-sku-status.is-ok {
+  background: #dcfce7;
+  color: #166534;
+}
+.cost-sku-status.is-inherit {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+.cost-sku-status.is-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+.cost-sku-chip-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--sp-text-xs);
+  color: var(--sp-muted);
+  padding-left: 23px;
+}
+.cost-target-summary {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sp-fg);
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sp-bg);
+  border: 1px dashed var(--sp-border);
+}
+@media (max-width: 780px) {
+  .cost-item-picker-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 经营驾驶舱 v2：一级下划线目录 + 右侧工具区 + 双层紧凑筛选栏 + 二级分段切换器 */
+.profit-cockpit-header {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-bottom: 1px solid var(--sp-border-soft);
+  margin-bottom: 12px;
+}
+.profit-header-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.profit-header-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.profit-util-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.profit-util-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: var(--sp-radius-pill);
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-bg);
+  color: var(--sp-fg-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+}
+.profit-util-btn:hover {
+  border-color: var(--sp-primary);
+  color: var(--sp-primary);
+  background: var(--sp-primary-soft);
+}
+.profit-util-btn.is-active {
+  border-color: var(--sp-primary);
+  background: var(--sp-primary);
+  color: var(--sp-primary-fg);
+}
+.profit-util-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--sp-radius-pill);
+  background: var(--sp-warn-bg);
+  border: 1px solid var(--sp-warn-border);
+  color: var(--sp-warn);
+  font-size: var(--sp-text-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.profit-util-btn.is-active .profit-util-badge {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fff;
+}
+.profit-util-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--sp-warn);
+  flex-shrink: 0;
+}
+.profit-util-btn.is-active .profit-util-dot {
+  background: #fde68a;
+}
+.profit-inline-icon {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.profit-ai-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.profit-primary-tabs {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  margin-bottom: -1px;
+}
+.profit-primary-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 8px 2px 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sp-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.profit-primary-tab:hover {
+  color: var(--sp-fg);
+}
+.profit-primary-tab.is-active {
+  color: var(--sp-primary);
+  border-bottom-color: var(--sp-primary);
+  font-weight: 700;
+}
+.profit-toolbar-v2 {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.profit-toolbar-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.profit-toolbar-main .profit-toolbar-refresh {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.profit-toolbar-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--sp-border-soft);
+}
+.profit-toolbar-sub-label,
+.profit-toolbar-range-hint {
+  font-size: var(--sp-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.profit-kpi-value,
+.profit-table td.num {
+  font-variant-numeric: tabular-nums;
+}
+.profit-kpi-grid-4 {
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+}
+.profit-sub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.profit-sub-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border-soft);
+}
+.profit-sub-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sp-fg-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.profit-sub-btn:hover {
+  color: var(--sp-fg);
+}
+.profit-sub-btn.is-active {
+  background: var(--sp-bg);
+  color: var(--sp-primary);
+  box-shadow: var(--sp-elev-1);
+}
+.profit-reasons-more {
+  margin-left: auto;
+}
+.region-bar-fill.is-sales {
+  background: var(--sp-primary);
+}
+.aftersales-reasons-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px 18px;
+  margin-top: 8px;
+}
+.aftersales-reason-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 130px) 1fr auto;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--sp-text-xs);
+}
+.aftersales-reason-name {
+  color: var(--sp-fg);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aftersales-reason-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--sp-surface);
+  overflow: hidden;
+}
+.aftersales-reason-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--sp-warn);
+}
+.aftersales-reason-val {
+  color: var(--sp-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

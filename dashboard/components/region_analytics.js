@@ -82,17 +82,29 @@ function parentTagForRow(r, level, provFilter, cityFilter) {
   return '';
 }
 
-export function renderRegionAnalyticsTab(ps, callbacks = {}) {
+export function renderRegionAnalyticsTab(ps, callbacks = {}, options = {}) {
+  const focusMode = options.focusMode || 'all'; // 'all' | 'sales' | 'aftersales'
+  const isSalesOnly = focusMode === 'sales';
+  const isAftersalesOnly = focusMode === 'aftersales';
+
   if (!ps.shopKey) {
     return el(
       'div',
       { className: 'dash-card profit-empty' },
       el('div', { className: 'profit-empty-title' }, '尚未选择店铺'),
-      el('div', { className: 'dash-muted' }, '请先选择店铺或导入订单报表，即可按省 / 市 / 区查看销售与售后分布。'),
+      el('div', { className: 'dash-muted' }, '请先选择店铺或导入订单报表，即可按省 / 市 / 区查看分布数据。'),
     );
   }
   if (ps.regionLoading && !ps.regionData) {
-    return el('div', { className: 'dash-card profit-empty' }, '正在按省 / 市 / 区聚合销售与售后数据…');
+    return el(
+      'div',
+      { className: 'dash-card profit-empty' },
+      isSalesOnly
+        ? '正在按省 / 市 / 区聚合销售分布数据…'
+        : isAftersalesOnly
+          ? '正在按省 / 市 / 区聚合售后退货数据…'
+          : '正在按省 / 市 / 区聚合销售与售后数据…',
+    );
   }
   if (ps.regionError && !ps.regionData) {
     return el('div', { className: 'profit-banner err' }, ps.regionError);
@@ -113,8 +125,9 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
   const curCity = ps.regionCity || '';
   const curItemId = ps.regionItemId || '';
   const curSearch = ps.regionSearch || '';
-  const curQuickFilter = ps.regionQuickFilter || 'all';
-  const curSortBy = ps.regionSortBy || 'effective_gmv';
+  const curQuickFilter = isSalesOnly ? 'all' : ps.regionQuickFilter || 'all';
+  const defaultSortBy = isAftersalesOnly ? 'post_ship_return_rate' : 'effective_gmv';
+  const curSortBy = ps.regionSortBy || defaultSortBy;
   const curSortDir = ps.regionSortDir || 'desc';
   const minShipped = Number(kpis.high_return_min_orders || 3);
 
@@ -203,32 +216,82 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
   const topSales = kpis.top_sales_region;
   const topAov = kpis.top_aov_region;
   const highReturnCnt = Number(kpis.high_return_count || 0);
-  const kpiGrid = el(
-    'div',
-    { className: 'profit-kpi-grid' },
-    kpiCard(
-      '覆盖省 / 市 / 区',
-      `${cov.provinces_count || 0} 省 · ${cov.cities_count || 0} 市`,
-      `共 ${cov.districts_count || 0} 个区/县 · 识别率 ${fmtPct(cov.coverage_rate)}`,
-    ),
-    kpiCard(
-      `成交 Top 1 ${levelLabel(curLevel)}`,
-      topSales ? topSales.name : '--',
-      topSales ? `${fmtMoney(topSales.effective_gmv)} · 占比 ${fmtPct(topSales.sales_share)}（${topSales.effective_orders} 单）` : '暂无数据',
-      topSales ? 'ok' : '',
-    ),
-    kpiCard(
-      `高退货预警${levelLabel(curLevel)}（≥15%）`,
-      `${highReturnCnt} 个`,
-      `发货后真实退货率 ≥ 15%（已发 ≥ ${minShipped} 单）`,
-      highReturnCnt > 0 ? 'warn' : 'ok',
-    ),
-    kpiCard(
-      `最高客单价${levelLabel(curLevel)}`,
-      topAov ? topAov.name : '--',
-      topAov ? `均单 ${fmtMoney(topAov.avg_order_value)} · 有效 ${topAov.effective_orders} 单` : '暂无数据',
-    ),
-  );
+  const worstReturnRegion =
+    allRows
+      .filter((r) => Number(r.shipped_orders || 0) >= minShipped)
+      .sort((a, b) => Number(b.post_ship_return_rate || 0) - Number(a.post_ship_return_rate || 0))[0] ||
+    allRows
+      .filter((r) => Number(r.post_ship_return_orders || 0) > 0)
+      .sort((a, b) => Number(b.post_ship_return_orders || 0) - Number(a.post_ship_return_orders || 0))[0] ||
+    null;
+
+  const kpiCards = isSalesOnly
+    ? [
+        kpiCard(
+          '覆盖省 / 市 / 区',
+          `${cov.provinces_count || 0} 省 · ${cov.cities_count || 0} 市`,
+          `共 ${cov.districts_count || 0} 个区/县 · 地区识别率 ${fmtPct(cov.coverage_rate)}`,
+        ),
+        kpiCard(
+          `成交 Top 1 ${levelLabel(curLevel)}`,
+          topSales ? topSales.name : '--',
+          topSales ? `${fmtMoney(topSales.effective_gmv)} · 占比 ${fmtPct(topSales.sales_share)}（${topSales.effective_orders} 单）` : '暂无数据',
+          topSales ? 'ok' : '',
+        ),
+        kpiCard(
+          `最高客单价${levelLabel(curLevel)}`,
+          topAov ? topAov.name : '--',
+          topAov ? `均单 ${fmtMoney(topAov.avg_order_value)} · 有效 ${topAov.effective_orders} 单` : '暂无数据',
+        ),
+      ]
+    : isAftersalesOnly
+      ? [
+          kpiCard(
+            '覆盖省 / 市 / 区',
+            `${cov.provinces_count || 0} 省 · ${cov.cities_count || 0} 市`,
+            `共 ${cov.districts_count || 0} 个区/县 · 地区识别率 ${fmtPct(cov.coverage_rate)}`,
+          ),
+          kpiCard(
+            `高退货预警${levelLabel(curLevel)}（≥15%）`,
+            `${highReturnCnt} 个`,
+            `发货后真实退货率 ≥ 15%（已发 ≥ ${minShipped} 单）`,
+            highReturnCnt > 0 ? 'warn' : 'ok',
+          ),
+          kpiCard(
+            `退货率最高${levelLabel(curLevel)}`,
+            worstReturnRegion ? worstReturnRegion.name : '--',
+            worstReturnRegion
+              ? `发后退货 ${fmtPct(worstReturnRegion.post_ship_return_rate)} · ${worstReturnRegion.post_ship_return_orders}/${worstReturnRegion.shipped_orders} 单`
+              : '暂无退货记录',
+            worstReturnRegion && Number(worstReturnRegion.post_ship_return_rate || 0) >= 0.15 ? 'err' : '',
+          ),
+        ]
+      : [
+          kpiCard(
+            '覆盖省 / 市 / 区',
+            `${cov.provinces_count || 0} 省 · ${cov.cities_count || 0} 市`,
+            `共 ${cov.districts_count || 0} 个区/县 · 识别率 ${fmtPct(cov.coverage_rate)}`,
+          ),
+          kpiCard(
+            `成交 Top 1 ${levelLabel(curLevel)}`,
+            topSales ? topSales.name : '--',
+            topSales ? `${fmtMoney(topSales.effective_gmv)} · 占比 ${fmtPct(topSales.sales_share)}（${topSales.effective_orders} 单）` : '暂无数据',
+            topSales ? 'ok' : '',
+          ),
+          kpiCard(
+            `高退货预警${levelLabel(curLevel)}（≥15%）`,
+            `${highReturnCnt} 个`,
+            `发货后真实退货率 ≥ 15%（已发 ≥ ${minShipped} 单）`,
+            highReturnCnt > 0 ? 'warn' : 'ok',
+          ),
+          kpiCard(
+            `最高客单价${levelLabel(curLevel)}`,
+            topAov ? topAov.name : '--',
+            topAov ? `均单 ${fmtMoney(topAov.avg_order_value)} · 有效 ${topAov.effective_orders} 单` : '暂无数据',
+          ),
+        ];
+
+  const kpiGrid = el('div', { className: 'profit-kpi-grid' }, ...kpiCards);
 
   // 视角切换 + 面包屑 + 筛选控制条
   const modeButtons = [
@@ -338,7 +401,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
           el(
             'option',
             { value: opt.item_id, selected: opt.item_id === curItemId },
-            `${opt.item_name.slice(0, 26)}${opt.item_name.length > 26 ? '…' : ''}（${opt.effective_orders}单 · ${fmtMoney(opt.effective_gmv)}）`,
+            `${opt.item_name.slice(0, 22)}${opt.item_name.length > 22 ? '…' : ''} [ID:${String(opt.item_id || '').slice(-6)}]（${opt.effective_orders}单 · ${fmtMoney(opt.effective_gmv)}）`,
           ),
         ),
       ),
@@ -350,34 +413,38 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
         value: curSearch,
         onInput: (e) => onLocalChange({ regionSearch: e.target.value }),
       }),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `profit-alert-pill is-warn${curQuickFilter === 'high_return' ? ' is-active' : ''}`,
-          onClick: () =>
-            onLocalChange({
-              regionQuickFilter: curQuickFilter === 'high_return' ? 'all' : 'high_return',
-              regionSortBy: 'post_ship_return_rate',
-              regionSortDir: 'desc',
-            }),
-        },
-        `高退货(≥15%) ${highReturnCnt}`,
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `profit-alert-pill${curQuickFilter === 'high_pre' ? ' is-active' : ''}`,
-          onClick: () =>
-            onLocalChange({
-              regionQuickFilter: curQuickFilter === 'high_pre' ? 'all' : 'high_pre',
-              regionSortBy: 'pre_ship_refund_rate',
-              regionSortDir: 'desc',
-            }),
-        },
-        '高秒退(≥20%)',
-      ),
+      !isSalesOnly
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: `profit-alert-pill is-warn${curQuickFilter === 'high_return' ? ' is-active' : ''}`,
+              onClick: () =>
+                onLocalChange({
+                  regionQuickFilter: curQuickFilter === 'high_return' ? 'all' : 'high_return',
+                  regionSortBy: 'post_ship_return_rate',
+                  regionSortDir: 'desc',
+                }),
+            },
+            `高退货(≥15%) ${highReturnCnt}`,
+          )
+        : null,
+      !isSalesOnly
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: `profit-alert-pill${curQuickFilter === 'high_pre' ? ' is-active' : ''}`,
+              onClick: () =>
+                onLocalChange({
+                  regionQuickFilter: curQuickFilter === 'high_pre' ? 'all' : 'high_pre',
+                  regionSortBy: 'pre_ship_refund_rate',
+                  regionSortDir: 'desc',
+                }),
+            },
+            '高秒退(≥20%)',
+          )
+        : null,
       curQuickFilter !== 'all' || curSearch || curItemId
         ? el(
             'button',
@@ -395,7 +462,17 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
     ),
   );
 
-  // Top 10 水平双轨对比条
+  // Top 10 水平对比条（根据 focusMode 聚焦销售占比或售后退货率）
+  const maxBarRate = topBars.reduce((m, r) => Math.max(m, Number(r.post_ship_return_rate || 0)), 0);
+  const barsTitle = isSalesOnly
+    ? `Top ${topBars.length} ${levelLabel(curLevel)}销售占比排行`
+    : isAftersalesOnly
+      ? `Top ${topBars.length} ${levelLabel(curLevel)}发货后退货率预警排行`
+      : `Top ${topBars.length} ${levelLabel(curLevel)}成交 × 退货率对比`;
+  const barsSub = isSalesOnly
+    ? '点击地区可下钻至市 / 区；条长代表有效实付成交占比'
+    : '点击地区可直接下钻；退货率色标：绿 <10% · 黄 10–15% · 红 ≥15%';
+
   const barsCard = topBars.length
     ? el(
         'div',
@@ -403,16 +480,23 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
         el(
           'div',
           { className: 'profit-card-head' },
-          el('span', { className: 'profit-card-title' }, `Top ${topBars.length} ${levelLabel(curLevel)}成交 × 退货率对比`),
-          el('span', { className: 'dash-muted' }, '点击地区可直接下钻；退货率色标：绿 <10% · 黄 10–15% · 红 ≥15%'),
+          el('span', { className: 'profit-card-title' }, barsTitle),
+          el('span', { className: 'dash-muted' }, barsSub),
         ),
         el(
           'div',
           { className: 'region-bars-list' },
           ...topBars.map((r) => {
-            const pctWidth = maxBarGmv > 0 ? Math.max(2, Math.round((Number(r.effective_gmv || 0) / maxBarGmv) * 100)) : 0;
+            const pctWidth = isAftersalesOnly
+              ? maxBarRate > 0
+                ? Math.max(2, Math.round((Number(r.post_ship_return_rate || 0) / maxBarRate) * 100))
+                : 0
+              : maxBarGmv > 0
+                ? Math.max(2, Math.round((Number(r.effective_gmv || 0) / maxBarGmv) * 100))
+                : 0;
             const pTag = parentTagForRow(r, curLevel, curProv, curCity);
             const rTone = returnToneClass(r.post_ship_return_rate);
+            const barFillCls = isSalesOnly ? 'is-sales' : rTone;
             return el(
               'div',
               {
@@ -429,19 +513,31 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
                 'div',
                 { className: 'region-bar-track' },
                 el('div', {
-                  className: `region-bar-fill ${rTone}`,
+                  className: `region-bar-fill ${barFillCls}`,
                   style: { width: `${pctWidth}%` },
                 }),
               ),
               el(
                 'div',
                 { className: 'region-bar-metrics' },
-                el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`),
-                el(
-                  'span',
-                  { className: `region-ret-pill ${rTone}` },
-                  `发后退货 ${fmtPct(r.post_ship_return_rate)}`,
-                ),
+                isSalesOnly
+                  ? el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`)
+                  : isAftersalesOnly
+                    ? el('span', { className: `region-ret-pill ${rTone}` }, `发后退货 ${fmtPct(r.post_ship_return_rate)}`)
+                    : el('span', { className: 'region-bar-gmv' }, `${fmtMoney(r.effective_gmv)} (${fmtPct(r.sales_share)})`),
+                isSalesOnly
+                  ? el('span', { className: 'dash-muted' }, `${r.effective_orders} 单 · 净 ${fmtMoney(r.net_sales)}`)
+                  : isAftersalesOnly
+                    ? el(
+                        'span',
+                        { className: 'dash-muted' },
+                        `${r.post_ship_return_orders}/${r.shipped_orders}单 · ${fmtMoney(r.post_ship_return_amount)} · 秒退 ${fmtPct(r.pre_ship_refund_rate)}`,
+                      )
+                    : el(
+                        'span',
+                        { className: `region-ret-pill ${rTone}` },
+                        `发后退货 ${fmtPct(r.post_ship_return_rate)}`,
+                      ),
               ),
             );
           }),
@@ -449,7 +545,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
       )
     : null;
 
-  // 明细表
+  // 明细表（根据 focusMode 只呈现对应业务列，消除冗余宽表）
   const renderTableRow = (r, { isUnmatched = false } = {}) => {
     const pTag = isUnmatched ? '' : parentTagForRow(r, curLevel, curProv, curCity);
     const rTone = returnToneClass(r.post_ship_return_rate);
@@ -467,72 +563,140 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
           )
         : el('span', { className: 'region-name-plain' }, r.name);
 
+    const regionTd = el(
+      'td',
+      null,
+      el('div', { className: 'region-cell-main' }, nameCell),
+      pTag ? el('div', { className: 'dash-muted' }, pTag) : null,
+    );
+    const ordersTd = el(
+      'td',
+      { className: 'num' },
+      el('div', null, `${r.effective_orders} 单`),
+      el('div', { className: 'dash-muted' }, `占比 ${fmtPct(r.sales_share)} · 净 ${r.net_qty} 件`),
+    );
+    const gmvTd = el(
+      'td',
+      { className: 'num' },
+      el('div', null, fmtMoney(r.effective_gmv)),
+      el('div', { className: 'dash-muted' }, `净实收 ${fmtMoney(r.net_sales)}`),
+    );
+    const aovVal =
+      r.avg_order_value != null
+        ? r.avg_order_value
+        : Number(r.effective_orders || 0) > 0
+          ? Number(r.effective_gmv || 0) / Number(r.effective_orders)
+          : null;
+    const aovTd = el('td', { className: 'num' }, fmtMoney(aovVal));
+    const preTd = el(
+      'td',
+      { className: 'num' },
+      el('div', null, fmtPct(r.pre_ship_refund_rate)),
+      el('div', { className: 'dash-muted' }, `${r.pre_ship_refund_orders} 单 · ${fmtMoney(r.pre_ship_refund_amount)}`),
+    );
+    const postTd = el(
+      'td',
+      { className: 'num' },
+      el('span', { className: `region-ret-pill ${rTone}` }, fmtPct(r.post_ship_return_rate)),
+      el(
+        'div',
+        { className: 'dash-muted' },
+        `${r.post_ship_return_orders}/${r.shipped_orders}单 · ${fmtMoney(r.post_ship_return_amount)}`,
+      ),
+    );
+    const reasonTd = el(
+      'td',
+      null,
+      r.top_refund_reason
+        ? el('span', { className: 'profit-reason-chip' }, `${r.top_refund_reason.reason} (${r.top_refund_reason.count})`)
+        : el('span', { className: 'dash-muted' }, '—'),
+    );
+    const topItemTd = el(
+      'td',
+      { className: 'profit-col-item' },
+      r.top_item
+        ? el(
+            'div',
+            null,
+            el('div', { className: 'region-top-item-name', title: r.top_item.item_name }, r.top_item.item_name),
+            el('div', { className: 'dash-muted' }, `${r.top_item.effective_orders} 单 · ${fmtMoney(r.top_item.effective_gmv)}`),
+          )
+        : el('span', { className: 'dash-muted' }, '—'),
+    );
+
+    if (isSalesOnly) {
+      return el('tr', { className: isUnmatched ? 'region-unmatched-row' : '' }, regionTd, ordersTd, gmvTd, aovTd, topItemTd);
+    }
+    if (isAftersalesOnly) {
+      return el('tr', { className: isUnmatched ? 'region-unmatched-row' : '' }, regionTd, postTd, preTd, reasonTd, gmvTd, topItemTd);
+    }
     return el(
       'tr',
       { className: isUnmatched ? 'region-unmatched-row' : '' },
-      el(
-        'td',
-        null,
-        el('div', { className: 'region-cell-main' }, nameCell),
-        pTag ? el('div', { className: 'dash-muted' }, pTag) : null,
-      ),
-      el(
-        'td',
-        { className: 'num' },
-        el('div', null, `${r.effective_orders} 单`),
-        el('div', { className: 'dash-muted' }, `占比 ${fmtPct(r.sales_share)} · 净 ${r.net_qty} 件`),
-      ),
-      el(
-        'td',
-        { className: 'num' },
-        el('div', null, fmtMoney(r.effective_gmv)),
-        el('div', { className: 'dash-muted' }, `净实收 ${fmtMoney(r.net_sales)}`),
-      ),
-      el(
-        'td',
-        { className: 'num' },
-        el('div', null, fmtPct(r.pre_ship_refund_rate)),
-        el('div', { className: 'dash-muted' }, `${r.pre_ship_refund_orders} 单 · ${fmtMoney(r.pre_ship_refund_amount)}`),
-      ),
-      el(
-        'td',
-        { className: 'num' },
-        el('span', { className: `region-ret-pill ${rTone}` }, fmtPct(r.post_ship_return_rate)),
-        el(
-          'div',
-          { className: 'dash-muted' },
-          `${r.post_ship_return_orders}/${r.shipped_orders}单 · ${fmtMoney(r.post_ship_return_amount)}`,
-        ),
-      ),
-      el(
-        'td',
-        null,
-        r.top_refund_reason
-          ? el('span', { className: 'profit-reason-chip' }, `${r.top_refund_reason.reason} (${r.top_refund_reason.count})`)
-          : el('span', { className: 'dash-muted' }, '—'),
-      ),
-      el(
-        'td',
-        { className: 'profit-col-item' },
-        r.top_item
-          ? el(
-              'div',
-              null,
-              el('div', { className: 'region-top-item-name', title: r.top_item.item_name }, r.top_item.item_name),
-              el('div', { className: 'dash-muted' }, `${r.top_item.effective_orders} 单 · ${fmtMoney(r.top_item.effective_gmv)}`),
-            )
-          : el('span', { className: 'dash-muted' }, '—'),
-      ),
+      regionTd,
+      ordersTd,
+      gmvTd,
+      preTd,
+      postTd,
+      reasonTd,
+      topItemTd,
     );
   };
 
-  const sortOptions = [
-    ['effective_gmv', '按实付'],
-    ['effective_orders', '按单数'],
-    ['post_ship_return_rate', '按发后退货率'],
-    ['pre_ship_refund_rate', '按秒退率'],
-    ['net_sales', '按净实收'],
-  ];
+  const sortOptions = isSalesOnly
+    ? [
+        ['effective_gmv', '按实付'],
+        ['effective_orders', '按单数'],
+        ['net_sales', '按净实收'],
+        ['avg_order_value', '按客单价'],
+      ]
+    : isAftersalesOnly
+      ? [
+          ['post_ship_return_rate', '按发后退货率'],
+          ['post_ship_return_amount', '按退货额'],
+          ['pre_ship_refund_rate', '按秒退率'],
+          ['effective_gmv', '按实付'],
+        ]
+      : [
+          ['effective_gmv', '按实付'],
+          ['effective_orders', '按单数'],
+          ['post_ship_return_rate', '按发后退货率'],
+          ['pre_ship_refund_rate', '按秒退率'],
+          ['net_sales', '按净实收'],
+        ];
+
+  const tableHeaders = isSalesOnly
+    ? [
+        el('th', null, levelLabel(curLevel)),
+        el('th', { className: 'num' }, '有效单 / 占比'),
+        el('th', { className: 'num' }, '有效实付 / 净实收'),
+        el('th', { className: 'num' }, '均单客单价'),
+        el('th', null, '主力热销商品'),
+      ]
+    : isAftersalesOnly
+      ? [
+          el('th', null, levelLabel(curLevel)),
+          el('th', { className: 'num' }, '发货后真实退货'),
+          el('th', { className: 'num' }, '发货前秒退'),
+          el('th', null, '高频退货原因'),
+          el('th', { className: 'num' }, '有效实付 / 净实收'),
+          el('th', null, '主力商品'),
+        ]
+      : [
+          el('th', null, levelLabel(curLevel)),
+          el('th', { className: 'num' }, '有效单 / 占比'),
+          el('th', { className: 'num' }, '有效实付 / 净实收'),
+          el('th', { className: 'num' }, '发货前秒退'),
+          el('th', { className: 'num' }, '发货后真实退货'),
+          el('th', null, '高频退货原因'),
+          el('th', null, '主力热销商品'),
+        ];
+
+  const tableTitle = isSalesOnly
+    ? `${levelLabel(curLevel)}销售分布明细（展示 ${filteredRows.length}/${allRows.length} 个）`
+    : isAftersalesOnly
+      ? `${levelLabel(curLevel)}售后退货明细（展示 ${filteredRows.length}/${allRows.length} 个）`
+      : `${levelLabel(curLevel)}销售 × 售后明细（展示 ${filteredRows.length}/${allRows.length} 个）`;
 
   const tableCard = el(
     'div',
@@ -540,7 +704,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
     el(
       'div',
       { className: 'profit-card-head' },
-      el('span', { className: 'profit-card-title' }, `${levelLabel(curLevel)}销售 × 售后明细（展示 ${filteredRows.length}/${allRows.length} 个）`),
+      el('span', { className: 'profit-card-title' }, tableTitle),
       el(
         'div',
         { className: 'profit-sort-row' },
@@ -570,21 +734,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
       el(
         'table',
         { className: 'dash-table profit-table' },
-        el(
-          'thead',
-          null,
-          el(
-            'tr',
-            null,
-            el('th', null, levelLabel(curLevel)),
-            el('th', { className: 'num' }, '有效单 / 占比'),
-            el('th', { className: 'num' }, '有效实付 / 净实收'),
-            el('th', { className: 'num' }, '发货前秒退'),
-            el('th', { className: 'num' }, '发货后真实退货'),
-            el('th', null, '高频退货原因'),
-            el('th', null, '主力热销商品'),
-          ),
-        ),
+        el('thead', null, el('tr', null, ...tableHeaders)),
         el(
           'tbody',
           null,
@@ -594,7 +744,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
                 el(
                   'tr',
                   null,
-                  el('td', { colSpan: 7, className: 'dash-muted', style: { textAlign: 'center', padding: '20px' } }, '当前筛选条件下无匹配地区'),
+                  el('td', { colSpan: tableHeaders.length, className: 'dash-muted', style: { textAlign: 'center', padding: '20px' } }, '当前筛选条件下无匹配地区'),
                 ),
               ]),
           unmatchedRow && !curSearch && curQuickFilter === 'all' ? renderTableRow(unmatchedRow, { isUnmatched: true }) : null,
@@ -605,7 +755,7 @@ export function renderRegionAnalyticsTab(ps, callbacks = {}) {
 
   return el(
     'div',
-    { className: 'profit-section-stack', 'data-panel': 'region-analytics' },
+    { className: 'profit-section-stack', 'data-panel': 'region-analytics', 'data-focus': focusMode },
     coverageBanner,
     kpiGrid,
     controlCard,

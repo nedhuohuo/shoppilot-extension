@@ -163,6 +163,7 @@ export const API_ENDPOINTS = Object.freeze({
   kbDocumentRollback: (docId) => `/api/ext/v1/kb/documents/${encodeURIComponent(docId)}/rollback`,
   kbSearch: '/api/ext/v1/kb/search',
   kbAsk: '/api/ext/v1/kb/ask',
+  kbAskStream: '/api/ext/v1/kb/ask/stream',
   products: '/api/ext/v1/products',
   productsMerge: '/api/ext/v1/products/merge',
   productDetail: (coreId) => `/api/ext/v1/products/${encodeURIComponent(coreId)}`,
@@ -207,6 +208,7 @@ export const API_ENDPOINTS = Object.freeze({
   difyBrandDocRemove: (docId) => `/api/ext/v1/dify/brands/docs/${encodeURIComponent(docId)}`,
   difyProductDossier: (coreId) => `/api/ext/v1/dify/products/${encodeURIComponent(coreId)}/dossier`,
   difyChat: '/api/ext/v1/dify/chat',
+  difyChatStream: '/api/ext/v1/dify/chat/stream',
   aiProposals: '/api/ext/v1/ai/proposals',
   aiProposalConfirm: (proposalId) => `/api/ext/v1/ai/proposals/${encodeURIComponent(proposalId)}/confirm`,
   aiChat: '/api/ext/v1/ai/chat',
@@ -223,13 +225,17 @@ export const API_ENDPOINTS = Object.freeze({
   financeRegions: '/api/ext/v1/finance/regions',
   financeImportFile: '/api/ext/v1/finance/import-file',
   financeCosts: '/api/ext/v1/finance/costs',
+  financeCostCatalog: '/api/ext/v1/finance/cost-catalog',
   financeCostDelete: (costKey) => `/api/ext/v1/finance/costs/${encodeURIComponent(costKey)}`,
   financeShopDefaults: '/api/ext/v1/finance/shop-defaults',
   financeShopsMerge: '/api/ext/v1/finance/shops/merge',
   datasourcesCoverage: '/api/ext/v1/datasources/coverage',
   analyticsCompleteness: '/api/ext/v1/analytics/completeness',
   analyticsChat: '/api/ext/v1/analytics/chat',
+  analyticsChatStream: '/api/ext/v1/analytics/chat/stream',
 });
+
+export const CHAT_STREAM_PORT = 'shoppilot-chat-stream';
 
 export const MSG = Object.freeze({
   // 基础与配置
@@ -394,6 +400,7 @@ export const MSG = Object.freeze({
   FINANCE_REGIONS: 'ext.finance.regions',
   FINANCE_IMPORT_FILE: 'ext.finance.import_file',
   FINANCE_COSTS_LIST: 'ext.finance.costs.list',
+  FINANCE_COST_CATALOG: 'ext.finance.cost_catalog',
   FINANCE_COST_SAVE: 'ext.finance.cost.save',
   FINANCE_COST_DELETE: 'ext.finance.cost.delete',
   FINANCE_SHOP_DEFAULTS_SAVE: 'ext.finance.shop_defaults.save',

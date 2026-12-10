@@ -11,6 +11,7 @@
 import {
   API_BASE_URL,
   APP_NAME,
+  CHAT_STREAM_PORT,
   DEFAULT_BRIDGE_URL,
   FEATURE_KEYS,
   GLOBAL_KB_PARTITION_ID,
@@ -787,9 +788,124 @@ async function loadProfitData() {
   if (seq !== profitLoadSeq) return;
   ps.loading = false;
   render();
-  if (ps.tab === 'region' && ps.shopKey) {
+  if (isRegionSubViewActive(ps) && ps.shopKey) {
     void loadRegionData();
   }
+  if (ps.tab === 'costs' && (ps.costCatalogShopKey || ps.shopKey)) {
+    void loadCostCatalog(ps.costCatalogShopKey || ps.shopKey, { preserveSelection: true });
+  }
+}
+
+function isRegionSubViewActive(ps) {
+  return (
+    ps.tab === 'region' ||
+    (ps.tab === 'sales' && ps.salesSubTab === 'region') ||
+    (ps.tab === 'aftersales' && ps.aftersalesSubTab === 'region')
+  );
+}
+
+let costCatalogLoadSeq = 0;
+
+function syncCostFormPricesFromSkus(ps, item, selectedKeys, { onlyWhenEmpty = false } = {}) {
+  if (!item) return;
+  if (onlyWhenEmpty && String(ps.costForm?.unit_cost ?? '').trim() !== '') return;
+  const keySet = new Set(selectedKeys || []);
+  const matched = (item.skus || []).filter((sk) => keySet.has(sk.cost_key));
+  if (matched.length === 1 && matched[0].current_cost) {
+    const cc = matched[0].current_cost;
+    ps.costForm = {
+      ...ps.costForm,
+      unit_cost: cc.unit_cost ?? '',
+      shipping_cost: cc.shipping_cost ?? '',
+      platform_fee_rate: cc.platform_fee_rate ?? '',
+    };
+    return;
+  }
+  if (!onlyWhenEmpty) {
+    ps.costForm = {
+      ...ps.costForm,
+      unit_cost: '',
+      shipping_cost: '',
+      platform_fee_rate: '',
+    };
+  }
+}
+
+function selectCatalogTarget(ps, { preferredItemId = '', preferredCostKey = '', preserveSelection = false } = {}) {
+  const items = ps.costCatalog?.items || [];
+  if (!items.length) {
+    ps.costSelectedItemId = '';
+    ps.costSelectedSkuKeys = [];
+    return false;
+  }
+  let targetItem = null;
+  if (preferredItemId) {
+    targetItem = items.find((it) => it.item_id === preferredItemId) || null;
+  }
+  if (!targetItem && preferredCostKey) {
+    targetItem = items.find((it) => (it.skus || []).some((sk) => sk.cost_key === preferredCostKey)) || null;
+  }
+  if (!targetItem && preserveSelection && ps.costSelectedItemId) {
+    targetItem = items.find((it) => it.item_id === ps.costSelectedItemId) || null;
+  }
+  const exactMatched = Boolean(targetItem && (preferredItemId || preferredCostKey));
+  if (!targetItem) {
+    targetItem = items[0];
+  }
+  ps.costSelectedItemId = targetItem.item_id;
+  const skus = targetItem.skus || [];
+  const validSet = new Set(skus.map((sk) => sk.cost_key));
+
+  if (preferredCostKey && validSet.has(preferredCostKey)) {
+    ps.costSelectedSkuKeys = [preferredCostKey];
+    syncCostFormPricesFromSkus(ps, targetItem, ps.costSelectedSkuKeys, { onlyWhenEmpty: false });
+  } else if (preserveSelection) {
+    const kept = (ps.costSelectedSkuKeys || []).filter((k) => validSet.has(k));
+    if (kept.length) {
+      ps.costSelectedSkuKeys = kept;
+    } else {
+      const missingKeys = skus.filter((sk) => !sk.configured).map((sk) => sk.cost_key);
+      ps.costSelectedSkuKeys = missingKeys.length ? missingKeys : skus.slice(0, 1).map((sk) => sk.cost_key);
+    }
+  } else {
+    const missingKeys = skus.filter((sk) => !sk.configured).map((sk) => sk.cost_key);
+    ps.costSelectedSkuKeys = missingKeys.length ? missingKeys : skus.slice(0, 1).map((sk) => sk.cost_key);
+    syncCostFormPricesFromSkus(ps, targetItem, ps.costSelectedSkuKeys, { onlyWhenEmpty: false });
+  }
+  return exactMatched;
+}
+
+async function loadCostCatalog(shopKey, { preferredItemId = '', preferredCostKey = '', preserveSelection = false } = {}) {
+  const ps = state.profit;
+  const targetShopKey = shopKey || ps.costCatalogShopKey || ps.shopKey || ps.overview?.shops?.[0]?.shop_key || '';
+  ps.costCatalogShopKey = targetShopKey;
+  if (!targetShopKey) {
+    ps.costCatalog = null;
+    ps.costCatalogLoading = false;
+    ps.costCatalogError = '';
+    ps.costSelectedItemId = '';
+    ps.costSelectedSkuKeys = [];
+    render();
+    return false;
+  }
+  const seq = ++costCatalogLoadSeq;
+  ps.costCatalogLoading = true;
+  ps.costCatalogError = '';
+  render();
+  const res = await sendSw(MSG.FINANCE_COST_CATALOG, { shop_key: targetShopKey });
+  if (seq !== costCatalogLoadSeq) return false;
+  ps.costCatalogLoading = false;
+  let matched = false;
+  if (res.ok) {
+    ps.costCatalog = res.data;
+    ps.costCatalogError = '';
+    matched = selectCatalogTarget(ps, { preferredItemId, preferredCostKey, preserveSelection });
+  } else {
+    ps.costCatalog = null;
+    ps.costCatalogError = `加载店铺商品与 SKU 目录失败：${res.error || '未知错误'}`;
+  }
+  render();
+  return matched;
 }
 
 let regionLoadSeq = 0;
@@ -969,6 +1085,61 @@ async function loadAnalyticsContext({ forceRefreshOverview = false } = {}) {
   }
 }
 
+function streamChatViaPort(channel, payload, { onEvent } = {}) {
+  return new Promise((resolve, reject) => {
+    if (typeof chrome === 'undefined' || typeof chrome.runtime?.connect !== 'function') {
+      reject(new Error('STREAM_PORT_UNAVAILABLE'));
+      return;
+    }
+    const port = chrome.runtime.connect({ name: CHAT_STREAM_PORT });
+    let settled = false;
+    let lastDone = null;
+    const finishOk = (val) => {
+      if (settled) return;
+      settled = true;
+      try {
+        port.disconnect();
+      } catch {
+        // ignore
+      }
+      resolve(val);
+    };
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      try {
+        port.disconnect();
+      } catch {
+        // ignore
+      }
+      reject(err instanceof Error ? err : new Error(String(err || '流式请求失败')));
+    };
+
+    port.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'error') {
+        finishErr(new Error(msg.message || '流式请求失败'));
+        return;
+      }
+      if (msg.type === 'stream_closed') {
+        finishOk(lastDone || {});
+        return;
+      }
+      onEvent?.(msg);
+      if (msg.type === 'done') {
+        lastDone = msg;
+        finishOk(msg);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      if (!settled) {
+        finishOk(lastDone || {});
+      }
+    });
+    port.postMessage({ channel, payload });
+  });
+}
+
 async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
   const ana = state.analytics;
   const q = String(questionText ?? ana.draft ?? '').trim();
@@ -980,8 +1151,8 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
   ana.messages.push({ role: 'user', text: q, scene: activeScene, sceneLabel: sceneObj?.label || activeScene });
   ana.draft = '';
   ana.sending = true;
+  ana.streamStatus = '正在连接经营分析…';
   ana.error = '';
-  render();
 
   const history = ana.conversationKey
     ? ana.messages
@@ -990,7 +1161,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
         .map((m) => ({ role: m.role, content: m.role === 'user' ? m.text : m.answer_md || m.text || '' }))
     : [];
 
-  const res = await sendSw(MSG.ANALYTICS_CHAT, {
+  const reqPayload = {
     shop_key: ana.shopKey,
     question: q,
     scene: activeScene,
@@ -999,9 +1170,106 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
     ...(ana.endDate ? { end: ana.endDate } : {}),
     ...(ana.conversationKey ? { conversation_key: ana.conversationKey } : {}),
     history,
-  });
+  };
+
+  // 优先走 SSE 流式端口，不可用或老后端 404 时平滑回退原有非流式接口
+  if (typeof chrome !== 'undefined' && typeof chrome.runtime?.connect === 'function') {
+    const streamMsg = {
+      role: 'assistant',
+      answer_md: '',
+      completeness: null,
+      citations: [],
+      tool_traces: [],
+      violations: [],
+      range: null,
+      range_source: 'page',
+      engine: 'dify',
+      data_version: '',
+      streaming: true,
+      streamStatus: '正在连接经营分析…',
+    };
+    ana.messages.push(streamMsg);
+    render();
+
+    let receivedAny = false;
+    try {
+      await streamChatViaPort('analytics', reqPayload, {
+        onEvent: (ev) => {
+          if (seq !== analyticsChatSeq) return;
+          receivedAny = true;
+          if (ev.type === 'meta') {
+            if (ev.completeness) ana.completeness = ev.completeness;
+            if (ev.range) streamMsg.range = ev.range;
+            if (ev.range_source) streamMsg.range_source = ev.range_source;
+            if (ev.data_version) {
+              ana.dataVersion = ev.data_version;
+              streamMsg.data_version = ev.data_version;
+            }
+            render();
+          } else if (ev.type === 'status') {
+            ana.streamStatus = ev.label || '分析中…';
+            streamMsg.streamStatus = ana.streamStatus;
+            render();
+          } else if (ev.type === 'tool_trace') {
+            streamMsg.tool_traces.push(ev);
+            render();
+          } else if (ev.type === 'delta') {
+            streamMsg.answer_md += String(ev.text || '');
+            streamMsg.streamStatus = '流式生成中…';
+            render();
+          } else if (ev.type === 'replace') {
+            streamMsg.answer_md = String(ev.text || '');
+            render();
+          } else if (ev.type === 'done') {
+            if (ev.conversation_key) ana.conversationKey = ev.conversation_key;
+            if (ev.data_version) ana.dataVersion = ev.data_version;
+            if (ev.completeness) ana.completeness = ev.completeness;
+            streamMsg.answer_md = ev.answer_md || streamMsg.answer_md;
+            streamMsg.completeness = ev.completeness || streamMsg.completeness;
+            streamMsg.citations = ev.citations || [];
+            if (Array.isArray(ev.tool_traces) && ev.tool_traces.length) {
+              streamMsg.tool_traces = ev.tool_traces;
+            }
+            streamMsg.violations = ev.violations || [];
+            streamMsg.range = ev.range || streamMsg.range;
+            streamMsg.range_source = ev.range_source || streamMsg.range_source;
+            streamMsg.engine = ev.engine || streamMsg.engine;
+            streamMsg.data_version = ev.data_version || streamMsg.data_version;
+            streamMsg.streaming = false;
+            streamMsg.streamStatus = '';
+            render();
+          }
+        },
+      });
+      if (seq !== analyticsChatSeq) return;
+      streamMsg.streaming = false;
+      streamMsg.streamStatus = '';
+      ana.sending = false;
+      ana.streamStatus = '';
+      render();
+      return;
+    } catch (streamErr) {
+      if (seq !== analyticsChatSeq) return;
+      if (receivedAny) {
+        streamMsg.streaming = false;
+        streamMsg.streamStatus = '';
+        ana.sending = false;
+        ana.streamStatus = '';
+        ana.error = `分析流中断：${streamErr?.message || '未知错误'}`;
+        render();
+        return;
+      }
+      // 未收到任何数据（如旧版服务端未支持 /stream）：移除占位消息，平滑回退非流式接口
+      const idx = ana.messages.indexOf(streamMsg);
+      if (idx >= 0) ana.messages.splice(idx, 1);
+    }
+  }
+
+  render();
+  const res = await sendSw(MSG.ANALYTICS_CHAT, reqPayload);
   if (seq !== analyticsChatSeq) return;
   ana.sending = false;
+  ana.streamStatus = '';
   if (!res.ok) {
     ana.error = `分析请求失败：${res.error || '未知错误'}`;
     render();
@@ -1016,6 +1284,7 @@ async function sendAnalyticsQuestion(questionText, sceneOverride = null) {
     answer_md: data.answer_md || '',
     completeness: data.completeness || null,
     citations: data.citations || [],
+    tool_traces: data.tool_traces || [],
     violations: data.violations || [],
     range: data.range || null,
     range_source: data.range_source || 'page',
@@ -1031,6 +1300,9 @@ function handleFixAnalyticsGap(gap) {
     state.profit.tab = 'costs';
     if (state.view === 'profit') render();
     else navigateTo('#profit');
+    if (state.profit.costCatalogShopKey || state.profit.shopKey) {
+      void loadCostCatalog(state.profit.costCatalogShopKey || state.profit.shopKey, { preserveSelection: true });
+    }
     return;
   }
   if (srcId) {
@@ -1060,10 +1332,41 @@ function renderProfitView() {
       onTabChange: (tab) => {
         ps.tab = tab;
         ps.notice = null;
+        if (tab === 'sales' && ps.salesSubTab === 'region') {
+          ps.regionSortBy = 'effective_gmv';
+          ps.regionQuickFilter = 'all';
+        } else if (tab === 'aftersales' && ps.aftersalesSubTab === 'region') {
+          ps.regionSortBy = 'post_ship_return_rate';
+        }
         render();
-        if (tab === 'region' && ps.shopKey) {
+        if (isRegionSubViewActive(ps) && ps.shopKey && !ps.regionData) {
           void loadRegionData();
         }
+        if (tab === 'costs' && (ps.costCatalogShopKey || ps.shopKey)) {
+          void loadCostCatalog(ps.costCatalogShopKey || ps.shopKey, { preserveSelection: true });
+        }
+      },
+      onSubTabChange: (parentTab, subKey) => {
+        if (parentTab === 'sales') {
+          ps.salesSubTab = subKey;
+          if (subKey === 'region') {
+            ps.regionSortBy = 'effective_gmv';
+            ps.regionQuickFilter = 'all';
+          }
+        } else if (parentTab === 'aftersales') {
+          ps.aftersalesSubTab = subKey;
+          if (subKey === 'region') {
+            ps.regionSortBy = 'post_ship_return_rate';
+          }
+        }
+        render();
+        if (isRegionSubViewActive(ps) && ps.shopKey && !ps.regionData) {
+          void loadRegionData();
+        }
+      },
+      onAftersalesLocalChange: (patch) => {
+        Object.assign(ps, patch || {});
+        render();
       },
       onRegionQueryChange: (patch) => {
         Object.assign(ps, patch || {});
@@ -1109,6 +1412,11 @@ function renderProfitView() {
           if ('shopKey' in patch) {
             ps.startDate = '';
             ps.endDate = '';
+            ps.costCatalogShopKey = patch.shopKey || '';
+            ps.costCatalog = null;
+            ps.costSelectedItemId = '';
+            ps.costSelectedSkuKeys = [];
+            ps.costItemSearch = '';
           }
         }
         void loadProfitData();
@@ -1142,6 +1450,7 @@ function renderProfitView() {
         ps.mergeTargetKey = '';
         ps.shopKey = target.shop_key || targetKey;
         if (ps.importShopKey === sourceKey) ps.importShopKey = ps.shopKey;
+        if (ps.costCatalogShopKey === sourceKey) ps.costCatalogShopKey = ps.shopKey;
         ps.startDate = '';
         ps.endDate = '';
         ps.defaultsDraft = null;
@@ -1261,6 +1570,7 @@ function renderProfitView() {
       },
       onQuickEditCost: (item) => {
         const sku = item.sku_codes?.length === 1 ? item.sku_codes[0] : '';
+        const targetCostKey = sku ? `sku:${sku}` : item.primary_cost_key || '';
         const existing = (ps.costs || []).find(
           (c) => (sku && c.cost_key === `sku:${sku}`) || c.cost_key === item.primary_cost_key,
         );
@@ -1274,7 +1584,7 @@ function renderProfitView() {
               return_loss_rate: existing.return_loss_rate ?? '',
             }
           : {
-              cost_key: item.primary_cost_key || '',
+              cost_key: targetCostKey,
               platform: ps.analysis?.platform || 'pdd',
               item_id: sku ? '' : item.item_id,
               sku_code: sku,
@@ -1286,11 +1596,19 @@ function renderProfitView() {
               return_loss_rate: '',
               note: '',
             };
+        ps.costManualMode = false;
+        ps.costCatalogShopKey = ps.shopKey || ps.costCatalogShopKey;
         ps.tab = 'costs';
         ps.notice = null;
         render();
+        if (ps.costCatalogShopKey) {
+          void loadCostCatalog(ps.costCatalogShopKey, {
+            preferredItemId: item.item_id || '',
+            preferredCostKey: targetCostKey,
+          });
+        }
       },
-      onPickMissingCost: (m) => {
+      onPickMissingCost: async (m) => {
         ps.costForm = {
           cost_key: m.cost_key || '',
           platform: m.platform || 'pdd',
@@ -1304,9 +1622,27 @@ function renderProfitView() {
           return_loss_rate: '',
           note: '',
         };
-        render();
+        const targetShop = ps.shopKey || ps.costCatalogShopKey;
+        if (ps.costCatalog && ps.costCatalog.shop?.shop_key === targetShop) {
+          const matched = selectCatalogTarget(ps, {
+            preferredItemId: m.item_id || '',
+            preferredCostKey: m.cost_key || '',
+          });
+          ps.costManualMode = !matched;
+          render();
+          return;
+        }
+        ps.costManualMode = false;
+        const matched = await loadCostCatalog(targetShop, {
+          preferredItemId: m.item_id || '',
+          preferredCostKey: m.cost_key || '',
+        });
+        if (!matched) {
+          ps.costManualMode = true;
+          render();
+        }
       },
-      onEditExistingCost: (c) => {
+      onEditExistingCost: async (c) => {
         ps.costForm = {
           ...c,
           platform: c.platform || ps.analysis?.platform || 'pdd',
@@ -1315,23 +1651,126 @@ function renderProfitView() {
           return_shipping_cost: c.return_shipping_cost ?? '',
           return_loss_rate: c.return_loss_rate ?? '',
         };
+        const targetShop = ps.costCatalogShopKey || ps.shopKey;
+        if (ps.costCatalog && ps.costCatalog.shop?.shop_key === targetShop) {
+          const matched = selectCatalogTarget(ps, {
+            preferredItemId: c.item_id || '',
+            preferredCostKey: c.cost_key || '',
+          });
+          ps.costManualMode = !matched;
+          render();
+          return;
+        }
+        if (targetShop) {
+          const matched = await loadCostCatalog(targetShop, {
+            preferredItemId: c.item_id || '',
+            preferredCostKey: c.cost_key || '',
+          });
+          ps.costManualMode = !matched;
+          render();
+          return;
+        }
+        ps.costManualMode = true;
         render();
+      },
+      onCostCatalogShopChange: (shopKey) => {
+        ps.costCatalogShopKey = shopKey || '';
+        ps.costSelectedItemId = '';
+        ps.costSelectedSkuKeys = [];
+        ps.costItemSearch = '';
+        void loadCostCatalog(ps.costCatalogShopKey);
+      },
+      onCostItemSearchChange: (q) => {
+        ps.costItemSearch = String(q || '');
+      },
+      onCostItemSelect: (itemId) => {
+        const items = ps.costCatalog?.items || [];
+        const item = items.find((it) => it.item_id === itemId);
+        if (!item) return;
+        ps.costSelectedItemId = item.item_id;
+        const skus = item.skus || [];
+        const missingKeys = skus.filter((sk) => !sk.configured).map((sk) => sk.cost_key);
+        ps.costSelectedSkuKeys = missingKeys.length ? missingKeys : skus.slice(0, 1).map((sk) => sk.cost_key);
+        syncCostFormPricesFromSkus(ps, item, ps.costSelectedSkuKeys, { onlyWhenEmpty: false });
+        render();
+      },
+      onCostSkuToggle: (costKey) => {
+        const cur = new Set(ps.costSelectedSkuKeys || []);
+        if (cur.has(costKey)) cur.delete(costKey);
+        else cur.add(costKey);
+        ps.costSelectedSkuKeys = [...cur];
+        const item = (ps.costCatalog?.items || []).find((it) => it.item_id === ps.costSelectedItemId);
+        syncCostFormPricesFromSkus(ps, item, ps.costSelectedSkuKeys, { onlyWhenEmpty: true });
+        render();
+      },
+      onCostSkuSelectBatch: (keys) => {
+        ps.costSelectedSkuKeys = [...new Set(keys || [])];
+        const item = (ps.costCatalog?.items || []).find((it) => it.item_id === ps.costSelectedItemId);
+        syncCostFormPricesFromSkus(ps, item, ps.costSelectedSkuKeys, { onlyWhenEmpty: true });
+        render();
+      },
+      onCostManualModeToggle: () => {
+        ps.costManualMode = !ps.costManualMode;
+        render();
+        if (!ps.costManualMode && !ps.costCatalog && (ps.costCatalogShopKey || ps.shopKey)) {
+          void loadCostCatalog(ps.costCatalogShopKey || ps.shopKey, { preserveSelection: true });
+        }
       },
       onCostFormChange: (patch) => {
         ps.costForm = { ...ps.costForm, ...patch };
       },
       onSaveCost: async () => {
+        let payload = ps.costForm;
+        let batchCount = 1;
+        if (!ps.costManualMode) {
+          const item = (ps.costCatalog?.items || []).find((it) => it.item_id === ps.costSelectedItemId);
+          const selectedSet = new Set(ps.costSelectedSkuKeys || []);
+          const selectedSkus = (item?.skus || []).filter((sk) => selectedSet.has(sk.cost_key));
+          if (!item || !selectedSkus.length) {
+            ps.notice = { tone: 'err', text: '请先选择店铺、商品并勾选至少 1 个 SKU' };
+            render();
+            return;
+          }
+          if (String(ps.costForm?.unit_cost ?? '').trim() === '') {
+            ps.notice = { tone: 'err', text: '请填写单件采购成本（元）' };
+            render();
+            return;
+          }
+          batchCount = selectedSkus.length;
+          payload = {
+            items: selectedSkus.map((sk) => ({
+              cost_key: sk.cost_key,
+              platform: item.platform || ps.costCatalog?.platform || ps.analysis?.platform || 'pdd',
+              item_id: sk.is_item_level ? item.item_id : '',
+              sku_code: sk.sku_code || '',
+              label:
+                sk.sku_spec && sk.sku_spec !== item.item_name
+                  ? `${item.item_name} (${sk.sku_spec})`
+                  : item.item_name || sk.sku_code || item.item_id,
+              unit_cost: ps.costForm.unit_cost,
+              shipping_cost: ps.costForm.shipping_cost,
+              platform_fee_rate: ps.costForm.platform_fee_rate,
+            })),
+          };
+        }
         ps.costSaving = true;
         ps.notice = null;
         render();
-        const res = await sendSw(MSG.FINANCE_COST_SAVE, ps.costForm);
+        const res = await sendSw(MSG.FINANCE_COST_SAVE, payload);
         ps.costSaving = false;
         if (!res.ok) {
           ps.notice = { tone: 'err', text: `保存成本失败：${res.error || '未知错误'}` };
           render();
           return;
         }
-        ps.notice = { tone: 'ok', text: `已保存成本配置：${res.data?.cost_key}` };
+        const savedCount = Number(res.data?.saved_count || batchCount || 1);
+        ps.notice = {
+          tone: 'ok',
+          text:
+            savedCount > 1
+              ? `已批量保存 ${savedCount} 个 SKU 的采购成本与运费，利润已自动重算`
+              : `已保存成本配置：${res.data?.items?.[0]?.cost_key || res.data?.cost_key || ''}`,
+        };
         await loadProfitData();
       },
       onDeleteCost: async (costKey) => {
@@ -4350,6 +4789,10 @@ function renderAiChatView() {
       ? renderDifyChatPanel({
           chatStore: state.difyChat,
           onAskDify: (payload) => swOrThrow(MSG.DIFY_CHAT, payload),
+          onAskDifyStream:
+            typeof chrome !== 'undefined' && typeof chrome.runtime?.connect === 'function'
+              ? (payload, handlers) => streamChatViaPort('dify', payload, handlers)
+              : null,
           onOpenAiSettings: () => navigateTo('#ai'),
           mediaBaseUrl: state.bridgeSettings?.bridgeUrl || DEFAULT_BRIDGE_URL,
         })
