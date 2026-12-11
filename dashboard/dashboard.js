@@ -3901,6 +3901,15 @@ function renderProductDetailView() {
         await loadCurrentProduct();
         return created;
       },
+      onAdaptVideo: async ({ asset_id, targets }) => {
+        const res = await swOrThrow(MSG.PRODUCT_ASSET_ADAPT_VIDEO, {
+          core_id: coreId,
+          asset_id,
+          targets,
+        });
+        await loadCurrentProduct();
+        return res;
+      },
       onSaveSkus: async (nextSkus) => {
         const updated = await swOrThrow(MSG.PRODUCT_CORE_PATCH, { core_id: coreId, skus: nextSkus });
         await loadCurrentProduct();

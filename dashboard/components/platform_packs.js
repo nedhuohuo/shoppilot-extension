@@ -42,7 +42,7 @@ import {
   renderBrandBadge,
 } from './brand_select.js';
 
-const UPLOAD_ROLE_SET = new Set(['main', 'sku', 'detail', 'video', 'supplement']);
+const UPLOAD_ROLE_SET = new Set(['main', 'sku', 'detail', 'video', 'video_explain', 'supplement']);
 
 /**
  * 统计淘宝图片空间与视频空间的分仓就绪数（单一前端口径，supplement 按 MIME/扩展名自动分仓）。
@@ -1427,6 +1427,7 @@ export function renderPlatformPacks({
     const main3x4 = sortByPosition(activeAssets.filter((a) => a.role === 'main_3x4'));
     const skuAssets = sortByPosition(activeAssets.filter((a) => a.role === 'sku'));
     const videoAssets = sortByPosition(activeAssets.filter((a) => a.role === 'video'));
+    const videoExplainAssets = sortByPosition(activeAssets.filter((a) => a.role === 'video_explain'));
 
     const skuImgBySpec = new Map();
     for (const a of skuAssets) {
@@ -2123,7 +2124,7 @@ export function renderPlatformPacks({
               editable ? skuStatusEl : null,
             ),
       ),
-      // SKU 下方独立视频区域（支持直接播放与全屏灯箱播放）
+      // SKU 下方独立视频区域（拼多多支持双槽位：商品视频 + 商品讲解视频 9:16）
       el(
         'div',
         { className: 'packs-video-block', dataset: { block: 'video_area' } },
@@ -2131,7 +2132,13 @@ export function renderPlatformPacks({
           'div',
           { className: 'packs-media-head' },
           el('strong', null, `商品视频 (${videoAssets.length})`),
-          el('span', { className: 'dash-muted', style: { fontSize: '12px' } }, '按本地库实有视频映射，支持直接播放与放大播放'),
+          el(
+            'span',
+            { className: 'dash-muted', style: { fontSize: '12px' } },
+            isPdd
+              ? '轮播首位 · 时长 ≤60秒 · 比例 1:1 / 16:9 / 3:4（支持播放、下载与放大播放）'
+              : '按本地库实有视频映射，支持直接播放与放大播放',
+          ),
         ),
         videoAssets.length === 0
           ? el(
@@ -2159,6 +2166,8 @@ export function renderPlatformPacks({
                   Number(asset.size_bytes) > 0
                     ? `${(Number(asset.size_bytes) / (1024 * 1024)).toFixed(2)} MB`
                     : '';
+                const vcomp = asset.video_compliance || null;
+                const pddMainOk = vcomp?.probed ? Boolean(vcomp.pdd_main?.ok) : null;
                 const videoEl = el('video', {
                   ...(url ? { src: url } : {}),
                   controls: true,
@@ -2184,6 +2193,13 @@ export function renderPlatformPacks({
                       { className: 'packs-video-name' },
                       el('span', { className: 'dash-mono' }, `#${idx + 1}`),
                       el('span', { className: 'packs-video-fn', title: asset.filename || '' }, asset.filename || '商品视频'),
+                      isPdd && pddMainOk !== null
+                        ? el(
+                            'span',
+                            { className: `dash-tag ${pddMainOk ? 'tag-ok' : 'tag-warn'}` },
+                            pddMainOk ? '合规 ✓' : `⚠ ${vcomp?.pdd_main?.issues?.[0] || '需适配'}`,
+                          )
+                        : null,
                       sizeMb ? el('span', { className: 'dash-muted dash-mono' }, sizeMb) : null,
                     ),
                     el(
@@ -2235,6 +2251,132 @@ export function renderPlatformPacks({
               }),
             ),
       ),
+      isPdd
+        ? el(
+            'div',
+            { className: 'packs-video-block', dataset: { block: 'video_explain_area' } },
+            el(
+              'div',
+              { className: 'packs-media-head' },
+              el('strong', null, `商品讲解视频 (${videoExplainAssets.length})`),
+              el(
+                'span',
+                { className: 'dash-muted', style: { fontSize: '12px' } },
+                '拼多多享流量位 · 时长 10秒~5分钟 · 严格 9:16 竖屏（可在素材库一键由主图视频衍生）',
+              ),
+            ),
+            videoExplainAssets.length === 0
+              ? el(
+                  'div',
+                  { className: 'packs-video-empty' },
+                  el('span', { className: 'dash-muted' }, '尚未配置 9:16 商品讲解视频（可去素材库对任意视频点「适配模板」一键生成）。'),
+                  editable && onOpenDam
+                    ? el(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dash-btn dash-btn-sm',
+                          onClick: () => onOpenDam(),
+                        },
+                        '去素材库一键生成讲解视频 →',
+                      )
+                    : null,
+                )
+              : el(
+                  'div',
+                  { className: 'packs-video-grid' },
+                  ...videoExplainAssets.map((asset, idx) => {
+                    const url = getAssetPreviewUrl(asset, resolveMediaUrl);
+                    const sizeMb =
+                      Number(asset.size_bytes) > 0
+                        ? `${(Number(asset.size_bytes) / (1024 * 1024)).toFixed(2)} MB`
+                        : '';
+                    const vcomp = asset.video_compliance || null;
+                    const explainOk = vcomp?.probed ? Boolean(vcomp.pdd_explain?.ok) : null;
+                    const videoEl = el('video', {
+                      ...(url ? { src: url } : {}),
+                      controls: true,
+                      playsinline: true,
+                      preload: 'metadata',
+                      className: 'packs-video-player',
+                    });
+                    attachLocalMediaFallback(videoEl, {
+                      url,
+                      sha256: asset.sha256 || '',
+                      loadLocalMediaUrl,
+                    });
+                    const explainLbItems = toLightboxItems(videoExplainAssets, '商品讲解视频');
+                    return el(
+                      'div',
+                      { className: 'packs-video-card' },
+                      videoEl,
+                      el(
+                        'div',
+                        { className: 'packs-video-meta' },
+                        el(
+                          'div',
+                          { className: 'packs-video-name' },
+                          el('span', { className: 'dash-mono' }, `#${idx + 1}`),
+                          el('span', { className: 'packs-video-fn', title: asset.filename || '' }, asset.filename || '商品讲解视频'),
+                          explainOk !== null
+                            ? el(
+                                'span',
+                                { className: `dash-tag ${explainOk ? 'tag-ok' : 'tag-warn'}` },
+                                explainOk ? '9:16 合规 ✓' : `⚠ ${vcomp?.pdd_explain?.issues?.[0] || '需适配'}`,
+                              )
+                            : null,
+                          sizeMb ? el('span', { className: 'dash-muted dash-mono' }, sizeMb) : null,
+                        ),
+                        el(
+                          'div',
+                          { className: 'packs-video-actions' },
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm packs-video-dl-btn',
+                              title: `下载讲解视频 ${asset.filename || ''}`,
+                              onClick: async (e) => {
+                                const btn = e?.currentTarget;
+                                if (btn) btn.disabled = true;
+                                try {
+                                  await downloadMediaAsset({
+                                    filename: asset.filename || `商品讲解视频_${idx + 1}.mp4`,
+                                    sha256: asset.sha256 || '',
+                                    url,
+                                    type: 'video',
+                                    loadLocalMediaUrl,
+                                    getCachedUrl: getCachedLocalMediaUrl,
+                                  });
+                                } finally {
+                                  if (btn) btn.disabled = false;
+                                }
+                              },
+                            },
+                            svgIcon('download', { size: 13 }),
+                            el('span', null, '下载'),
+                          ),
+                          el(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dash-btn dash-btn-sm packs-video-zoom-btn',
+                              onClick: () =>
+                                openMediaLightbox({
+                                  items: explainLbItems,
+                                  startIndex: idx,
+                                  loadLocalMediaUrl,
+                                }),
+                            },
+                            '放大播放',
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+          )
+        : null,
     );
   }
 

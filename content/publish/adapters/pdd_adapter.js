@@ -174,6 +174,11 @@ export const PDD_SELECTORS = Object.freeze({
       '.video-section .open-space-btn',
       '.pdd-video-gallery .upload-from-space',
     ],
+    openExplainVideoPickerBtn: [
+      '[data-testid="open-explain-video-picker"]',
+      '.explain-video-section .open-space-btn',
+      '.pdd-explain-video-gallery .upload-from-space',
+    ],
     pickerModal: [
       '[data-testid="material-picker-modal"]',
       '.pdd-image-space-modal',
@@ -1773,6 +1778,17 @@ function findPddSpacePickerButton(doc, role, fallbackSelectors) {
     return hit?.btn || null;
   }
 
+  if (role === 'video_explain') {
+    const byLabel = tagged.find(({ formLabel }) => /^\*?商品讲解视频$/.test(formLabel));
+    if (byLabel) return byLabel.btn;
+    const hit = tagged.find(
+      ({ ctx, formLabel }) =>
+        !/商详视频|图文详情顶部/.test(`${formLabel} ${ctx}`) &&
+        /商品讲解视频|9:16|5000流量卡|10秒~5分钟/.test(`${formLabel} ${ctx}`),
+    );
+    return hit?.btn || null;
+  }
+
   if (role === 'sku') {
     const hit = tagged.find(({ ctx, formLabel }) => /预览图|规格图|SKU/.test(`${formLabel} ${ctx}`));
     return hit?.btn || null;
@@ -2556,7 +2572,7 @@ function isElementVisible(el) {
 function findPddPopoverSpaceUploadOption(doc, roleKey = '', scopeRoot = null) {
   if (!doc || typeof doc.querySelectorAll !== 'function') return null;
   const patterns =
-    roleKey === 'video'
+    roleKey === 'video' || roleKey === 'video_explain'
       ? [/^视频空间上传$/, /^从视频空间选择$/, /^图片空间上传$/, /^素材空间上传$/]
       : [/^图片空间上传$/, /^从图片空间选择$/, /^素材空间上传$/];
 
@@ -2746,20 +2762,26 @@ async function openPddSpacePickerForRole(doc, roleKey, openBtnSelectors, customT
     return { ok: true };
   }
 
-  // 2. 真实拼多多 Beast 5-194 精准表单容器触发（#basic.carousel_gallery / #basic.carousel_video）：
+  // 2. 真实拼多多 Beast 5-194 精准表单容器触发（#basic.carousel_gallery / #basic.carousel_video / 商品讲解视频）：
   //    一旦命中区块容器，在此分支完整处理并返回，绝不穿透到 Step 4 造成二次点击！
-  if (roleKey === 'main' || roleKey === 'video') {
-    const containerId = roleKey === 'main' ? 'basic.carousel_gallery' : 'basic.carousel_video';
-    const section =
-      (typeof doc.getElementById === 'function' ? doc.getElementById(containerId) : null) ||
-      Array.from(doc.querySelectorAll?.('[id]') || []).find((n) => n.id === containerId) ||
-      null;
+  if (roleKey === 'main' || roleKey === 'video' || roleKey === 'video_explain') {
+    let section = null;
+    if (roleKey === 'video_explain') {
+      section = findPddExplainVideoSection(doc);
+    } else {
+      const containerId = roleKey === 'main' ? 'basic.carousel_gallery' : 'basic.carousel_video';
+      section =
+        (typeof doc.getElementById === 'function' ? doc.getElementById(containerId) : null) ||
+        Array.from(doc.querySelectorAll?.('[id]') || []).find((n) => n.id === containerId) ||
+        null;
+    }
+    const isVideoRole = roleKey === 'video' || roleKey === 'video_explain';
     if (section) {
       const findVisibleDirectSpaceBtn = () =>
         Array.from(section.querySelectorAll?.('button, [role="button"]') || []).find((b) => {
           if (isInsideExtensionBar(b) || b.disabled || !isElementVisible(b)) return false;
           const t = String(b.textContent || '').replace(/\s+/g, '').trim();
-          return roleKey === 'video'
+          return isVideoRole
             ? /^视频空间上传$|^从视频空间选择$|^图片空间上传$|^素材空间上传$|^从素材空间选择$/.test(t)
             : /^图片空间上传$|^从图片空间选择$/.test(t);
         }) || null;
@@ -2891,6 +2913,40 @@ function countPddDetailImages(doc) {
   }
   const adjustedTextCount = textCount > 0 ? Math.max(0, textCount - textOnlyCardCount) : 0;
   return Math.max(thumbCount, adjustedTextCount);
+}
+
+function findPddExplainVideoSection(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return null;
+  for (const id of ['basic.explain_video', 'basic.video_explain', 'basic.goods_explain_video', 'basic.short_video']) {
+    const hit = getElementByExactId(doc, id);
+    if (hit) return hit;
+  }
+  const labels = Array.from(doc.querySelectorAll('[class*="Form_itemLabel"], [class*="form-item-label"], label, div') || []);
+  for (const lbl of labels) {
+    if (isInsideExtensionBar(lbl)) continue;
+    const txt = String(lbl.textContent || '').replace(/\s+/g, '').trim();
+    if (txt !== '商品讲解视频' && txt !== '*商品讲解视频') continue;
+    let cur = lbl.parentElement;
+    for (let depth = 0; depth < 6 && cur; depth += 1) {
+      const bodyTxt = String(cur.textContent || '');
+      if (bodyTxt.length <= 800 && /9:16|10秒~5分钟|5000流量卡|上传视频/.test(bodyTxt)) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+  }
+  return null;
+}
+
+function countPddExplainVideoItems(doc) {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return 0;
+  const section = findPddExplainVideoSection(doc);
+  if (!section) return 0;
+  const containers = Array.from(
+    section.querySelectorAll?.('[class*="MaterialModalButton_v2_imgContainer"], [class*="video-preview"], [data-testid="explain-video-thumb"]') || [],
+  );
+  const videos = Array.from(section.querySelectorAll?.('video[src]') || []);
+  return containers.length > 0 ? containers.length : videos.length;
 }
 
 function countPddVideoItems(doc) {
@@ -3326,6 +3382,7 @@ export class PddAdapter extends BasePlatformAdapter {
       const hasVideo = effectiveSpecs.some(
         (s) =>
           s.role === 'video' ||
+          s.role === 'video_explain' ||
           Boolean(s.isVideo) ||
           String(s.contentType || '').toLowerCase().startsWith('video/') ||
           /\.(mp4|mov|webm|m4v|avi)$/i.test(String(s.filename || '')),
@@ -4576,7 +4633,7 @@ export class PddAdapter extends BasePlatformAdapter {
               // 仅在无层级的扁平目录列表（或拼多多单层扁平视频空间）中允许回退按唯一末级目录名精确匹配
               const canFallbackFlatLeaf =
                 (!treeNow.hasHierarchy && !hasAnyExpand) ||
-                (roleKey === 'video' && treeNow.maxDepth <= 1 && !hasNonRootExpand);
+                ((roleKey === 'video' || roleKey === 'video_explain') && treeNow.maxDepth <= 1 && !hasNonRootExpand);
               if (canFallbackFlatLeaf) {
                 matchedViaFlatLeaf = true;
                 resolvedPrefix = [];
@@ -5246,9 +5303,13 @@ export class PddAdapter extends BasePlatformAdapter {
             .map((x) => `${x.filename}（${x.reason}）`)
             .join('、');
           failReason =
-            roleKey === 'video'
-              ? `在「${lastActiveFolder || '当前目录'}」命中 ${detailText}，但被拼多多主图视频弹窗禁用不可选；请确认视频满足 1:1 或 16:9 比例、≥480p、≤60s 且已转码完成后再重传`
-              : `在「${lastActiveFolder || '当前目录'}」命中 ${detailText}，但被拼多多弹窗禁选，请检查素材尺寸/格式后人工补选`;
+            roleKey === 'video_explain'
+              ? `在「${lastActiveFolder || '当前目录'}」命中 ${detailText}，但被拼多多商品讲解视频弹窗禁用不可选；请在素材库用「适配模板」转为 9:16（10秒~5分钟）后重传`
+              : roleKey === 'video'
+                ? `在「${lastActiveFolder || '当前目录'}」命中 ${detailText}，但被拼多多主图视频弹窗禁用不可选；请确认视频满足 1:1 或 16:9 或 3:4 比例、≥480p、≤60s 且已转码完成后再重传`
+                : `在「${lastActiveFolder || '当前目录'}」命中 ${detailText}，但被拼多多弹窗禁选，请检查素材尺寸/格式后人工补选`;
+        } else if (roleKey === 'video_explain') {
+          failReason = `${lookupDesc}${lastSampleCards ? `（当前页卡片示例：${lastSampleCards}）` : '（当前页卡片数 0）'}；常见原因：视频不满足拼多多商品讲解视频要求（需严格 9:16、10秒~5分钟）被弹窗过滤隐藏，请在素材库点「适配模板」一键转码后重传`;
         } else if (roleKey === 'video') {
           const dimIssues = targets
             .map((t) => describePddVideoDimensionIssue(t.asset))
@@ -5601,8 +5662,10 @@ export class PddAdapter extends BasePlatformAdapter {
     if (guard.locked) return guard.result;
 
     const pack = normalizePack(rawPack);
-    if (pack.videos.length === 0) {
-      return { ok: true, tier: 'API_TRIGGER', platform: this.platform, injected: 0, skipped: true, reason: '该资料包无主图视频' };
+    const hasMainVideos = pack.videos.length > 0;
+    const hasExplainVideos = (pack.videoExplains || []).length > 0;
+    if (!hasMainVideos && !hasExplainVideos) {
+      return { ok: true, tier: 'API_TRIGGER', platform: this.platform, injected: 0, skipped: true, reason: '该资料包无商品视频与商品讲解视频' };
     }
     if (isPddNewGoodsFirstStep(doc)) {
       return {
@@ -5611,49 +5674,113 @@ export class PddAdapter extends BasePlatformAdapter {
         platform: this.platform,
         injected: 0,
         skipped: true,
-        reason: '当前处于「发布新商品」第一步，请先点击「下一步，完善商品信息」后再注入主图视频',
+        reason: '当前处于「发布新商品」第一步，请先点击「下一步，完善商品信息」后再注入视频',
       };
     }
     const bySha = indexMappingsBySha(mappings);
-    const existingVideoCount = countPddVideoItems(doc);
-    if (existingVideoCount === pack.videos.length) {
+
+    let totalInjected = 0;
+    const allMatched = [];
+    const allMissing = [];
+    const reasons = [];
+    let allOk = true;
+    let anyNeedsHuman = false;
+    let allSkipped = true;
+    let allAlreadyFilled = true;
+
+    // 1) 注入「商品视频」（轮播首位）
+    if (hasMainVideos) {
+      const existingVideoCount = countPddVideoItems(doc);
+      if (existingVideoCount === pack.videos.length) {
+        totalInjected += existingVideoCount;
+        allMatched.push(...this._buildAlreadyFilledMappings(pack.videos, bySha, pack.folderName, 'video'));
+        reasons.push(`主图视频已存在且数量一致（${existingVideoCount}/${pack.videos.length}），已跳过`);
+      } else {
+        allSkipped = false;
+        allAlreadyFilled = false;
+        let res = null;
+        try {
+          res = await this._selectFromSpacePicker(
+            doc,
+            PDD_SELECTORS.publish.openVideoPickerBtn,
+            pack.videos,
+            bySha,
+            pack.folderName,
+            gate,
+            shopKey,
+            '主图视频',
+            'video',
+          );
+        } finally {
+          await closeAllPddPickerModals(doc);
+        }
+        totalInjected += res.selectedCount || 0;
+        allMatched.push(...(res.matchedMappings || []));
+        allMissing.push(...(res.missingMappings || []));
+        if (!res.ok) allOk = false;
+        if (res.needsHuman) anyNeedsHuman = true;
+        if (res.reason) reasons.push(res.reason);
+      }
+    }
+
+    // 2) 注入「商品讲解视频」（拼多多 9:16 享流量位）
+    if (hasExplainVideos) {
+      const existingExplainCount = countPddExplainVideoItems(doc);
+      if (existingExplainCount === pack.videoExplains.length) {
+        totalInjected += existingExplainCount;
+        allMatched.push(...this._buildAlreadyFilledMappings(pack.videoExplains, bySha, pack.folderName, 'video_explain'));
+        reasons.push(`商品讲解视频已存在且数量一致（${existingExplainCount}/${pack.videoExplains.length}），已跳过`);
+      } else {
+        allSkipped = false;
+        allAlreadyFilled = false;
+        let res = null;
+        try {
+          res = await this._selectFromSpacePicker(
+            doc,
+            PDD_SELECTORS.publish.openExplainVideoPickerBtn,
+            pack.videoExplains,
+            bySha,
+            pack.folderName,
+            gate,
+            shopKey,
+            '商品讲解视频',
+            'video_explain',
+          );
+        } finally {
+          await closeAllPddPickerModals(doc);
+        }
+        totalInjected += res.selectedCount || 0;
+        allMatched.push(...(res.matchedMappings || []));
+        allMissing.push(...(res.missingMappings || []));
+        if (!res.ok) allOk = false;
+        if (res.needsHuman) anyNeedsHuman = true;
+        if (res.reason) reasons.push(res.reason);
+      }
+    }
+
+    if (allSkipped) {
       return {
         ok: true,
         tier: 'API_TRIGGER',
         platform: this.platform,
-        injected: existingVideoCount,
+        injected: totalInjected,
         skipped: true,
-        alreadyFilled: true,
-        matchedMappings: this._buildAlreadyFilledMappings(pack.videos, bySha, pack.folderName, 'video'),
+        alreadyFilled: allAlreadyFilled,
+        matchedMappings: allMatched,
         missingMappings: [],
-        reason: `主图视频已存在且数量一致（${existingVideoCount}/${pack.videos.length}），已跳过`,
+        reason: reasons.join('；'),
       };
     }
-    let res = null;
-    try {
-      res = await this._selectFromSpacePicker(
-        doc,
-        PDD_SELECTORS.publish.openVideoPickerBtn,
-        pack.videos,
-        bySha,
-        pack.folderName,
-        gate,
-        shopKey,
-        '主图视频',
-        'video',
-      );
-    } finally {
-      await closeAllPddPickerModals(doc);
-    }
+
     return {
-      ok: res.ok,
+      ok: allOk,
       tier: 'API_TRIGGER',
       platform: this.platform,
-      injected: res.selectedCount,
-      matchedMappings: res.matchedMappings || [],
-      missingMappings: res.missingMappings,
-      needsHuman: Boolean(res.needsHuman),
-      reason: res.reason,
+      injected: totalInjected,
+      matchedMappings: allMatched,
+      missingMappings: allMissing,
+      needsHuman: anyNeedsHuman,
+      reason: reasons.filter(Boolean).join('；'),
     };
   }
 

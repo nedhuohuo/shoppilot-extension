@@ -174,6 +174,9 @@ export const API_ENDPOINTS = Object.freeze({
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/assets/${encodeURIComponent(assetId)}`,
   productAssetBackup: (coreId, assetId) =>
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/assets/${encodeURIComponent(assetId)}/backup`,
+  productAssetAdaptVideo: (coreId, assetId) =>
+    `/api/ext/v1/products/${encodeURIComponent(coreId)}/assets/${encodeURIComponent(assetId)}/adapt-video`,
+  videoTemplates: '/api/ext/v1/video/templates',
   productAssetUpload: (coreId) => `/api/ext/v1/products/${encodeURIComponent(coreId)}/assets/upload`,
   mediaImportVideo: '/api/ext/v1/media/import-video',
   packCompile: (coreId, platform) =>
@@ -323,6 +326,8 @@ export const MSG = Object.freeze({
   PRODUCT_ASSETS_PATCH: 'ext.products.assets.patch',
   PRODUCT_ASSET_DELETE: 'ext.products.assets.delete',
   PRODUCT_ASSET_BACKUP: 'ext.products.assets.backup',
+  PRODUCT_ASSET_ADAPT_VIDEO: 'ext.products.assets.adapt_video',
+  VIDEO_TEMPLATES_LIST: 'ext.video.templates.list',
   PRODUCT_ASSET_UPLOAD: 'ext.products.assets.upload',
   PACK_COMPILE: 'ext.packs.compile',
   PACK_LATEST: 'ext.packs.latest',

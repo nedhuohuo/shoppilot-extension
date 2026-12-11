@@ -1270,6 +1270,22 @@ async function handleMessage(message, sender) {
       });
     }
 
+    case MSG.VIDEO_TEMPLATES_LIST:
+      return bridge.requestJson(API_ENDPOINTS.videoTemplates, { method: 'GET' });
+
+    case MSG.PRODUCT_ASSET_ADAPT_VIDEO: {
+      const coreId = payload.core_id || payload.coreId;
+      const assetId = payload.asset_id || payload.assetId;
+      if (!coreId || !assetId) throw new Error('缺少 core_id 或 asset_id');
+      return bridge.requestJson(API_ENDPOINTS.productAssetAdaptVideo(coreId, assetId), {
+        method: 'POST',
+        body: {
+          targets: Array.isArray(payload.targets) ? payload.targets : [],
+        },
+        timeoutMs: 240_000,
+      });
+    }
+
     case MSG.PRODUCT_ASSET_UPLOAD: {
       const coreId = payload.core_id || payload.coreId;
       if (!coreId) throw new Error('缺少 core_id');

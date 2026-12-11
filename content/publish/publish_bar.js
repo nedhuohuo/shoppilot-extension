@@ -341,7 +341,8 @@
         null,
         `
         .sp-pub-row { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; }
-        .sp-pub-select { height: 28px; min-width: 140px; max-width: 195px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+        .sp-pub-bar-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; flex-shrink: 0; font-size: 12px; }
+        .sp-pub-select { height: 28px; width: 168px; min-width: 120px; max-width: 185px; border: 1px solid var(--sp-border); border-radius: 6px; background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
         .sp-pub-btn { height: 28px; border-radius: 6px; border: 1px solid var(--sp-border); background: #fff; color: var(--sp-fg); padding: 0 7px; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
         .sp-pub-btn:hover:not(:disabled) { background: var(--sp-surface); }
         .sp-pub-btn:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -356,7 +357,7 @@
         .sp-pub-pill.warn { background: var(--sp-warn-bg); border-color: var(--sp-warn-border); color: #b45309; cursor: pointer; }
         .sp-pub-pill.danger { background: var(--sp-danger-bg); border-color: var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; }
         button.sp-pub-pill.danger { cursor: pointer; }
-        .sp-pub-lock-banner { display: inline-flex; align-items: center; gap: 8px; padding: 3px 9px; border-radius: 8px; background: var(--sp-danger-bg); border: 1px solid var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; font-size: 12px; }
+        .sp-pub-lock-banner { display: inline-flex; align-items: center; gap: 8px; max-width: 400px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 9px; border-radius: 8px; background: var(--sp-danger-bg); border: 1px solid var(--sp-danger-border); color: var(--sp-danger); font-weight: 600; font-size: 12px; }
         .sp-pub-drawer { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sp-fg); }
         .sp-pub-tabs { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
         .sp-pub-filter-btn { min-height: 24px; height: 24px; border-radius: 999px; border: 1px solid var(--sp-border-soft); background: var(--sp-surface); color: var(--sp-fg-secondary); padding: 0 8px; font-size: 12px; cursor: pointer; }
@@ -1371,7 +1372,7 @@
         onOpenMaterialSpace: openMaterialSpaceTab,
       });
 
-      bar.setMidContent(el('div', { className: 'sp-pub-row' }, selectEl, readinessBadge));
+      bar.setMidContent(el('div', { className: 'sp-pub-bar-row' }, selectEl, readinessBadge));
 
       const actionNodes = [
         el('button', { className: 'sp-pub-btn', 'data-action': 'basic', disabled: actionStates.basic, onClick: () => handleSingleAction('basic') }, '① 基础信息'),

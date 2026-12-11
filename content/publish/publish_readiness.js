@@ -58,6 +58,7 @@ const ROLE_GROUP = Object.freeze({
   sku: 'images',
   detail: 'images',
   video: 'videos',
+  video_explain: 'videos',
   supplement: 'supplement',
 });
 
@@ -67,10 +68,11 @@ export const MATERIAL_ROLE_LABELS = Object.freeze({
   sku: 'SKU图',
   detail: '详情图',
   video: '主图视频',
+  video_explain: '商品讲解视频',
   supplement: '补充素材',
 });
 
-const MISSING_ROLE_ORDER = ['main', 'main_3x4', 'sku', 'detail', 'video', 'supplement'];
+const MISSING_ROLE_ORDER = ['main', 'main_3x4', 'sku', 'detail', 'video', 'video_explain', 'supplement'];
 
 function emptyGroups() {
   return {

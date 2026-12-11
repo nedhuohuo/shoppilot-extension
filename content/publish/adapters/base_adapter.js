@@ -236,7 +236,8 @@ export function suggestTbVideoFolder(imageFolder, modelCode = '') {
 
 export function isVideoAssetItem(item) {
   if (!item || typeof item !== 'object') return false;
-  if (String(item.role || '').toLowerCase() === 'video') return true;
+  const role = String(item.role || '').toLowerCase();
+  if (role === 'video' || role === 'video_explain') return true;
   const ct = String(item.contentType ?? item.content_type ?? item.mime_type ?? '').trim().toLowerCase();
   if (ct.startsWith('video/')) return true;
   const name = String(item.filename ?? item.name ?? '').trim();
@@ -426,8 +427,8 @@ export function normalizePack(rawPack) {
         sha256: item,
         filename,
         role: fallbackRole,
-        contentType: fallbackRole === 'video' ? 'video/mp4' : 'image/jpeg',
-        isVideo: fallbackRole === 'video',
+        contentType: fallbackRole === 'video' || fallbackRole === 'video_explain' ? 'video/mp4' : 'image/jpeg',
+        isVideo: fallbackRole === 'video' || fallbackRole === 'video_explain',
       };
     }
     const sha256 = String(item?.sha256 ?? item?.local_sha256 ?? item?.digest ?? '');
@@ -480,6 +481,12 @@ export function normalizePack(rawPack) {
     normAsset(it, 'video', i),
   );
 
+  const videoExplainList =
+    media.video_explain ?? media.videoExplain ?? pack.video_explain ?? pack.videoExplain;
+  const videoExplains = (Array.isArray(videoExplainList) ? videoExplainList : []).map((it, i) =>
+    normAsset(it, 'video_explain', i),
+  );
+
   const supplementList =
     media.supplement ?? media.supplements ?? pack.supplement ?? pack.supplements;
   const supplementItems = (Array.isArray(supplementList) ? supplementList : []).map((it, i) =>
@@ -488,7 +495,7 @@ export function normalizePack(rawPack) {
 
   const rawMaterials = Array.isArray(pack.materials ?? payload.materials)
     ? (pack.materials ?? payload.materials).map((it, i) => normAsset(it, it.role || 'main', i))
-    : [...mainImages, ...skuImages, ...detailImages, ...videos, ...supplementItems];
+    : [...mainImages, ...skuImages, ...detailImages, ...videos, ...videoExplains, ...supplementItems];
 
   const seen = new Set();
   const allMaterials = [];
@@ -519,6 +526,7 @@ export function normalizePack(rawPack) {
     skuImages,
     detailImages,
     videos,
+    videoExplains,
     supplementItems,
     allMaterials,
     raw: pack,

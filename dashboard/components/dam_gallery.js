@@ -19,6 +19,7 @@ import {
   getCachedLocalMediaUrl,
   openMediaLightbox,
 } from './media_lightbox.js';
+import { openVideoAdaptModal } from './video_adapt_modal.js';
 
 const VIDEO_EXT_RE = /\.(mp4|mov|m4v|webm|avi|mkv|flv|ts)$/i;
 const IMAGE_EXT_RE = /\.(jpg|jpeg|png|gif|webp|bmp|heic|avif|tif|tiff)$/i;
@@ -31,6 +32,7 @@ const ZIP_MIME_SET = new Set([
 ]);
 const IGNORED_IMPORT_DIRS = new Set(['__macosx', '.git', '.svn']);
 const IGNORED_IMPORT_FILES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+const VIDEO_ONLY_ROLES = new Set(['video', 'video_explain']);
 const IMAGE_ONLY_ROLES = new Set(['main', 'main_3x4', 'sku', 'detail']);
 const MEDIA_FILE_ACCEPT = 'image/*,video/*,.zip,application/zip,application/x-zip-compressed';
 
@@ -79,7 +81,7 @@ export function classifyLocalImportFile(file, targetRole, { allowZip = true } = 
   const isImage =
     (!isVideo && mime.startsWith('image/') && mime !== 'image/svg+xml') || IMAGE_EXT_RE.test(leaf);
 
-  if (targetRole === 'video') return isVideo ? 'media' : 'unsupported';
+  if (VIDEO_ONLY_ROLES.has(targetRole)) return isVideo ? 'media' : 'unsupported';
   if (IMAGE_ONLY_ROLES.has(targetRole)) return isImage ? 'media' : 'unsupported';
   return isImage || isVideo ? 'media' : 'unsupported';
 }
@@ -183,6 +185,7 @@ const ROLE_TABS = [
   { key: 'sku', label: 'SKU 图' },
   { key: 'detail', label: '详情图' },
   { key: 'video', label: '主图视频' },
+  { key: 'video_explain', label: '商品讲解视频', hideWhenEmpty: true },
   { key: 'supplement', label: '空间补充区（上传）' },
   { key: 'backup', label: '本地留档区（不上传）' },
 ];
@@ -192,7 +195,13 @@ const SECTION_SPECS = [
   { key: 'main_3x4', label: '3:4 主图', hint: '3:4 竖版展示主图原件', hideWhenEmpty: true },
   { key: 'sku', label: 'SKU 图', hint: '各规格对应缩略图（严禁混入详情图）' },
   { key: 'detail', label: '详情图', hint: '商品详情页原图' },
-  { key: 'video', label: '主图视频', hint: '商品主图与详情视频原件' },
+  { key: 'video', label: '主图视频（商品视频）', hint: '时长 ≤60秒 · 宽高比 1:1 / 16:9 / 3:4（展示在轮播首位，三平台通用）' },
+  {
+    key: 'video_explain',
+    label: '商品讲解视频（PDD 9:16）',
+    hint: '时长 10秒~5分钟 · 宽高比 9:16（拼多多享流量卡位；可从任意视频点「适配模板」一键生成）',
+    hideWhenEmpty: true,
+  },
   {
     key: 'supplement',
     label: '空间补充区（上传）',
@@ -209,7 +218,7 @@ const SECTION_SPECS = [
   },
 ];
 
-const ROLE_ORDER = ['main', 'main_3x4', 'sku', 'detail', 'video', 'supplement', 'backup'];
+const ROLE_ORDER = ['main', 'main_3x4', 'sku', 'detail', 'video', 'video_explain', 'supplement', 'backup'];
 // 空间补充区与本地留档区统一采用自由命名并支持行内改名
 const FREE_NAME_ROLES = new Set(['supplement', 'backup']);
 
@@ -227,6 +236,7 @@ const ROLE_NAMES = {
   sku: 'SKU 图',
   detail: '详情图',
   video: '主图视频',
+  video_explain: '商品讲解视频',
   supplement: '空间补充区（上传）',
   backup: '本地留档区（不上传）',
 };
@@ -236,21 +246,31 @@ const CARD_ROLE_SHORT_LABELS = {
   main_3x4: '3:4',
   sku: 'SKU',
   detail: '详情',
-  video: '视频',
+  video: '商品视频',
+  video_explain: '讲解视频',
   supplement: '补充',
   backup: '留档',
 };
 
 function isVideoAsset(asset) {
   if (!asset) return false;
-  if (asset.role === 'video') return true;
+  if (VIDEO_ONLY_ROLES.has(asset.role)) return true;
   const mime = String(asset.mime_type || asset.content_type || '').trim().toLowerCase();
   if (mime.startsWith('video/')) return true;
   return VIDEO_EXT_RE.test(String(asset.filename || '').trim());
 }
 
 function getSpecLabel(asset) {
-  if (isVideoAsset(asset)) return '视频';
+  if (isVideoAsset(asset)) {
+    const comp = asset.video_compliance || {};
+    const ratio = String(comp.ratio_label || '');
+    const dur = Number(asset.duration_sec ?? comp.duration_sec) || 0;
+    const durText = dur > 0 ? `${dur.toFixed(1).replace(/\.0$/, '')}s` : '';
+    if (ratio && durText) return `${ratio} · ${durText}`;
+    if (ratio) return ratio;
+    if (durText) return durText;
+    return '视频';
+  }
   const w = Number(asset.width) || 0;
   const h = Number(asset.height) || 0;
   return w > 0 && h > 0 ? `${w}×${h}` : '尺寸未知';
@@ -290,6 +310,7 @@ export function renderDamGallery({
   onSaveAssets,
   onDeleteAsset = null,
   onBackupAsset = null,
+  onAdaptVideo = null,
   onSaveSkus = null,
   onUploadSupplement,
   onRefreshProduct = null,
@@ -313,6 +334,8 @@ export function renderDamGallery({
     mime_type: a.mime_type || a.content_type || '',
     width: a.width || null,
     height: a.height || null,
+    duration_sec: a.duration_sec ?? null,
+    video_compliance: a.video_compliance || null,
     size: a.size_bytes ?? a.size ?? a.bytes ?? 0,
     spec: a.spec || a.sku_spec || '',
     source_text: typeof a.source_text === 'string' ? a.source_text.trim() : '',
@@ -470,6 +493,74 @@ export function renderDamGallery({
         '商品素材',
     ).trim();
     return raw.slice(0, 32) || '商品素材';
+  }
+
+  function handleOpenVideoAdapt(asset) {
+    if (!asset || typeof onAdaptVideo !== 'function') {
+      statusNotice = { tone: 'err', text: '当前环境未启用视频模板适配能力' };
+      syncNoticeSlotInPlace();
+      return;
+    }
+    openVideoAdaptModal({
+      asset,
+      loadLocalMediaUrl,
+      onSubmit: async ({ asset_id, targets }) => {
+        const res = await onAdaptVideo({ asset_id, targets });
+        const createdList = Array.isArray(res?.created) ? res.created : [];
+        const movedIds = new Set(Array.isArray(res?.moved_to_backup) ? res.moved_to_backup : []);
+        if (movedIds.size > 0) {
+          for (const item of assets) {
+            if (movedIds.has(item.asset_id)) {
+              item.role = 'backup';
+              item.persisted_role = 'backup';
+            }
+          }
+        }
+        for (const c of createdList) {
+          if (!c?.asset_id) continue;
+          const existsIdx = assets.findIndex((a) => a.asset_id === c.asset_id);
+          const normalized = {
+            asset_id: c.asset_id,
+            sha256: c.sha256 || '',
+            role: c.role || 'video',
+            persisted_role: c.role || 'video',
+            origin_role: c.role || 'video',
+            ordinal: Number(c.position ?? assets.length + 1),
+            filename: c.filename || 'adapted.mp4',
+            mime_type: c.mime_type || 'video/mp4',
+            width: c.width || null,
+            height: c.height || null,
+            duration_sec: c.duration_sec ?? null,
+            video_compliance: c.video_compliance || null,
+            size: c.size_bytes ?? c.size ?? 0,
+            spec: '',
+            source_text: '',
+            disposition: 'use',
+            exclude_reason: '',
+            preview_url: c.preview_url || (c.sha256 && resolveAssetUrl ? resolveAssetUrl(c.sha256) : ''),
+          };
+          if (existsIdx >= 0) assets[existsIdx] = normalized;
+          else assets.push(normalized);
+        }
+        assets.sort((x, y) => roleRank(x.role) - roleRank(y.role) || x.ordinal - y.ordinal);
+        const counters = {};
+        for (const item of assets) {
+          counters[item.role] = (counters[item.role] || 0) + 1;
+          item.ordinal = counters[item.role];
+        }
+        const summaryNames = createdList
+          .map((c) => `${ROLE_NAMES[c.role] || c.role}「${c.filename}」`)
+          .join('、');
+        statusNotice = {
+          tone: 'ok',
+          text:
+            createdList.length > 0
+              ? `视频适配完成，已生成 ${createdList.length} 项：${summaryNames}`
+              : '视频适配已完成',
+        };
+        render();
+      },
+    });
   }
 
   async function handleDownloadSingleAsset(asset, triggerEl = null) {
@@ -1327,7 +1418,7 @@ export function renderDamGallery({
         skippedMediaCount += 1;
         continue;
       }
-      if (!isVideo && nextRole === 'video') {
+      if (!isVideo && VIDEO_ONLY_ROLES.has(nextRole)) {
         skippedMediaCount += 1;
         continue;
       }
@@ -1409,15 +1500,15 @@ export function renderDamGallery({
     if (isVideo && isCoreImageRole) {
       statusNotice = {
         tone: 'err',
-        text: '媒体类型锁定：视频素材仅支持加入「主图视频」、补充区或留档区',
+        text: '媒体类型锁定：视频素材仅支持加入「主图视频」、「商品讲解视频」、补充区或留档区',
       };
       render();
       return;
     }
-    if (!isVideo && nextRole === 'video') {
+    if (!isVideo && VIDEO_ONLY_ROLES.has(nextRole)) {
       statusNotice = {
         tone: 'err',
-        text: '媒体类型锁定：图片素材不能加入「主图视频」区域',
+        text: `媒体类型锁定：图片素材不能加入「${ROLE_NAMES[nextRole] || nextRole}」区域`,
       };
       render();
       return;
@@ -1986,7 +2077,8 @@ export function renderDamGallery({
 
       const options = [el('option', { value: '', selected: true }, '移至...')];
       if (isVideo) {
-        options.push(el('option', { value: 'video' }, tagOrigin('video', '→ 主图视频')));
+        options.push(el('option', { value: 'video' }, tagOrigin('video', '→ 主图视频（商品视频）')));
+        options.push(el('option', { value: 'video_explain' }, tagOrigin('video_explain', '→ 商品讲解视频（PDD 9:16）')));
         if (isBackup) {
           options.push(el('option', { value: 'supplement' }, tagOrigin('supplement', '→ 空间补充区（上传）')));
         } else {
@@ -2074,16 +2166,8 @@ export function renderDamGallery({
       }
     }
 
-    // 低频与排序替代「更多」收纳菜单：含前移/后移/设为首图、备份到留档区，以及 SKU 卡的留档/删SKU
+    // 低频「更多」收纳菜单：含下载原件、备份到留档区，以及 SKU 卡的留档/删SKU（排序直接拖拽完成）
     const buildLowFreqMoreControl = () => {
-      const roleItems = Array.isArray(scopeItems) ? scopeItems : assets.filter((a) => a.role === asset.role);
-      const posInRole = roleItems.findIndex((a) => a.asset_id === asset.asset_id);
-      const hasReorder = roleItems.length > 1 && posInRole >= 0;
-      const canMovePrev = hasReorder && posInRole > 0;
-      const canMoveNext = hasReorder && posInRole < roleItems.length - 1;
-      const isMainZone = asset.role === 'main' || asset.role === 'main_3x4';
-      const canSetCover = isMainZone && canMovePrev;
-
       let menuOpen = false;
       let outsideHandler = null;
       let keydownHandler = null;
@@ -2152,75 +2236,29 @@ export function renderDamGallery({
 
       const menuSections = [];
 
-      if (hasReorder) {
-        const reorderItems = [
-          el(
-            'button',
-            {
-              type: 'button',
-              role: 'menuitem',
-              className: 'dam-menu-item',
-              disabled: !canMovePrev || saving,
-              title: canMovePrev ? '在当前分区内前移一位' : '已是本区第一位',
-              onClick: (e) => {
-                e?.stopPropagation?.();
-                closeMenu();
-                if (canMovePrev) swapByDrag(asset.asset_id, roleItems[posInRole - 1].asset_id);
-              },
-            },
-            svgIcon('arrowLeft', { size: 13 }),
-            el('span', null, '前移一位'),
-          ),
-          el(
-            'button',
-            {
-              type: 'button',
-              role: 'menuitem',
-              className: 'dam-menu-item',
-              disabled: !canMoveNext || saving,
-              title: canMoveNext ? '在当前分区内后移一位' : '已是本区最后一位',
-              onClick: (e) => {
-                e?.stopPropagation?.();
-                closeMenu();
-                if (canMoveNext) swapByDrag(asset.asset_id, roleItems[posInRole + 1].asset_id);
-              },
-            },
-            svgIcon('arrowRight', { size: 13 }),
-            el('span', null, '后移一位'),
-          ),
-        ];
-        if (isMainZone) {
-          reorderItems.push(
-            el(
-              'button',
-              {
-                type: 'button',
-                role: 'menuitem',
-                className: 'dam-menu-item',
-                disabled: !canSetCover || saving,
-                title: canSetCover ? '将此图设为当前主图区首图' : '已是当前主图区首图',
-                onClick: (e) => {
-                  e?.stopPropagation?.();
-                  closeMenu();
-                  if (canSetCover) swapByDrag(asset.asset_id, roleItems[0].asset_id);
-                },
-              },
-              svgIcon('sparkles', { size: 13 }),
-              el('span', null, '设为首图'),
-            ),
-          );
-        }
-        menuSections.push(
-          el(
-            'div',
-            { className: 'dam-menu-group' },
-            el('div', { className: 'dam-menu-group-label' }, '排序调整'),
-            ...reorderItems,
-          ),
-        );
-      }
-
       const archiveItems = [
+        ...(isVideo && typeof onAdaptVideo === 'function'
+          ? [
+              el(
+                'button',
+                {
+                  type: 'button',
+                  role: 'menuitem',
+                  className: 'dam-menu-item',
+                  'data-dam-adapt-menu': asset.asset_id,
+                  disabled: saving || uploading,
+                  title: '按拼多多商品视频 / 讲解视频模板一键转码适配（支持一源多出）',
+                  onClick: (e) => {
+                    e?.stopPropagation?.();
+                    closeMenu();
+                    handleOpenVideoAdapt(asset);
+                  },
+                },
+                svgIcon('sparkles', { size: 13 }),
+                el('span', null, '适配视频模板'),
+              ),
+            ]
+          : []),
         el(
           'button',
           {
@@ -2283,14 +2321,7 @@ export function renderDamGallery({
         );
       }
       if (archiveItems.length > 0) {
-        menuSections.push(
-          el(
-            'div',
-            { className: 'dam-menu-group' },
-            el('div', { className: 'dam-menu-group-label' }, '文件与归档'),
-            ...archiveItems,
-          ),
-        );
+        menuSections.push(el('div', { className: 'dam-menu-group' }, ...archiveItems));
       }
 
       if (asset.role === 'sku') {
@@ -2455,6 +2486,67 @@ export function renderDamGallery({
       );
     };
 
+    const renderVideoComplianceRow = () => {
+      if (!isVideo) return null;
+      const comp = asset.video_compliance || null;
+      let statusClass = 'is-neutral';
+      let statusText = '点击适配拼多多视频位';
+      let statusTitle = '支持一键生成商品视频（1:1/3:4/16:9 ≤60s）与商品讲解视频（9:16 10s~5分）';
+      if (comp && comp.probed) {
+        if (asset.role === 'video') {
+          if (comp.pdd_main?.ok) {
+            statusClass = 'is-ok';
+            statusText = '商品视频 ✓';
+            statusTitle = '已符合拼多多商品视频规范（≤60s · 1:1/16:9/3:4）';
+          } else {
+            statusClass = 'is-warn';
+            statusText = `⚠ ${comp.pdd_main?.issues?.[0] || '规格不符'}`;
+            statusTitle = `不符合拼多多商品视频规范（${(comp.pdd_main?.issues || []).join('；')}），上传后拼多多空间可能搜不到`;
+          }
+        } else if (asset.role === 'video_explain') {
+          if (comp.pdd_explain?.ok) {
+            statusClass = 'is-ok';
+            statusText = '讲解视频 9:16 ✓';
+            statusTitle = '已符合拼多多商品讲解视频规范（9:16 · 10秒~5分钟）';
+          } else {
+            statusClass = 'is-warn';
+            statusText = `⚠ ${comp.pdd_explain?.issues?.[0] || '需 9:16'}`;
+            statusTitle = `不符合拼多多商品讲解视频规范（${(comp.pdd_explain?.issues || []).join('；')}），上传后拼多多空间可能搜不到`;
+          }
+        } else {
+          const okSlots = [];
+          if (comp.pdd_main?.ok) okSlots.push('商品视频✓');
+          if (comp.pdd_explain?.ok) okSlots.push('讲解✓');
+          if (okSlots.length > 0) {
+            statusClass = 'is-ok';
+            statusText = okSlots.join(' ');
+          } else {
+            statusClass = 'is-warn';
+            statusText = '⚠ 需适配模板';
+          }
+        }
+      }
+      return el(
+        'div',
+        { className: 'dam-video-adapt-row' },
+        el('span', { className: `dam-video-status ${statusClass}`, title: statusTitle }, statusText),
+        typeof onAdaptVideo === 'function'
+          ? el(
+              'button',
+              {
+                type: 'button',
+                className: 'dam-card-btn is-accent dam-video-adapt-btn',
+                'data-dam-adapt-video': asset.asset_id,
+                disabled: saving || uploading,
+                title: '打开单视频模板适配工作台（一源多出：商品视频 + 商品讲解视频 9:16）',
+                onClick: () => handleOpenVideoAdapt(asset),
+              },
+              '适配模板',
+            )
+          : null,
+      );
+    };
+
     const cardEl = el(
       'div',
       {
@@ -2493,6 +2585,7 @@ export function renderDamGallery({
           el('span', { className: 'dam-spec dash-mono' }, specLabel),
         ),
         renderFilenameNode(),
+        renderVideoComplianceRow(),
         skuDisplaySpec
           ? el(
               'div',
@@ -3289,7 +3382,8 @@ export function renderDamGallery({
         moveOptions.push(el('option', { value: 'detail' }, '→ 详情图'));
       }
     } else if (hasVideo && !hasImage) {
-      if (!allInRole('video')) moveOptions.push(el('option', { value: 'video' }, '→ 主图视频'));
+      if (!allInRole('video')) moveOptions.push(el('option', { value: 'video' }, '→ 主图视频（商品视频）'));
+      if (!allInRole('video_explain')) moveOptions.push(el('option', { value: 'video_explain' }, '→ 商品讲解视频（PDD 9:16）'));
     }
 
     const deletableTargets = selectedAssets.filter(
@@ -3496,7 +3590,8 @@ export function renderDamGallery({
       el('option', { value: 'main_3x4', selected: uploadRole === 'main_3x4' }, '归类：3:4 主图'),
       el('option', { value: 'sku', selected: uploadRole === 'sku' }, '归类：SKU 图'),
       el('option', { value: 'detail', selected: uploadRole === 'detail' }, '归类：详情图'),
-      el('option', { value: 'video', selected: uploadRole === 'video' }, '归类：主图视频'),
+      el('option', { value: 'video', selected: uploadRole === 'video' }, '归类：主图视频（商品视频）'),
+      el('option', { value: 'video_explain', selected: uploadRole === 'video_explain' }, '归类：商品讲解视频（PDD 9:16）'),
     );
     roleSelect.value = uploadRole;
 

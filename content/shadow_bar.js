@@ -69,7 +69,7 @@ const SHADOW_BAR_CSS = `
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(1160px, calc(100vw - 24px));
+  width: min(1380px, calc(100vw - 24px));
   z-index: 2147483640;
   font-family: var(--sp-font);
   color: var(--sp-fg);
@@ -204,12 +204,11 @@ button.sb-badge {
 }
 
 .sb-mid {
-  flex: 1 1 auto;
+  flex: 1 0 auto;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  overflow: hidden;
   white-space: nowrap;
 }
 .sb-mid > * {
