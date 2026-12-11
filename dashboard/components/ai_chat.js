@@ -7,7 +7,7 @@
  * - 严禁 AI 自动改价格/库存/商家编码/SKU ID 或执行删除商品、发布上架操作。
  */
 
-import { appendChildren, clearNode, el, isImeComposing } from '../../shared/dom_primitives.js';
+import { appendChildren, clearNode, el, isImeComposing, replaceChildrenStable } from '../../shared/dom_primitives.js';
 import { svgIcon } from '../../shared/icons.js';
 import { openMediaLightbox } from './media_lightbox.js';
 
@@ -1017,8 +1017,6 @@ export function renderAiChat({
   }
 
   function renderFeed() {
-    clearNode(feedEl);
-
     const inner = el(
       'div',
       { className: 'chat-feed-inner' },
@@ -1156,7 +1154,7 @@ export function renderAiChat({
         : null,
     );
 
-    feedEl.appendChild(inner);
+    replaceChildrenStable(feedEl, inner);
   }
 
   renderHeader();

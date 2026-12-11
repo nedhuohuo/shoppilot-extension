@@ -1,11 +1,12 @@
 /**
  * 单视频模板适配工作台弹窗（零 innerHTML，纯 el() 构建）
  *
- * 支持：
- * - 拼多多「商品视频（1:1 / 3:4 / 16:9，≤60s）」「商品讲解视频（9:16，10s~5分钟）」「商详视频（16:9，≤3分钟）」一键模板适配；
- * - 一源多出：单次勾选多个目标槽位，一次性生成各自完全合规的 H.264 MP4 并写入对应槽位；
- * - 实时画框比例预览（模糊背景填充 / 居中裁切填满 / 纯白留白 / 纯黑留白）；
- * - 时长裁剪（超 60s 默认自动截到前 59s）与短时长补足策略（不足 10s 自动循环或平滑慢放至 ≥10s）。
+ * 视觉架构（双栏 Studio 布局）：
+ * - 左栏（深色暗房预览区）：实时切换 9:16 / 1:1 / 3:4 / 16:9 画框比例与填充模式预览 + 源视频规格体检条；
+ * - 右栏（清爽参数检查器）：
+ *   1. 目标视频位多选卡片（一源多出：商品讲解视频 9:16 + 商品视频 1:1/3:4/16:9 + 商详视频 16:9）；
+ *   2. 画面适配 4 联图示卡片（高斯模糊 / 居中裁切 / 纯白留白 / 纯黑留白）；
+ *   3. 紧凑单行时长裁剪条（超 60s 一键截 59s，不足 10s 自动循环/慢放策略）。
  */
 
 import { clearNode, el } from '../../shared/dom_primitives.js';
@@ -66,10 +67,10 @@ export const VIDEO_TEMPLATE_DEFS = Object.freeze({
 });
 
 const FIT_MODE_OPTIONS = [
-  { key: 'blur', label: '高斯模糊背景', desc: '完整保留产品画面，四周柔和模糊填充（推荐）' },
-  { key: 'crop', label: '居中裁切填满', desc: '放大居中铺满画框，无留白' },
-  { key: 'white', label: '纯白留白', desc: '保持完整画面，四周纯白填充' },
-  { key: 'black', label: '纯黑留白', desc: '保持完整画面，四周纯黑填充' },
+  { key: 'blur', label: '模糊背景', desc: '保留完整产品画面，四周柔和模糊填充（推荐）' },
+  { key: 'crop', label: '居中裁切', desc: '放大居中铺满画框，无留白' },
+  { key: 'white', label: '纯白留白', desc: '保留完整画面，四周纯白填充' },
+  { key: 'black', label: '纯黑留白', desc: '保留完整画面，四周纯黑填充' },
 ];
 
 const SHORT_STRATEGY_OPTIONS = [
@@ -77,6 +78,13 @@ const SHORT_STRATEGY_OPTIONS = [
   { key: 'slow', label: '平滑慢放至 10.5s' },
   { key: 'none', label: '保持原时长（可能被拼多多过滤）' },
 ];
+
+const RATIO_RESOLUTION = Object.freeze({
+  '9:16': '1080×1920',
+  '1:1': '1080×1080',
+  '3:4': '1080×1440',
+  '16:9': '1920×1080',
+});
 
 function formatDuration(sec) {
   const num = Number(sec);
@@ -88,10 +96,10 @@ function formatDuration(sec) {
 }
 
 function getPreviewAspectStyle(ratio) {
-  if (ratio === '9:16') return { aspectRatio: '9 / 16', maxWidth: '170px', width: '170px' };
-  if (ratio === '3:4') return { aspectRatio: '3 / 4', maxWidth: '210px', width: '210px' };
-  if (ratio === '16:9') return { aspectRatio: '16 / 9', maxWidth: '280px', width: '280px' };
-  return { aspectRatio: '1 / 1', maxWidth: '230px', width: '230px' };
+  if (ratio === '9:16') return { aspectRatio: '9 / 16', width: '176px' };
+  if (ratio === '3:4') return { aspectRatio: '3 / 4', width: '220px' };
+  if (ratio === '16:9') return { aspectRatio: '16 / 9', width: '304px' };
+  return { aspectRatio: '1 / 1', width: '248px' };
 }
 
 /**
@@ -112,11 +120,6 @@ export function openVideoAdaptModal({
   const mainOk = Boolean(comp.pdd_main?.ok);
   const explainOk = Boolean(comp.pdd_explain?.ok);
 
-  // 智能预选：
-  // - 若当前是「商品视频」且已合规，默认预选「商品讲解视频」实现一源多出；
-  // - 若当前是「商品视频」但不合规，默认预选「商品视频」+「商品讲解视频」并勾选替换；
-  // - 若当前是「商品讲解视频」且已合规，默认预选「商品视频」；
-  // - 其他分区（留档/补充）默认同时预选「商品视频 + 商品讲解视频」。
   let enableMain = true;
   let enableExplain = true;
   let enableDetail = false;
@@ -241,6 +244,14 @@ export function openVideoAdaptModal({
     }
   }
 
+  function renderCheckIndicator(checked) {
+    return el(
+      'span',
+      { className: `vadapt-check-dot ${checked ? 'is-checked' : ''}`, 'aria-hidden': 'true' },
+      checked ? svgIcon('check', { size: 12 }) : null,
+    );
+  }
+
   function render() {
     clearNode(backdrop);
     const targets = collectTargets();
@@ -252,7 +263,6 @@ export function openVideoAdaptModal({
     const needsShortFix = enableExplain && effectiveClipDur > 0 && effectiveClipDur < 10;
     const overMainCap = enableMain && effectiveClipDur > 60;
 
-    // 同步预览视频样式类，避免重建 <video> 元素导致闪烁
     previewVideoEl.className = `vadapt-preview-video is-fit-${fitMode}`;
 
     const frameStyle = getPreviewAspectStyle(previewRatio);
@@ -267,93 +277,118 @@ export function openVideoAdaptModal({
         className: 'dash-modal vadapt-modal',
         onClick: (e) => e.stopPropagation?.(),
       },
+      // 顶栏（复用标准业务弹窗头部体系）
       el(
         'div',
-        { className: 'vadapt-header' },
+        { className: 'dash-modal-header vadapt-header' },
         el(
           'div',
           { className: 'vadapt-title-wrap' },
-          el('h3', { className: 'dash-modal-title' }, '单视频模板适配（一源多出）'),
-          el('span', { className: 'dash-muted vadapt-filename', title: asset.filename }, asset.filename),
+          el('h3', { className: 'dash-modal-heading' }, '视频模板适配'),
+          el(
+            'div',
+            { className: 'dash-modal-subtitle vadapt-subtitle-row' },
+            el('span', { className: 'dash-mono vadapt-filename', title: asset.filename }, asset.filename),
+            specParts.length > 0 ? el('span', { className: 'vadapt-subtitle-sep' }, '·') : null,
+            specParts.length > 0 ? el('span', { className: 'dash-mono' }, specParts.join(' / ')) : null,
+          ),
         ),
         el(
           'button',
           {
             type: 'button',
-            className: 'dash-btn dash-btn-sm',
+            className: 'dash-modal-close-btn',
             disabled: submitting,
             'aria-label': '关闭视频适配弹窗',
+            title: '关闭',
             onClick: close,
           },
-          '关闭',
+          '×',
         ),
       ),
+      // 主体双栏 Studio 布局
       el(
         'div',
-        { className: 'vadapt-body' },
-        // 左侧：原视频实时预览 + 合规体检
+        { className: 'vadapt-studio' },
+        // 左栏：深色影棚实时预览
         el(
           'div',
-          { className: 'vadapt-preview-col' },
+          { className: 'vadapt-preview-pane' },
           el(
             'div',
-            { className: 'vadapt-preview-tabs' },
-            ...['9:16', '1:1', '3:4', '16:9'].map((r) =>
-              el(
-                'button',
-                {
-                  type: 'button',
-                  className: `vadapt-ratio-chip ${previewRatio === r ? 'is-active' : ''}`,
-                  onClick: () => {
-                    previewRatio = r;
-                    render();
+            { className: 'vadapt-preview-topbar' },
+            el(
+              'div',
+              { className: 'vadapt-seg-group', role: 'tablist', 'aria-label': '画框比例预览' },
+              ...['9:16', '1:1', '3:4', '16:9'].map((r) =>
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': previewRatio === r ? 'true' : 'false',
+                    className: `vadapt-seg-btn ${previewRatio === r ? 'is-active' : ''}`,
+                    onClick: () => {
+                      previewRatio = r;
+                      render();
+                    },
                   },
-                },
-                `预览 ${r}`,
+                  r,
+                ),
               ),
+            ),
+            el(
+              'span',
+              { className: 'vadapt-stage-res dash-mono' },
+              RATIO_RESOLUTION[previewRatio] || '1080×1920',
             ),
           ),
           el(
             'div',
-            { className: `vadapt-stage is-fit-${fitMode}` },
+            { className: 'vadapt-stage' },
             el('div', { className: `vadapt-frame is-fit-${fitMode}`, style: frameStyle }, previewVideoEl),
           ),
           el(
             'div',
-            { className: 'vadapt-meta-box' },
-            el('div', { className: 'vadapt-meta-line dash-mono' }, specParts.join(' · ') || '源视频参数待探测'),
+            { className: 'vadapt-telemetry' },
             el(
-              'div',
-              { className: 'vadapt-compliance-row' },
-              el(
-                'span',
-                { className: `dash-tag ${mainOk ? 'tag-ok' : 'tag-warn'}` },
-                mainOk ? '商品视频 ✓' : `商品视频 ⚠ ${comp.pdd_main?.issues?.[0] || '需适配'}`,
-              ),
-              el(
-                'span',
-                { className: `dash-tag ${explainOk ? 'tag-ok' : 'tag-warn'}` },
-                explainOk ? '讲解视频 ✓' : `讲解视频 ⚠ ${comp.pdd_explain?.issues?.[0] || '需 9:16'}`,
-              ),
+              'span',
+              { className: `vadapt-status-pill ${mainOk ? 'is-ok' : 'is-warn'}` },
+              svgIcon(mainOk ? 'check' : 'alert', { size: 12 }),
+              el('span', null, mainOk ? '商品视频已合规' : `商品视频 · ${comp.pdd_main?.issues?.[0] || '需适配'}`),
+            ),
+            el(
+              'span',
+              { className: `vadapt-status-pill ${explainOk ? 'is-ok' : 'is-warn'}` },
+              svgIcon(explainOk ? 'check' : 'alert', { size: 12 }),
+              el('span', null, explainOk ? '讲解视频已合规' : `讲解视频 · ${comp.pdd_explain?.issues?.[0] || '需 9:16'}`),
             ),
           ),
         ),
-        // 右侧：目标模板多选 + 画面模式 + 时长裁剪
+        // 右栏：结构化参数检查器
         el(
           'div',
-          { className: 'vadapt-config-col' },
+          { className: 'vadapt-inspector' },
+          // 区块 1：输出槽位多选
           el(
             'div',
             { className: 'vadapt-section' },
-            el('div', { className: 'vadapt-section-label' }, '1. 选择目标视频位（可多选，一键衍生多份合规视频）'),
             el(
               'div',
-              { className: `vadapt-tpl-card ${enableExplain ? 'is-selected' : ''}` },
+              { className: 'vadapt-section-head' },
+              el('span', { className: 'vadapt-section-title' }, '输出目标视频位'),
+              el('span', { className: 'vadapt-section-hint' }, '可多选，一源多出并自动写入对应槽位'),
+            ),
+            el(
+              'div',
+              { className: 'vadapt-slot-list' },
+              // 槽位 1：商品讲解视频
               el(
                 'label',
-                { className: 'vadapt-tpl-check' },
+                { className: `vadapt-slot-card ${enableExplain ? 'is-selected' : ''}` },
                 el('input', {
                   type: 'checkbox',
+                  className: 'vadapt-sr-check',
                   checked: enableExplain,
                   disabled: submitting,
                   'data-vadapt-slot': 'video_explain',
@@ -363,80 +398,86 @@ export function openVideoAdaptModal({
                     render();
                   },
                 }),
+                renderCheckIndicator(enableExplain),
                 el(
                   'div',
-                  { className: 'vadapt-tpl-info' },
+                  { className: 'vadapt-slot-main' },
                   el(
                     'div',
-                    { className: 'vadapt-tpl-head' },
-                    el('strong', null, '拼多多 · 商品讲解视频'),
-                    el('span', { className: 'dash-tag tag-ok' }, '9:16 · 10秒~5分钟 · 享流量'),
+                    { className: 'vadapt-slot-row' },
+                    el('span', { className: 'vadapt-slot-name' }, '商品讲解视频'),
+                    el('span', { className: 'vadapt-slot-badge is-emerald' }, '拼多多享流量'),
+                    el('span', { className: 'vadapt-slot-spec dash-mono' }, '9:16 · 10s~5分'),
                   ),
-                  el('div', { className: 'dash-muted' }, '自动输出 1080×1920 H.264 MP4 并写入「商品讲解视频」槽位'),
+                  el('div', { className: 'vadapt-slot-desc' }, '输出 1080×1920 竖屏 MP4，写入「商品讲解视频」槽位'),
                 ),
               ),
-            ),
-            el(
-              'div',
-              { className: `vadapt-tpl-card ${enableMain ? 'is-selected' : ''}` },
+              // 槽位 2：商品视频
               el(
-                'label',
-                { className: 'vadapt-tpl-check' },
-                el('input', {
-                  type: 'checkbox',
-                  checked: enableMain,
-                  disabled: submitting,
-                  'data-vadapt-slot': 'video',
-                  onChange: (e) => {
-                    enableMain = Boolean(e.target.checked);
-                    if (enableMain) previewRatio = VIDEO_TEMPLATE_DEFS[mainTemplateId].ratio;
-                    render();
-                  },
-                }),
+                'div',
+                { className: `vadapt-slot-card ${enableMain ? 'is-selected' : ''}` },
+                el(
+                  'label',
+                  { className: 'vadapt-slot-trigger' },
+                  el('input', {
+                    type: 'checkbox',
+                    className: 'vadapt-sr-check',
+                    checked: enableMain,
+                    disabled: submitting,
+                    'data-vadapt-slot': 'video',
+                    onChange: (e) => {
+                      enableMain = Boolean(e.target.checked);
+                      if (enableMain) previewRatio = VIDEO_TEMPLATE_DEFS[mainTemplateId].ratio;
+                      render();
+                    },
+                  }),
+                  renderCheckIndicator(enableMain),
+                  el(
+                    'div',
+                    { className: 'vadapt-slot-main' },
+                    el(
+                      'div',
+                      { className: 'vadapt-slot-row' },
+                      el('span', { className: 'vadapt-slot-name' }, '商品视频'),
+                      el('span', { className: 'vadapt-slot-badge' }, '轮播首位 · 三平台通用'),
+                      el('span', { className: 'vadapt-slot-spec dash-mono' }, '≤60s'),
+                    ),
+                  ),
+                ),
                 el(
                   'div',
-                  { className: 'vadapt-tpl-info' },
-                  el(
-                    'div',
-                    { className: 'vadapt-tpl-head' },
-                    el('strong', null, '拼多多 · 商品视频（主图轮播首位）'),
-                    el('span', { className: 'dash-tag' }, '≤60秒 · 淘宝/京东通用'),
-                  ),
-                  el(
-                    'div',
-                    { className: 'vadapt-subratio-row' },
-                    ...['pdd_main_1x1', 'pdd_main_3x4', 'pdd_main_16x9'].map((tid) => {
-                      const def = VIDEO_TEMPLATE_DEFS[tid];
-                      return el(
-                        'button',
-                        {
-                          type: 'button',
-                          className: `vadapt-subratio-btn ${mainTemplateId === tid ? 'is-active' : ''}`,
-                          disabled: submitting,
-                          onClick: (ev) => {
-                            ev.preventDefault?.();
-                            ev.stopPropagation?.();
-                            mainTemplateId = tid;
-                            enableMain = true;
-                            previewRatio = def.ratio;
-                            render();
-                          },
+                  { className: 'vadapt-ratio-bar' },
+                  ...['pdd_main_1x1', 'pdd_main_3x4', 'pdd_main_16x9'].map((tid) => {
+                    const def = VIDEO_TEMPLATE_DEFS[tid];
+                    const active = enableMain && mainTemplateId === tid;
+                    return el(
+                      'button',
+                      {
+                        type: 'button',
+                        className: `vadapt-ratio-opt ${active ? 'is-active' : ''}`,
+                        disabled: submitting,
+                        onClick: (ev) => {
+                          ev.preventDefault?.();
+                          ev.stopPropagation?.();
+                          mainTemplateId = tid;
+                          enableMain = true;
+                          previewRatio = def.ratio;
+                          render();
                         },
-                        `${def.shortLabel} (${def.resolution})`,
-                      );
-                    }),
-                  ),
+                      },
+                      el('span', { className: 'vadapt-ratio-title' }, def.shortLabel),
+                      el('span', { className: 'vadapt-ratio-res dash-mono' }, def.resolution),
+                    );
+                  }),
                 ),
               ),
-            ),
-            el(
-              'div',
-              { className: `vadapt-tpl-card is-compact ${enableDetail ? 'is-selected' : ''}` },
+              // 槽位 3：商详视频（紧凑单行）
               el(
                 'label',
-                { className: 'vadapt-tpl-check' },
+                { className: `vadapt-slot-card is-compact ${enableDetail ? 'is-selected' : ''}` },
                 el('input', {
                   type: 'checkbox',
+                  className: 'vadapt-sr-check',
                   checked: enableDetail,
                   disabled: submitting,
                   'data-vadapt-slot': 'supplement',
@@ -446,32 +487,40 @@ export function openVideoAdaptModal({
                     render();
                   },
                 }),
+                renderCheckIndicator(enableDetail),
                 el(
                   'div',
-                  { className: 'vadapt-tpl-info' },
+                  { className: 'vadapt-slot-main' },
                   el(
                     'div',
-                    { className: 'vadapt-tpl-head' },
-                    el('strong', null, '拼多多 · 商详视频（可选，存至补充区）'),
-                    el('span', { className: 'dash-tag' }, '16:9 · ≤3分钟'),
+                    { className: 'vadapt-slot-row' },
+                    el('span', { className: 'vadapt-slot-name' }, '商详视频'),
+                    el('span', { className: 'vadapt-slot-badge' }, '可选 · 存至补充区'),
+                    el('span', { className: 'vadapt-slot-spec dash-mono' }, '16:9 · ≤3分'),
                   ),
                 ),
               ),
             ),
           ),
+          // 区块 2：画面填充方式（4 联图示卡片）
           el(
             'div',
             { className: 'vadapt-section' },
-            el('div', { className: 'vadapt-section-label' }, '2. 比例不一致时的画面适配方式'),
             el(
               'div',
-              { className: 'vadapt-fit-grid' },
+              { className: 'vadapt-section-head' },
+              el('span', { className: 'vadapt-section-title' }, '画面填充方式'),
+              el('span', { className: 'vadapt-section-hint' }, FIT_MODE_OPTIONS.find((o) => o.key === fitMode)?.desc || ''),
+            ),
+            el(
+              'div',
+              { className: 'vadapt-fit-row' },
               ...FIT_MODE_OPTIONS.map((opt) =>
                 el(
                   'button',
                   {
                     type: 'button',
-                    className: `vadapt-fit-btn ${fitMode === opt.key ? 'is-active' : ''}`,
+                    className: `vadapt-fit-card ${fitMode === opt.key ? 'is-active' : ''}`,
                     disabled: submitting,
                     title: opt.desc,
                     onClick: () => {
@@ -479,46 +528,69 @@ export function openVideoAdaptModal({
                       render();
                     },
                   },
-                  opt.label,
+                  el(
+                    'span',
+                    { className: `vadapt-fit-glyph is-${opt.key}`, 'aria-hidden': 'true' },
+                    el('span', { className: 'vadapt-fit-inner' }),
+                  ),
+                  el('span', { className: 'vadapt-fit-label' }, opt.label),
                 ),
               ),
             ),
           ),
+          // 区块 3：时长裁剪
           el(
             'div',
             { className: 'vadapt-section' },
-            el('div', { className: 'vadapt-section-label' }, '3. 时长裁剪与自动合规'),
             el(
               'div',
-              { className: 'vadapt-trim-row' },
-              el('span', { className: 'dash-muted' }, '起止秒数'),
-              el('input', {
-                type: 'number',
-                className: 'dash-input vadapt-num-input',
-                min: '0',
-                step: '0.5',
-                value: startSec,
-                disabled: submitting,
-                'aria-label': '起始秒数',
-                onInput: (e) => {
-                  startSec = e.target.value;
-                },
-              }),
-              el('span', { className: 'dash-muted' }, '至'),
-              el('input', {
-                type: 'number',
-                className: 'dash-input vadapt-num-input',
-                min: '0',
-                step: '0.5',
-                placeholder: srcDur > 0 ? String(srcDur) : '结尾',
-                value: endSec,
-                disabled: submitting,
-                'aria-label': '结束秒数',
-                onInput: (e) => {
-                  endSec = e.target.value;
-                },
-              }),
-              el('span', { className: 'dash-muted' }, '秒'),
+              { className: 'vadapt-section-head' },
+              el('span', { className: 'vadapt-section-title' }, '时长范围'),
+              effectiveClipDur > 0
+                ? el('span', { className: 'vadapt-dur-pill dash-mono' }, `截取 ${formatDuration(effectiveClipDur)}`)
+                : null,
+            ),
+            el(
+              'div',
+              { className: 'vadapt-trim-bar' },
+              el(
+                'label',
+                { className: 'vadapt-trim-field' },
+                el('span', { className: 'vadapt-trim-lbl' }, '起始'),
+                el('input', {
+                  type: 'number',
+                  className: 'dash-input vadapt-num-input',
+                  min: '0',
+                  step: '0.5',
+                  value: startSec,
+                  disabled: submitting,
+                  'aria-label': '起始秒数',
+                  onInput: (e) => {
+                    startSec = e.target.value;
+                  },
+                }),
+                el('span', { className: 'vadapt-trim-unit' }, 's'),
+              ),
+              el('span', { className: 'vadapt-trim-arrow' }, '→'),
+              el(
+                'label',
+                { className: 'vadapt-trim-field' },
+                el('span', { className: 'vadapt-trim-lbl' }, '结束'),
+                el('input', {
+                  type: 'number',
+                  className: 'dash-input vadapt-num-input',
+                  min: '0',
+                  step: '0.5',
+                  placeholder: srcDur > 0 ? String(srcDur) : '结尾',
+                  value: endSec,
+                  disabled: submitting,
+                  'aria-label': '结束秒数',
+                  onInput: (e) => {
+                    endSec = e.target.value;
+                  },
+                }),
+                el('span', { className: 'vadapt-trim-unit' }, 's'),
+              ),
               overMainCap
                 ? el(
                     'button',
@@ -532,7 +604,7 @@ export function openVideoAdaptModal({
                         render();
                       },
                     },
-                    '一键截 59 秒',
+                    '截前 59s',
                   )
                 : null,
             ),
@@ -540,14 +612,14 @@ export function openVideoAdaptModal({
               ? el(
                   'div',
                   { className: 'vadapt-tip is-warn' },
-                  '当前片段超过 60 秒；生成「商品视频」时后端会自动截断至 59.5 秒确保合规，「讲解视频」不受 60 秒限制。',
+                  '超过 60s 时，商品视频将自动截断至 59.5s 确保合规，讲解视频不受 60s 限制。',
                 )
               : null,
             needsShortFix
               ? el(
                   'div',
                   { className: 'vadapt-short-box' },
-                  el('div', { className: 'vadapt-tip is-warn' }, `当前片段仅 ${effectiveClipDur.toFixed(1)}s，低于拼多多讲解视频 10 秒下限，补足方式：`),
+                  el('div', { className: 'vadapt-tip is-warn' }, `当前仅 ${effectiveClipDur.toFixed(1)}s，低于讲解视频 10s 下限，请选择补足方式：`),
                   el(
                     'select',
                     {
@@ -569,9 +641,10 @@ export function openVideoAdaptModal({
           errorText ? el('div', { className: 'dash-notice err' }, errorText) : null,
         ),
       ),
+      // 底部操作栏（复用标准 .dash-modal-footer）
       el(
         'div',
-        { className: 'vadapt-footer' },
+        { className: 'dash-modal-footer vadapt-footer' },
         el(
           'label',
           { className: 'vadapt-replace-check' },
@@ -583,7 +656,7 @@ export function openVideoAdaptModal({
               replaceExisting = Boolean(e.target.checked);
             },
           }),
-          el('span', null, '替换目标槽位已有视频（旧视频自动备份至留档区，原件不丢失）'),
+          el('span', null, '替换目标槽位旧视频（旧视频自动备份留档）'),
         ),
         el(
           'div',
@@ -602,13 +675,13 @@ export function openVideoAdaptModal({
             'button',
             {
               type: 'button',
-              className: 'dash-btn dash-btn-primary',
+              className: `dash-btn dash-btn-primary vadapt-submit-btn ${submitting ? 'is-loading' : ''}`,
               'data-vadapt-submit': 'true',
               disabled: submitting || targets.length === 0,
               onClick: () => void handleConfirm(),
             },
             svgIcon('sparkles', { size: 14 }),
-            el('span', null, submitting ? '正在转码生成中（约 5~20 秒）...' : `一键生成并写入槽位 (${targets.length})`),
+            el('span', null, submitting ? '转码生成中，请稍候...' : `生成并写入槽位 (${targets.length})`),
           ),
         ),
       ),

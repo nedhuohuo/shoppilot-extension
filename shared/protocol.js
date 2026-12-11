@@ -187,6 +187,8 @@ export const API_ENDPOINTS = Object.freeze({
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/draft`,
   packUploads: (coreId, platform) =>
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/uploads`,
+  packSyncAck: (coreId, platform) =>
+    `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/sync-ack`,
   materialMappings: '/api/ext/v1/materials/mappings',
   materialMappingsClear: '/api/ext/v1/materials/mappings/clear',
   materialFile: (sha256) => `/api/ext/v1/materials/file/${encodeURIComponent(sha256)}`,
@@ -333,6 +335,7 @@ export const MSG = Object.freeze({
   PACK_LATEST: 'ext.packs.latest',
   PACK_DRAFT_PATCH: 'ext.packs.draft.patch',
   PACK_UPLOAD_RECORD: 'ext.packs.uploads.record',
+  PACK_SYNC_ACK: 'ext.packs.sync.ack',
 
   // 素材空间上传与发布填充
   MATERIAL_MAPPINGS_GET: 'ext.materials.mappings.get',

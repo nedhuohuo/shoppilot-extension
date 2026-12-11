@@ -252,6 +252,7 @@ export function renderPlatformPacks({
   loadLatestPack,
   loadMappings,
   onSyncStatusLoaded = null,
+  onAckPlatformSync = null,
   onSaveDraft,
   onSaveCoreSkus = null,
   onCompilePack,
@@ -340,6 +341,7 @@ export function renderPlatformPacks({
   let loadingPack = false;
   let compiling = false;
   let runningAi = false;
+  let ackingPlatform = '';
   let infoDirty = false;
   let floatingError = '';
   let activeNoticeSync = null;
@@ -2499,10 +2501,44 @@ export function renderPlatformPacks({
     );
   }
 
+  async function handleAckPlatformSync(plat) {
+    if (typeof onAckPlatformSync !== 'function' || ackingPlatform) return;
+    const platInfo = PLATFORM_URLS[plat] || { label: plat };
+    ackingPlatform = plat;
+    render();
+    try {
+      const res = await onAckPlatformSync(plat);
+      const nextSync = res?.sync_status || (res && typeof res.needs_update === 'boolean' ? res : null);
+      if (nextSync) {
+        syncCache[plat] = nextSync;
+        if (product && typeof product === 'object') {
+          product.platform_sync = {
+            ...(product.platform_sync || {}),
+            [plat]: nextSync,
+          };
+        }
+        onSyncStatusLoaded?.(plat, nextSync, uploadCache[plat], packCache[plat] || null);
+      }
+      notice = {
+        tone: 'ok',
+        text: `已手动移除 ${platInfo.label} 待更新标识（后续修改资料仍会自动提醒）`,
+      };
+    } catch (err) {
+      notice = {
+        tone: 'err',
+        text: `移除 ${platInfo.label} 待更新标识失败：${err?.message || String(err)}`,
+      };
+    } finally {
+      ackingPlatform = '';
+      render();
+    }
+  }
+
   function renderUploadHistorySection(platInfo, uploads, pendingState, currentCoreRev) {
     const list = Array.isArray(uploads) ? uploads : [];
     const visibleList = uploadsShowAll ? list : list.slice(0, 5);
     const hasMore = list.length > 5;
+    const isAcking = ackingPlatform === activePlatform;
 
     return el(
       'section',
@@ -2514,13 +2550,25 @@ export function renderPlatformPacks({
           'div',
           { className: 'packs-section-title-wrap' },
           el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `平台上传记录 (${list.length})`),
-          pendingState.uploadNeedsSync
+          pendingState.uploadNeedsSync || pendingState.packNeedsSync
             ? el('span', { className: 'dash-tag tag-sync-alert', title: pendingState.summaryText }, '待更新')
-            : pendingState.packNeedsSync
-              ? el('span', { className: 'dash-tag tag-sync-alert', title: pendingState.summaryText }, '待更新')
-              : pendingState.hasUploaded
-                ? el('span', { className: 'dash-tag tag-ok' }, '已同步最新资料')
-                : el('span', { className: 'dash-tag' }, '尚未上传'),
+            : pendingState.hasUploaded
+              ? el('span', { className: 'dash-tag tag-ok' }, '已同步最新资料')
+              : el('span', { className: 'dash-tag' }, '尚未上传'),
+          (pendingState.uploadNeedsSync || pendingState.packNeedsSync) && typeof onAckPlatformSync === 'function'
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dash-btn dash-btn-sm packs-sync-dismiss-text-btn',
+                  disabled: isAcking,
+                  title: '确认当前平台已是最新，手动移除待更新标识（后续改动仍会自动提醒）',
+                  dataset: { action: 'dismiss_sync_alert_history' },
+                  onClick: () => void handleAckPlatformSync(activePlatform),
+                },
+                isAcking ? '移除中...' : '移除待更新',
+              )
+            : null,
         ),
         hasMore
           ? el(
@@ -2889,10 +2937,28 @@ export function renderPlatformPacks({
                 ? el(
                     'span',
                     {
-                      className: 'dash-tag tag-sync-alert',
+                      className: `dash-tag tag-sync-alert${typeof onAckPlatformSync === 'function' ? ' is-dismissible' : ''}`,
                       title: activePending.summaryText,
                     },
-                    activePending.badgeText,
+                    el('span', { className: 'packs-sync-badge-label' }, activePending.badgeText),
+                    typeof onAckPlatformSync === 'function'
+                      ? el(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'packs-sync-dismiss-btn',
+                            disabled: ackingPlatform === activePlatform,
+                            'aria-label': `手动移除 ${platInfo.label} 待更新标识`,
+                            title: '手动移除待更新标识（确认当前平台已是最新，后续修改资料仍会自动提醒）',
+                            dataset: { action: 'dismiss_sync_alert' },
+                            onClick: (e) => {
+                              e?.stopPropagation?.();
+                              void handleAckPlatformSync(activePlatform);
+                            },
+                          },
+                          ackingPlatform === activePlatform ? '…' : '×',
+                        )
+                      : null,
                   )
                 : activePending.hasUploaded
                   ? el(

@@ -689,6 +689,8 @@ export function renderBrandDifyModal({
   }
 
   function draw() {
+    const prevBatchScrollTop = Number(backdrop.querySelector?.('.brand-dify-batch-list')?.scrollTop || 0);
+    const prevBodyScrollTop = Number(backdrop.querySelector?.('.dash-modal-body')?.scrollTop || 0);
     clearNode(backdrop);
     const titleText =
       curMode === 'doc'
@@ -861,6 +863,14 @@ export function renderBrandDifyModal({
         ),
       ),
     );
+    const nextBatchList = backdrop.querySelector?.('.brand-dify-batch-list');
+    if (prevBatchScrollTop > 0 && nextBatchList && typeof nextBatchList.scrollTop === 'number') {
+      nextBatchList.scrollTop = prevBatchScrollTop;
+    }
+    const nextModalBody = backdrop.querySelector?.('.dash-modal-body');
+    if (prevBodyScrollTop > 0 && nextModalBody && typeof nextModalBody.scrollTop === 'number') {
+      nextModalBody.scrollTop = prevBodyScrollTop;
+    }
   }
 
   draw();

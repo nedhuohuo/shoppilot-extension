@@ -4367,3 +4367,110 @@ test('platform_packs: Taobao dual-space buttons, badges, video_folder_name input
     shim.restore();
   }
 });
+
+test('platform_packs supports manually dismissing 待更新 badge via onAckPlatformSync', async () => {
+  const shim = installDomShim();
+  try {
+    let ackedPlat = null;
+    let syncedCallbackState = null;
+    const product = {
+      core_id: 'pdd_ack_demo',
+      title: '犀牛折叠车装车袋',
+      model_code: 'RK20',
+      revision: 3,
+      skus: [{ sku_id: 's1', spec: '黑色', merchant_code: 'RK20-B', stock: 100, enabled: true }],
+      assets: [],
+      platform_sync: {
+        pdd: {
+          has_uploaded: true,
+          upload_count: 2,
+          needs_update: true,
+          pack_stale: false,
+          material_stale: false,
+          publish_stale: true,
+          badge_text: '待更新',
+          summary_text: '上传后有更新：标题更新',
+          changes: [{ code: 'core_title', short_label: '标题更新', label: '商品标题已变更' }],
+        },
+      },
+    };
+    const root = renderPlatformPacks({
+      product,
+      initialPlatform: 'pdd',
+      initialMode: 'view',
+      loadLatestPack: async () => ({
+        pack: {
+          pack_id: 'pk_pdd_ack',
+          version: 1,
+          ready: true,
+          shop_id: 'pdd-shop-1',
+          pack: {
+            core_revision: 3,
+            title: '犀牛折叠车装车袋',
+            folder_name: 'RK20',
+            skus: [],
+            media: { main: [], sku: [], detail: [], video: [], supplement: [] },
+          },
+        },
+        draft: { shop_id: 'pdd-shop-1', draft: { folder_name: 'RK20' } },
+        uploads: [],
+        sync_status: product.platform_sync.pdd,
+      }),
+      loadMappings: async () => [],
+      onSyncStatusLoaded: (plat, syncSt) => {
+        syncedCallbackState = { plat, syncSt };
+      },
+      onAckPlatformSync: async (plat) => {
+        ackedPlat = plat;
+        return {
+          acked_at: '2026-12-11T15:30:00+00:00',
+          sync_status: {
+            has_uploaded: true,
+            upload_count: 2,
+            needs_update: false,
+            pack_stale: false,
+            material_stale: false,
+            publish_stale: false,
+            manual_ack_at: '2026-12-11T15:30:00+00:00',
+            badge_text: '',
+            summary_text: '已同步（共 2 次上传）',
+            changes: [],
+          },
+        };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const dismissBtn = root.findAll((n) => n.dataset?.action === 'dismiss_sync_alert')[0];
+    assert.ok(dismissBtn, '操作栏待更新徽标内应渲染手动移除按钮');
+    assert.ok(
+      root.findAll((n) => n.dataset?.action === 'dismiss_sync_alert_history').length === 1,
+      '平台上传记录卡片标题旁应同时提供移除待更新按钮',
+    );
+    assert.ok(
+      root.findAll((n) => String(n.className || '').includes('tag-sync-alert')).length >= 1,
+      '移除前应展示待更新标识',
+    );
+
+    dismissBtn.dispatchEvent({ type: 'click', target: dismissBtn, stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(ackedPlat, 'pdd');
+    assert.equal(syncedCallbackState?.plat, 'pdd');
+    assert.equal(syncedCallbackState?.syncSt?.needs_update, false);
+    assert.equal(
+      root.findAll((n) => String(n.className || '').includes('tag-sync-alert')).length,
+      0,
+      '手动移除后操作栏与上传记录区的待更新标识应全部消失',
+    );
+    assert.equal(
+      root.findAll((n) => String(n.className || '').includes('packs-subtab-badge is-warn')).length,
+      0,
+      '平台子分栏的待更新角标应同步移除',
+    );
+    const syncedTags = root.findAll((n) => String(n.textContent || '').includes('已上传 2 次'));
+    assert.ok(syncedTags.length >= 1, '移除待更新后应保留真实上传次数，不伪造新上传');
+  } finally {
+    shim.restore();
+  }
+});

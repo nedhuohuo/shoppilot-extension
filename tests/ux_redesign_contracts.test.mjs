@@ -106,3 +106,20 @@ test('Phase 3: profit cockpit supports yesterday preset, asc/desc sort, exceptio
   assert.match(src, /tb_promo_daily_summary\.v1/);
   assert.match(src, /profit-alert-strip/);
 });
+
+test('Product detail header stack stretches full width without centering action rows', () => {
+  const css = readRel('dashboard/dashboard.css');
+  const stackBlock = css.match(/\.dash-detail-head-stack\s*\{[^}]+\}/)?.[0] || '';
+  const rowBlock = css.match(/\.dash-detail-head-row\s*\{[^}]+\}/)?.[0] || '';
+  const metaBlock = css.match(/\.dash-detail-meta-row\s*\{[^}]+\}/)?.[0] || '';
+  assert.match(stackBlock, /align-items:\s*stretch/, 'detail header stack must override .dash-page-header align-items: center');
+  assert.match(rowBlock, /width:\s*100%/, 'detail header row must span full width so back button & actions pin to edges');
+  assert.match(metaBlock, /width:\s*100%/, 'detail meta row must span full width and align left');
+});
+
+test('Core revision SKU editor supports editing and persisting original_price', () => {
+  const src = readRel('dashboard/dashboard.js');
+  assert.match(src, /el\('th',\s*null,\s*'原价 \(¥\)'\)/, 'core SKU table should render editable 原价 (¥) column');
+  assert.match(src, /core-sku-price-input/, 'core SKU table should render original_price input');
+  assert.match(src, /source_original_price:\s*parsedOp/, 'saving core revision should sync original_price and source_original_price');
+});

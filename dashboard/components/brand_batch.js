@@ -111,6 +111,8 @@ export function renderBrandSuggestModal({
 
   function draw() {
     backdrop.setAttribute?.('data-busy', applying ? 'true' : 'false');
+    const prevTableScrollTop = Number(dialog.querySelector?.('.brand-suggest-table-wrap')?.scrollTop || 0);
+    const prevBodyScrollTop = Number(dialog.querySelector?.('.dash-modal-body')?.scrollTop || 0);
     clearNode(dialog);
     const checkedCount = rows.filter((r) => r.checked && r.targetBrandId !== r.current_brand_id).length;
     const recommendedCount = rows.filter((r) => r.selected_by_default).length;
@@ -362,6 +364,14 @@ export function renderBrandSuggestModal({
         ),
       ),
     );
+    const nextTableWrap = dialog.querySelector?.('.brand-suggest-table-wrap');
+    if (prevTableScrollTop > 0 && nextTableWrap && typeof nextTableWrap.scrollTop === 'number') {
+      nextTableWrap.scrollTop = prevTableScrollTop;
+    }
+    const nextModalBody = dialog.querySelector?.('.dash-modal-body');
+    if (prevBodyScrollTop > 0 && nextModalBody && typeof nextModalBody.scrollTop === 'number') {
+      nextModalBody.scrollTop = prevBodyScrollTop;
+    }
   }
 
   void refreshSuggest();

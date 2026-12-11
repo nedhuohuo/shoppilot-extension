@@ -1343,6 +1343,16 @@ async function handleMessage(message, sender) {
       });
     }
 
+    case MSG.PACK_SYNC_ACK: {
+      const coreId = payload.core_id || payload.coreId;
+      const platform = payload.platform;
+      if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      return bridge.requestJson(API_ENDPOINTS.packSyncAck(coreId, platform), {
+        method: 'POST',
+        body: {},
+      });
+    }
+
     case MSG.MATERIAL_MAPPINGS_GET:
       return bridge.requestJson(API_ENDPOINTS.materialMappings, {
         method: 'GET',

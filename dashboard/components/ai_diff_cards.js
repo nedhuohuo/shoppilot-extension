@@ -899,7 +899,40 @@ export function renderAiDiffCards({
     return skuReviewPanelCache.get(id);
   }
 
-  function renderView() {
+  let renderedListEl = null;
+  let cardUiById = new Map();
+  let footerSummaryStrongEl = null;
+  let footerConfirmBtnEl = null;
+
+  function syncSelectionUi() {
+    const summary = selection.getSummary();
+    for (const [cardId, ui] of cardUiById.entries()) {
+      const isSel = selection.isSelected(cardId);
+      if (ui.checkboxEl && Boolean(ui.checkboxEl.checked) !== isSel) {
+        ui.checkboxEl.checked = isSel;
+      }
+      if (ui.cardEl) {
+        if (ui.cardEl.classList?.toggle) {
+          ui.cardEl.classList.toggle('is-selected', isSel);
+        } else {
+          const tokens = String(ui.cardEl.className || '')
+            .split(/\s+/)
+            .filter((t) => t && t !== 'is-selected');
+          if (isSel) tokens.push('is-selected');
+          ui.cardEl.className = tokens.join(' ');
+        }
+      }
+    }
+    if (footerSummaryStrongEl) {
+      footerSummaryStrongEl.textContent = summary.summaryText;
+    }
+    if (footerConfirmBtnEl) {
+      footerConfirmBtnEl.disabled = submitting || summary.selectedCount === 0;
+    }
+  }
+
+  function renderView({ resetListScroll = false } = {}) {
+    const prevListScrollTop = resetListScroll ? 0 : Number(renderedListEl?.scrollTop || 0);
     const summary = selection.getSummary();
 
     const imageReviewItems = selection.items.filter((item) =>
@@ -1016,7 +1049,7 @@ export function renderAiDiffCards({
               className: `ai-filter-pill ${activeFilter === f.key ? 'is-active' : ''}`,
               onClick: () => {
                 activeFilter = f.key;
-                renderView();
+                renderView({ resetListScroll: true });
               },
             },
             ...f.content,
@@ -1033,7 +1066,7 @@ export function renderAiDiffCards({
             className: 'dash-btn dash-btn-sm',
             onClick: () => {
               selection.selectAll();
-              renderView();
+              syncSelectionUi();
             },
           },
           '全选可采纳项',
@@ -1045,7 +1078,7 @@ export function renderAiDiffCards({
             className: 'dash-btn dash-btn-sm',
             onClick: () => {
               selection.clearAll();
-              renderView();
+              syncSelectionUi();
             },
           },
           '清空勾选',
@@ -1053,6 +1086,7 @@ export function renderAiDiffCards({
       ),
     );
 
+    const nextCardUiById = new Map();
     const listEl = el(
       'div',
       { className: 'ai-card-list' },
@@ -1066,21 +1100,25 @@ export function renderAiDiffCards({
 
             const isSkuReview = Boolean(product && isPriceSkuReviewCard(card, kind));
 
+            let checkboxEl = null;
             const controlEl = selectable
-              ? el(
-                  'label',
-                  { className: 'ai-card-check' },
-                  el('input', {
+              ? (() => {
+                  checkboxEl = el('input', {
                     type: 'checkbox',
                     checked,
                     dataset: { cardId: id, cardKind: kind },
                     onChange: (e) => {
                       selection.toggle(id, Boolean(e.target.checked));
-                      renderView();
+                      syncSelectionUi();
                     },
-                  }),
-                  el('span', null, meta.checkboxLabel),
-                )
+                  });
+                  return el(
+                    'label',
+                    { className: 'ai-card-check' },
+                    checkboxEl,
+                    el('span', null, meta.checkboxLabel),
+                  );
+                })()
               : el(
                   'span',
                   { className: 'ai-card-locked-tag' },
@@ -1091,7 +1129,7 @@ export function renderAiDiffCards({
                       : '仅人工补填',
                 );
 
-            return el(
+            const cardEl = el(
               'article',
               {
                 className: `ai-diff-card ${meta.accentClass} ${checked ? 'is-selected' : ''}`,
@@ -1126,6 +1164,10 @@ export function renderAiDiffCards({
                 ? getOrCreateSkuReviewBody(id, card)
                 : renderCardBody(card, kind, resolveMediaUrl),
             );
+            if (selectable) {
+              nextCardUiById.set(id, { cardEl, checkboxEl });
+            }
+            return cardEl;
           }),
     );
 
@@ -1141,13 +1183,39 @@ export function renderAiDiffCards({
           )
         : null;
 
+    const summaryStrongEl = el('strong', null, summary.summaryText);
+    const confirmBtnEl = el(
+      'button',
+      {
+        type: 'button',
+        className: 'dash-btn dash-btn-primary ai-confirm-btn',
+        disabled: submitting || summary.selectedCount === 0,
+        onClick: async () => {
+          if (submitting || selection.getSummary().selectedCount === 0) return;
+          submitting = true;
+          confirmError = '';
+          renderView();
+          try {
+            const payload = selection.buildConfirmPayload(proposalId);
+            await onConfirm?.(payload);
+          } catch (err) {
+            confirmError = err?.message || '提交确认失败';
+          } finally {
+            submitting = false;
+            renderView();
+          }
+        },
+      },
+      submitting ? '正在采纳所选变更...' : '确认采纳所选变更',
+    );
+
     const footerEl = el(
       'div',
       { className: 'ai-diff-footer' },
       el(
         'div',
         { className: 'ai-diff-summary' },
-        el('strong', null, summary.summaryText),
+        summaryStrongEl,
         confirmError ? el('div', { className: 'ai-confirm-error' }, confirmError) : null,
       ),
       el(
@@ -1165,37 +1233,22 @@ export function renderAiDiffCards({
               '取消',
             )
           : null,
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'dash-btn dash-btn-primary ai-confirm-btn',
-            disabled: submitting || summary.selectedCount === 0,
-            onClick: async () => {
-              if (submitting || summary.selectedCount === 0) return;
-              submitting = true;
-              confirmError = '';
-              renderView();
-              try {
-                const payload = selection.buildConfirmPayload(proposalId);
-                await onConfirm?.(payload);
-              } catch (err) {
-                confirmError = err?.message || '提交确认失败';
-              } finally {
-                submitting = false;
-                renderView();
-              }
-            },
-          },
-          submitting ? '正在采纳所选变更...' : '确认采纳所选变更',
-        ),
+        confirmBtnEl,
       ),
     );
+
+    cardUiById = nextCardUiById;
+    footerSummaryStrongEl = summaryStrongEl;
+    footerConfirmBtnEl = confirmBtnEl;
+    renderedListEl = listEl;
 
     if (imageReviewHintEl) {
       replaceChildrenStable(container, headerEl, toolbarEl, listEl, imageReviewHintEl, footerEl);
     } else {
       replaceChildrenStable(container, headerEl, toolbarEl, listEl, footerEl);
+    }
+    if (prevListScrollTop > 0 && typeof listEl.scrollTop === 'number') {
+      listEl.scrollTop = prevListScrollTop;
     }
   }
 

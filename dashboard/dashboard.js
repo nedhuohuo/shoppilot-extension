@@ -3295,17 +3295,22 @@ function renderCoreFactsTab(product) {
     brand_id: product.brand_id || '',
     source_shop_name: product.source_shop_name || '',
     notes: product.notes || '',
-    skus: (Array.isArray(product.skus) ? product.skus : []).map((s) => ({
-      sku_id: s.sku_id || s.source_sku_id || '',
-      spec: s.spec || s.name || '',
-      merchant_code: s.merchant_code || '',
-      current_price: s.current_price ?? '',
-      original_price: s.original_price ?? '',
-      stock: s.stock ?? '',
-      enabled: s.enabled !== false && s.disposition !== 'exclude',
-      _isNew: false,
-      _codeTouched: false,
-    })),
+    skus: (Array.isArray(product.skus) ? product.skus : []).map((s) => {
+      const rawCurrent = s.current_price ?? s.source_current_price ?? '';
+      const rawOriginal = s.original_price ?? s.source_original_price ?? '';
+      return {
+        ...s,
+        sku_id: s.sku_id || s.source_sku_id || '',
+        spec: s.spec || s.name || '',
+        merchant_code: s.merchant_code || '',
+        current_price: rawCurrent === null || rawCurrent === undefined ? '' : String(rawCurrent),
+        original_price: rawOriginal === null || rawOriginal === undefined ? '' : String(rawOriginal),
+        stock: s.stock ?? '',
+        enabled: s.enabled !== false && s.disposition !== 'exclude',
+        _isNew: false,
+        _codeTouched: false,
+      };
+    }),
   };
 
   let saving = false;
@@ -3343,11 +3348,33 @@ function renderCoreFactsTab(product) {
         disabled: saving,
         onClick: async () => {
           submittedOnce = true;
+          for (let i = 0; i < form.skus.length; i += 1) {
+            const rawOp = String(form.skus[i].original_price ?? '').trim();
+            if (rawOp !== '') {
+              const numOp = Number(rawOp);
+              if (!Number.isFinite(numOp) || numOp < 0 || !/^\d+(?:\.\d{1,2})?$/.test(rawOp)) {
+                localNotice = {
+                  tone: 'err',
+                  text: `SKU「${form.skus[i].spec || `#${i + 1}`}」原价格式不正确，请输入非负数字（最多两位小数）`,
+                };
+                draw();
+                return;
+              }
+            }
+          }
           saving = true;
           localNotice = null;
           draw();
           try {
-            const cleanSkus = form.skus.map(({ _isNew, _codeTouched, ...rest }) => rest);
+            const cleanSkus = form.skus.map(({ _isNew, _codeTouched, ...rest }) => {
+              const rawOp = String(rest.original_price ?? '').trim();
+              const parsedOp = rawOp === '' ? null : Number(Number(rawOp).toFixed(2));
+              return {
+                ...rest,
+                original_price: parsedOp,
+                source_original_price: parsedOp,
+              };
+            });
             await swOrThrow(MSG.PRODUCT_CORE_PATCH, {
               core_id: coreId,
               title: form.title.trim(),
@@ -3517,6 +3544,7 @@ function renderCoreFactsTab(product) {
                 merchant_code: '',
                 stock: 100,
                 current_price: '',
+                original_price: '',
                 enabled: true,
                 _isNew: true,
                 _codeTouched: false,
@@ -3546,7 +3574,7 @@ function renderCoreFactsTab(product) {
                   el('th', null, '采用'),
                   el('th', null, '规格名'),
                   el('th', null, '商家编码（实时校验）'),
-                  el('th', null, '来源参考价'),
+                  el('th', null, '原价 (¥)'),
                   el('th', null, '操作'),
                 ),
               ),
@@ -3615,8 +3643,34 @@ function renderCoreFactsTab(product) {
                     ),
                     el(
                       'td',
-                      { className: 'dash-mono dash-muted' },
-                      sku.current_price !== '' ? `¥${sku.current_price}` : '—',
+                      null,
+                      el(
+                        'div',
+                        { className: 'core-sku-price-cell' },
+                        el('input', {
+                          type: 'text',
+                          inputmode: 'decimal',
+                          className: 'dash-input dash-mono core-sku-price-input',
+                          'aria-label': `SKU ${skuIdx + 1} 原价`,
+                          placeholder: '如 128.00',
+                          title:
+                            sku.current_price !== ''
+                              ? `设置 SKU 原价（采集现价参考：¥${sku.current_price}）`
+                              : '设置 SKU 原价（保存后同步供三平台资料包预填参考）',
+                          value: sku.original_price,
+                          onInput: (e) => {
+                            sku.original_price = e.target.value;
+                            markCoreDirty();
+                          },
+                        }),
+                        sku.current_price !== '' && String(sku.current_price) !== String(sku.original_price)
+                          ? el(
+                              'span',
+                              { className: 'dash-muted dash-mono core-sku-ref-price', title: '采集来源现价参考' },
+                              `现价 ¥${sku.current_price}`,
+                            )
+                          : null,
+                      ),
                     ),
                     el(
                       'td',
@@ -3832,6 +3886,42 @@ function renderProductDetailView() {
           }
           syncDetailPacksTabBadge();
         }
+      },
+      onAckPlatformSync: async (plat) => {
+        const res = await swOrThrow(MSG.PACK_SYNC_ACK, { core_id: coreId, platform: plat });
+        const nextSync = res?.sync_status || null;
+        if (nextSync && state.currentProduct?.core_id === coreId) {
+          state.currentProduct.platform_sync = {
+            ...(state.currentProduct.platform_sync || {}),
+            [plat]: nextSync,
+          };
+          const listIdx = Array.isArray(state.products)
+            ? state.products.findIndex((p) => (p.core_id || p.id) === coreId)
+            : -1;
+          if (listIdx >= 0) {
+            const target = state.products[listIdx];
+            state.products[listIdx] = {
+              ...target,
+              platform_sync: {
+                ...(target.platform_sync || {}),
+                [plat]: {
+                  ...(target.platform_sync?.[plat] || {}),
+                  has_uploaded: Boolean(nextSync.has_uploaded),
+                  upload_count: Number(nextSync.upload_count || 0),
+                  needs_update: Boolean(nextSync.needs_update),
+                  pack_stale: Boolean(nextSync.pack_stale),
+                  material_stale: Boolean(nextSync.material_stale),
+                  publish_stale: Boolean(nextSync.publish_stale),
+                  manual_ack_at: nextSync.manual_ack_at || '',
+                  badge_text: nextSync.badge_text || '',
+                  summary_text: nextSync.summary_text || '',
+                },
+              },
+            };
+          }
+          syncDetailPacksTabBadge();
+        }
+        return res;
       },
       onSaveDraft: (cid, plat, draft) =>
         swOrThrow(MSG.PACK_DRAFT_PATCH, { core_id: cid, platform: plat, ...draft }),
