@@ -84,6 +84,13 @@ export function createUpdateMessageHandlers({
       });
     },
 
+    async [MSG.EXTENSION_DOWNLOAD_POLICY](payload = {}, sender) {
+      assertFirstParty(sender, '下载 Chrome 自动更新策略配置');
+      const osType = String(payload?.os || 'macos').trim().toLowerCase() === 'windows' ? 'windows' : 'macos';
+      const endpoint = osType === 'windows' ? API_ENDPOINTS.extensionPolicyWindows : API_ENDPOINTS.extensionPolicyMacos;
+      return bridge.requestBinaryBase64(endpoint);
+    },
+
     async [MSG.EXTENSION_RELEASES_LIST](_payload = {}, sender) {
       assertFirstParty(sender, '查看扩展历史发行包');
       return bridge.requestJson(API_ENDPOINTS.adminExtensionReleases, { method: 'GET' });

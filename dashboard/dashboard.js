@@ -4970,6 +4970,103 @@ function renderSettingsView() {
                 )
               : null,
           ),
+          upd?.available && latest
+            ? el(
+                'div',
+                {
+                  style: {
+                    marginTop: '12px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    border: '1px solid var(--sp-border-soft)',
+                    background: 'var(--sp-bg-subtle, #f8fafc)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  },
+                },
+                el(
+                  'div',
+                  { className: 'dash-field-label', style: { margin: '0' } },
+                  'Chrome 后台静默自动更新（一次性配置，之后无需再手动下载拖动）',
+                ),
+                el(
+                  'div',
+                  { className: 'dash-muted', style: { fontSize: '12px', lineHeight: '1.6' } },
+                  'macOS：下载描述文件后双击 →「系统设置 → 隐私与安全性 → 描述文件」点击安装 → 在扩展管理页移除旧的手动解压版本并重启 Chrome。之后发版将自动静默升级，或在扩展页点「更新」立即升级。',
+                ),
+                el(
+                  'div',
+                  { className: 'dash-row-actions', style: { flexWrap: 'wrap' } },
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      disabled: updateDownloading,
+                      onClick: async () => {
+                        updateDownloading = true;
+                        draw();
+                        try {
+                          const res = await sendSw(MSG.EXTENSION_DOWNLOAD_POLICY, { os: 'macos' });
+                          if (!res?.ok || !res.data?.base64) {
+                            throw new Error(res?.error || '下载 macOS 策略文件失败');
+                          }
+                          triggerBase64FileDownload({
+                            base64: res.data.base64,
+                            filename: res.data.filename || 'ShopPilot-Chrome-AutoUpdate.mobileconfig',
+                            contentType: res.data.contentType || 'application/x-apple-aspen-config',
+                          });
+                          updateFeedback = {
+                            tone: 'ok',
+                            text: '已下载 ShopPilot-Chrome-AutoUpdate.mobileconfig，双击并在「系统设置 → 描述文件」安装后重启 Chrome 即可开启自动更新。',
+                          };
+                        } catch (err) {
+                          updateFeedback = { tone: 'err', text: err?.message || '下载策略文件失败' };
+                        } finally {
+                          updateDownloading = false;
+                          draw();
+                        }
+                      },
+                    },
+                    '下载 macOS 自动更新配置 (.mobileconfig)',
+                  ),
+                  el(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dash-btn dash-btn-sm',
+                      disabled: updateDownloading,
+                      onClick: async () => {
+                        updateDownloading = true;
+                        draw();
+                        try {
+                          const res = await sendSw(MSG.EXTENSION_DOWNLOAD_POLICY, { os: 'windows' });
+                          if (!res?.ok || !res.data?.base64) {
+                            throw new Error(res?.error || '下载 Windows 注册表文件失败');
+                          }
+                          triggerBase64FileDownload({
+                            base64: res.data.base64,
+                            filename: res.data.filename || 'ShopPilot-Chrome-AutoUpdate.reg',
+                            contentType: res.data.contentType || 'text/plain; charset=utf-8',
+                          });
+                          updateFeedback = {
+                            tone: 'ok',
+                            text: '已下载 ShopPilot-Chrome-AutoUpdate.reg，以管理员身份双击导入并重启 Chrome 即可开启自动更新。',
+                          };
+                        } catch (err) {
+                          updateFeedback = { tone: 'err', text: err?.message || '下载注册表文件失败' };
+                        } finally {
+                          updateDownloading = false;
+                          draw();
+                        }
+                      },
+                    },
+                    '下载 Windows 自动更新注册表 (.reg)',
+                  ),
+                ),
+              )
+            : null,
           isAdmin && Array.isArray(state.extensionReleases) && state.extensionReleases.length > 0
             ? el(
                 'div',

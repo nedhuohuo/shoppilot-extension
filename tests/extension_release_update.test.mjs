@@ -20,6 +20,7 @@ import {
   generateExtensionKeyPem,
   parseEnvFile,
   uploadReleaseZip,
+  verifyCrx3Buffer,
 } from '../scripts/build_release.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -92,8 +93,14 @@ test('build_release.mjs generates deterministic manifest key, Chrome extension I
     assert.equal(res.hasFixedKey, true);
     assert.ok(fs.existsSync(res.zipPath));
     assert.match(res.zipSha256, /^[0-9a-f]{64}$/);
+    assert.ok(fs.existsSync(res.crxPath), '传入私钥时应同时构建 CRX3 自动更新包');
+    assert.match(res.crxSha256, /^[0-9a-f]{64}$/);
+    const crxVerified = verifyCrx3Buffer(fs.readFileSync(res.crxPath));
+    assert.equal(crxVerified.verified, true);
+    assert.equal(crxVerified.extensionId, extId);
     const manifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8'));
     assert.equal(manifest.key, pubB64);
+    assert.equal(manifest.update_url, 'https://nas.example.com:4443/api/ext/v1/extension/updates.xml');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -176,6 +183,12 @@ test('update_handlers enforces first-party sender boundary, caches check result,
       };
     },
     async requestBinaryBase64(reqPath) {
+      if (reqPath === '/api/ext/v1/extension/policy/macos') {
+        return { base64: 'PD94bWw=', filename: 'ShopPilot-Chrome-AutoUpdate.mobileconfig', contentType: 'application/x-apple-aspen-config', size: 5 };
+      }
+      if (reqPath === '/api/ext/v1/extension/policy/windows') {
+        return { base64: 'V2lu', filename: 'ShopPilot-Chrome-AutoUpdate.reg', contentType: 'text/plain', size: 3 };
+      }
       assert.equal(reqPath, '/api/ext/v1/extension/download');
       return { base64: 'UEs=', filename: 'shoppilot-extension-v1.1.0.zip', contentType: 'application/zip', size: 2 };
     },
@@ -219,6 +232,15 @@ test('update_handlers enforces first-party sender boundary, caches check result,
 
   const dl = await runtime.handlers[MSG.EXTENSION_DOWNLOAD_UPDATE]({}, { firstParty: true });
   assert.equal(dl.filename, 'shoppilot-extension-v1.1.0.zip');
+
+  await assert.rejects(
+    () => runtime.handlers[MSG.EXTENSION_DOWNLOAD_POLICY]({ os: 'macos' }, { firstParty: false }),
+    (err) => err.code === 'FORBIDDEN_SENDER',
+  );
+  const macPolicy = await runtime.handlers[MSG.EXTENSION_DOWNLOAD_POLICY]({ os: 'macos' }, { firstParty: true });
+  assert.equal(macPolicy.filename, 'ShopPilot-Chrome-AutoUpdate.mobileconfig');
+  const winPolicy = await runtime.handlers[MSG.EXTENSION_DOWNLOAD_POLICY]({ os: 'windows' }, { firstParty: true });
+  assert.equal(winPolicy.filename, 'ShopPilot-Chrome-AutoUpdate.reg');
 
   await runtime.handlers[MSG.EXTENSION_OPEN_EXTENSIONS_PAGE]({}, { firstParty: true });
   assert.equal(openedExtPage, true);

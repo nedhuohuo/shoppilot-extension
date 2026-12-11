@@ -212,6 +212,173 @@ export function resolvePublicKey({ key = '', keyFile = '', repoRoot = REPO_ROOT 
   return '';
 }
 
+export function resolvePrivateKeyPem({ key = '', keyFile = '', repoRoot = REPO_ROOT } = {}) {
+  let raw = '';
+  if (key) {
+    raw = String(key).trim();
+  } else if (keyFile) {
+    const resolved = path.resolve(repoRoot, keyFile);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`找不到扩展密钥文件：${resolved}`);
+    }
+    raw = fs.readFileSync(resolved, 'utf8').trim();
+  }
+  if (!raw || !raw.includes('PRIVATE KEY-----')) {
+    return '';
+  }
+  // 校验私钥格式有效
+  crypto.createPrivateKey(raw);
+  return raw;
+}
+
+function encodeProtobufVarint(num) {
+  let n = BigInt(num);
+  const out = [];
+  do {
+    let byte = Number(n & 0x7fn);
+    n >>= 7n;
+    if (n > 0n) byte |= 0x80;
+    out.push(byte);
+  } while (n > 0n);
+  return Buffer.from(out);
+}
+
+function encodeProtobufBytesField(fieldNumber, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const tag = encodeProtobufVarint((BigInt(fieldNumber) << 3n) | 2n);
+  const len = encodeProtobufVarint(buf.length);
+  return Buffer.concat([tag, len, buf]);
+}
+
+function decodeProtobufVarint(buf, offset) {
+  let result = 0n;
+  let shift = 0n;
+  let pos = offset;
+  while (pos < buf.length) {
+    const byte = buf[pos++];
+    result |= BigInt(byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) {
+      return { value: Number(result), nextOffset: pos };
+    }
+    shift += 7n;
+    if (shift > 63n) throw new Error('CRX3 protobuf varint 溢出');
+  }
+  throw new Error('CRX3 protobuf varint 截断');
+}
+
+function parseProtobufFields(buf) {
+  const fields = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    const { value: key, nextOffset: afterKey } = decodeProtobufVarint(buf, pos);
+    pos = afterKey;
+    const fieldNumber = key >> 3;
+    const wireType = key & 0x7;
+    if (wireType !== 2) {
+      throw new Error(`CRX3 protobuf 不支持的 wireType=${wireType}`);
+    }
+    const { value: len, nextOffset: afterLen } = decodeProtobufVarint(buf, pos);
+    pos = afterLen;
+    if (pos + len > buf.length) {
+      throw new Error('CRX3 protobuf 长度越界');
+    }
+    fields.push({ fieldNumber, data: buf.subarray(pos, pos + len) });
+    pos += len;
+  }
+  return fields;
+}
+
+/**
+ * 按 Chromium CRX3 规范（components/crx_file/crx3.proto）将扩展 ZIP 签名为 CRX3 包。
+ */
+export function buildCrx3Buffer(zipBytes, privateKeyPem) {
+  const zipBuf = Buffer.isBuffer(zipBytes) ? zipBytes : Buffer.from(zipBytes);
+  const privKey = crypto.createPrivateKey(privateKeyPem);
+  const pubKey = crypto.createPublicKey(privKey);
+  const spkiDer = Buffer.from(pubKey.export({ type: 'spki', format: 'der' }));
+  const crxId = crypto.createHash('sha256').update(spkiDer).digest().subarray(0, 16);
+
+  const signedHeaderData = encodeProtobufBytesField(1, crxId);
+  const signPrefix = Buffer.from('CRX3 SignedData\0', 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(signedHeaderData.length, 0);
+  const signature = crypto.sign(
+    'RSA-SHA256',
+    Buffer.concat([signPrefix, lenBuf, signedHeaderData, zipBuf]),
+    privKey,
+  );
+
+  const keyProof = Buffer.concat([
+    encodeProtobufBytesField(1, spkiDer),
+    encodeProtobufBytesField(2, signature),
+  ]);
+  const header = Buffer.concat([
+    encodeProtobufBytesField(2, keyProof),
+    encodeProtobufBytesField(10000, signedHeaderData),
+  ]);
+
+  const magic = Buffer.from('Cr24', 'ascii');
+  const versionBuf = Buffer.alloc(4);
+  versionBuf.writeUInt32LE(3, 0);
+  const headerLenBuf = Buffer.alloc(4);
+  headerLenBuf.writeUInt32LE(header.length, 0);
+
+  return Buffer.concat([magic, versionBuf, headerLenBuf, header, zipBuf]);
+}
+
+/**
+ * 解析并加密验签 CRX3 二进制包（用于构建自检与单测）。
+ */
+export function verifyCrx3Buffer(crxBytes) {
+  const buf = Buffer.isBuffer(crxBytes) ? crxBytes : Buffer.from(crxBytes);
+  if (buf.length < 16 || buf.subarray(0, 4).toString('ascii') !== 'Cr24') {
+    throw new Error('无效 CRX3 魔数');
+  }
+  const version = buf.readUInt32LE(4);
+  if (version !== 3) {
+    throw new Error(`非 CRX3 版本: ${version}`);
+  }
+  const headerLen = buf.readUInt32LE(8);
+  if (headerLen <= 0 || 12 + headerLen >= buf.length) {
+    throw new Error('CRX3 头部长度非法');
+  }
+  const headerBuf = buf.subarray(12, 12 + headerLen);
+  const zipBuf = buf.subarray(12 + headerLen);
+  const headerFields = parseProtobufFields(headerBuf);
+  const proofField = headerFields.find((f) => f.fieldNumber === 2);
+  const signedDataField = headerFields.find((f) => f.fieldNumber === 10000);
+  if (!proofField || !signedDataField) {
+    throw new Error('CRX3 缺少 RSA 证明或 signed_header_data');
+  }
+  const proofFields = parseProtobufFields(proofField.data);
+  const publicKeyDer = proofFields.find((f) => f.fieldNumber === 1)?.data;
+  const signature = proofFields.find((f) => f.fieldNumber === 2)?.data;
+  const signedFields = parseProtobufFields(signedDataField.data);
+  const crxId = signedFields.find((f) => f.fieldNumber === 1)?.data;
+  if (!publicKeyDer || !signature || !crxId || crxId.length !== 16) {
+    throw new Error('CRX3 证明或 crx_id 结构不完整');
+  }
+  const expectedCrxId = crypto.createHash('sha256').update(publicKeyDer).digest().subarray(0, 16);
+  if (!crxId.equals(expectedCrxId)) {
+    throw new Error('CRX3 crx_id 与公钥不匹配');
+  }
+  const signPrefix = Buffer.from('CRX3 SignedData\0', 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(signedDataField.data.length, 0);
+  const pubKeyObj = crypto.createPublicKey({ key: publicKeyDer, format: 'der', type: 'spki' });
+  const verified = crypto.verify(
+    'RSA-SHA256',
+    Buffer.concat([signPrefix, lenBuf, signedDataField.data, zipBuf]),
+    pubKeyObj,
+    signature,
+  );
+  if (!verified) {
+    throw new Error('CRX3 RSA-SHA256 验签失败');
+  }
+  const extensionId = deriveChromeExtensionId(publicKeyDer.toString('base64'));
+  return { version, extensionId, zipSize: zipBuf.length, headerSize: headerLen, verified: true };
+}
+
 export function buildRelease({
   apiUrl,
   outRel = 'dist/shoppilot-extension',
@@ -223,7 +390,9 @@ export function buildRelease({
   const { normalized, originPattern, isLoopback } = normalizeTargetApi(apiUrl);
   const outDir = path.resolve(repoRoot, outRel);
   const manifestPublicKey = resolvePublicKey({ key, keyFile, repoRoot });
+  const privateKeyPem = resolvePrivateKeyPem({ key, keyFile, repoRoot });
   const extensionId = manifestPublicKey ? deriveChromeExtensionId(manifestPublicKey) : '';
+  const updateUrl = manifestPublicKey ? `${normalized}/api/ext/v1/extension/updates.xml` : '';
 
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
@@ -259,12 +428,16 @@ export const API_BASE_URL = ${JSON.stringify(normalized)};
   delete manifest.optional_host_permissions;
   if (manifestPublicKey) {
     manifest.key = manifestPublicKey;
+    manifest.update_url = updateUrl;
   }
   fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 
   let zipPath = '';
   let zipSha256 = '';
   let zipSize = 0;
+  let crxPath = '';
+  let crxSha256 = '';
+  let crxSize = 0;
   if (!noZip) {
     zipPath = `${outDir}.zip`;
     fs.rmSync(zipPath, { force: true });
@@ -272,6 +445,15 @@ export const API_BASE_URL = ${JSON.stringify(normalized)};
     const zipBytes = fs.readFileSync(zipPath);
     zipSha256 = crypto.createHash('sha256').update(zipBytes).digest('hex');
     zipSize = zipBytes.length;
+
+    if (privateKeyPem) {
+      crxPath = `${outDir}.crx`;
+      const crxBytes = buildCrx3Buffer(zipBytes, privateKeyPem);
+      verifyCrx3Buffer(crxBytes);
+      fs.writeFileSync(crxPath, crxBytes);
+      crxSha256 = crypto.createHash('sha256').update(crxBytes).digest('hex');
+      crxSize = crxBytes.length;
+    }
   }
 
   return {
@@ -279,6 +461,10 @@ export const API_BASE_URL = ${JSON.stringify(normalized)};
     zipPath,
     zipSha256,
     zipSize,
+    crxPath,
+    crxSha256,
+    crxSize,
+    updateUrl,
     version: String(manifest.version || ''),
     apiBaseUrl: normalized,
     originPattern,
@@ -441,6 +627,10 @@ async function main() {
   }
   if (built.zipPath) {
     console.log(`[build_release] 已生成分发压缩包: ${built.zipPath} (${built.zipSize} bytes, sha256=${built.zipSha256})`);
+  }
+  if (built.crxPath) {
+    console.log(`[build_release] 已生成 CRX3 自更新包: ${built.crxPath} (${built.crxSize} bytes, sha256=${built.crxSha256})`);
+    console.log(`[build_release] Chrome 自动更新清单 (update_url): ${built.updateUrl}`);
   }
 
   if (opts.upload) {
