@@ -17,8 +17,21 @@
   const HOST_ID = 'sp-publish-fill-bar';
   if (document.getElementById(HOST_ID)) return;
 
-  // 直接读取 draft 与 pack 原始目录字段（不经过 normalizePack 的 model 回退），归一化后再过滤占位目录
-  function extractEffectivePackFolder(packResp, normalizeFolderPath, isMatchableFolder) {
+  // 优先读取 active_shop_binding（多店铺严格隔离），仅在旧版响应无 shop_bindings 字段时回退 draft/pack 目录
+  function extractEffectivePackFolder(
+    packResp,
+    normalizeFolderPath,
+    isMatchableFolder,
+    extractActiveShopBinding,
+    activeShopId = '',
+  ) {
+    if (typeof extractActiveShopBinding === 'function') {
+      const bindingInfo = extractActiveShopBinding(packResp, activeShopId);
+      if (bindingInfo.hasBindingContract) {
+        const normalized = normalizeFolderPath(bindingInfo.folderName);
+        return normalized && isMatchableFolder(normalized) ? normalized : '';
+      }
+    }
     const raw = packResp?.data && typeof packResp.data === 'object' ? packResp.data : (packResp ?? {});
     const draftRaw = raw?.draft?.draft?.folder_name ?? raw?.draft?.folder_name ?? '';
     const packObj = raw?.pack && typeof raw.pack === 'object' ? raw.pack : raw;
@@ -41,8 +54,21 @@
     return '';
   }
 
-  // 直接读取淘宝草稿与资料包中的独立视频目录字段（草稿显式清空 '' 时不回退旧 pack）
-  function extractEffectiveVideoFolder(packResp, normalizeTbVideoFolder, isMatchableFolder) {
+  // 优先读取 active_shop_binding 中的独立视频目录（多店铺严格隔离），无 shop_bindings 契约时回退旧 draft/pack
+  function extractEffectiveVideoFolder(
+    packResp,
+    normalizeTbVideoFolder,
+    isMatchableFolder,
+    extractActiveShopBinding,
+    activeShopId = '',
+  ) {
+    if (typeof extractActiveShopBinding === 'function') {
+      const bindingInfo = extractActiveShopBinding(packResp, activeShopId);
+      if (bindingInfo.hasBindingContract) {
+        const normalized = normalizeTbVideoFolder(bindingInfo.videoFolderName);
+        return normalized && isMatchableFolder(normalized) ? normalized : '';
+      }
+    }
     const raw = packResp?.data && typeof packResp.data === 'object' ? packResp.data : (packResp ?? {});
     const draftInner = raw?.draft?.draft && typeof raw.draft.draft === 'object' ? raw.draft.draft : null;
     const draftOuter = raw?.draft && typeof raw.draft === 'object' ? raw.draft : null;
@@ -134,6 +160,20 @@
         getTopBadgeSpec,
         renderReadinessPill,
       },
+      {
+        PUBLISH_SHOP_SWITCHER_CSS,
+        buildShopScopedUrl,
+        createShopSwitcherController,
+        extractActiveShopBinding,
+        extractUrlShopHint,
+        isConfirmedPublishShop,
+        normalizePromoCandidates,
+        normalizePublishShop,
+        normalizePublishShopList,
+        readLastConfirmedShop,
+        resolveActivePublishShop,
+        writeLastConfirmedShop,
+      },
       adapterMod,
     ] = await Promise.all([
       import(chrome.runtime.getURL('content/shadow_bar.js')),
@@ -143,6 +183,7 @@
       import(chrome.runtime.getURL('content/risk_sentinel.js')),
       import(chrome.runtime.getURL('content/publish/adapters/base_adapter.js')),
       import(chrome.runtime.getURL('content/publish/publish_readiness.js')),
+      import(chrome.runtime.getURL('shared/publish_shop.js')),
       import(chrome.runtime.getURL(`content/publish/adapters/${platform}_adapter.js`)),
     ]);
 
@@ -153,22 +194,8 @@
           ? adapterMod.createTbAdapter()
           : adapterMod.createJdAdapter();
 
-    const FALLBACK_SHOP_IDS = new Set([
-      '',
-      'default',
-      '拼多多当前店铺',
-      'pdd_current_shop',
-      '淘宝当前店铺',
-      '淘宝/千牛当前店铺',
-      'tb_current_shop',
-      '京东当前店铺',
-      '京东/京麦当前店铺',
-      'jd_current_shop',
-    ]);
-
     // 最高优先级：进入页面立即只读判定商品状态
-    const ctx = adapter.detectContext(document, location.href);
-    const shopKey = `${platform}:${ctx.shopId || 'default'}`;
+    let ctx = adapter.detectContext(document, location.href);
     const platformInfo = PLATFORM_URLS[platform] || {
       label: platform.toUpperCase(),
       materialSpace: '',
@@ -187,23 +214,81 @@
       return LISTING_STATE_LABELS[listingState] || '发布页';
     }
 
+    const urlParams = parseUrlParams(location.href);
+    const preferredCoreId = urlParams.get('coreId') || urlParams.get('core_id') || '';
+
+    const state = {
+      context: ctx,
+      readOnlyLocked: Boolean(ctx.readOnlyLocked),
+      lockReason: ctx.lockReason || '',
+      products: [],
+      selectedCoreId: preferredCoreId,
+      publishShops: [],
+      promoCandidates: [],
+      activeShop: null,
+      shopSource: 'none',
+      detectedShopName: ctx.shopDetected ? String(ctx.shopName || '') : '',
+      urlShopHint: extractUrlShopHint(location.href),
+      manualShopSelected: false,
+      shopSyncInFlight: false,
+      pack: null,
+      packStatus: preferredCoreId ? 'loading' : 'unselected',
+      packError: '',
+      mappingsError: '',
+      loadSeq: 0,
+      mappings: [],
+      mappingsBySha: new Map(),
+      running: false,
+      paused: false,
+      stopRequested: false,
+      waitingSkipResolve: null,
+      waitingSkipLabel: '',
+      riskBroken: false,
+      riskReason: '',
+      recordingReceipt: false,
+      resettingRisk: false,
+      activeTab: 'log', // 'log' | 'diff'
+      logFilter: 'all', // 'all' | 'alerts'
+      logs: [],
+      diffReport: null,
+      lastReceipt: null,
+    };
+
+    const getActiveShopId = () => (isConfirmedPublishShop(state.activeShop) ? state.activeShop.shop_id : '');
+    const getActiveShopName = () => (isConfirmedPublishShop(state.activeShop) ? state.activeShop.shop_name : '');
+    const hasConfirmedShop = () => Boolean(getActiveShopId());
+    const getRiskShopKey = () => `${platform}:${getActiveShopId() || 'default'}`;
+
+    let bar = null;
+    let shopSwitcher = null;
+    let meterTimer = null;
+
+    const updateBarTitle = () => {
+      const shopName = getActiveShopName();
+      bar?.setTitle?.(shopName ? `${platformInfo.label} · ${shopName}` : platformInfo.label);
+    };
+
     function refreshPageContext({ rerender = false } = {}) {
       let changed = false;
+      let shouldResyncShop = false;
       try {
         const latest = adapter.detectContext(document, location.href);
         if (!latest) return ctx;
 
-        const currentId = String(ctx.shopId || '').trim();
-        const nextId = String(latest.shopId || '').trim();
-        if (nextId && (!FALLBACK_SHOP_IDS.has(nextId) || FALLBACK_SHOP_IDS.has(currentId)) && nextId !== currentId) {
-          ctx.shopId = nextId;
-          changed = true;
+        const prevDetectedName = state.detectedShopName;
+        const prevPlatId = String(ctx.platformShopId || '').trim();
+        const nextDetectedName = latest.shopDetected ? String(latest.shopName || '').trim() : '';
+        const nextPlatId = latest.shopDetected ? String(latest.platformShopId || '').trim() : '';
+        if (latest.shopDetected && (nextDetectedName !== prevDetectedName || nextPlatId !== prevPlatId || !hasConfirmedShop())) {
+          shouldResyncShop = true;
         }
-        if (latest.shopName && latest.shopName !== ctx.shopName && (!FALLBACK_SHOP_IDS.has(latest.shopName) || FALLBACK_SHOP_IDS.has(ctx.shopName))) {
-          ctx.shopName = latest.shopName;
-          bar?.setTitle?.(`${platformInfo.label} · ${ctx.shopName}`);
-          changed = true;
-        }
+        ctx.shopId = latest.shopId;
+        ctx.shopName = latest.shopName;
+        ctx.platformShopId = latest.platformShopId;
+        ctx.shopDetected = latest.shopDetected;
+        ctx.isPlaceholderShop = latest.isPlaceholderShop;
+        state.detectedShopName = nextDetectedName;
+
         if (latest.goodsId !== ctx.goodsId) {
           ctx.goodsId = latest.goodsId;
         }
@@ -232,49 +317,14 @@
       } catch {
         // 忽略 SPA 瞬时 DOM 探测异常
       }
+      if (shouldResyncShop && !state.running) {
+        void syncPublishShop({ reason: 'dom_change' });
+      }
       if (changed && rerender && bar) {
         renderBar();
       }
       return ctx;
     }
-
-    function refreshShopContext() {
-      return refreshPageContext({ rerender: false });
-    }
-    const urlParams = parseUrlParams(location.href);
-    const preferredCoreId = urlParams.get('coreId') || urlParams.get('core_id') || '';
-
-    const state = {
-      context: ctx,
-      readOnlyLocked: Boolean(ctx.readOnlyLocked),
-      lockReason: ctx.lockReason || '',
-      products: [],
-      selectedCoreId: preferredCoreId,
-      pack: null,
-      packStatus: preferredCoreId ? 'loading' : 'unselected',
-      packError: '',
-      mappingsError: '',
-      loadSeq: 0,
-      mappings: [],
-      mappingsBySha: new Map(),
-      running: false,
-      paused: false,
-      stopRequested: false,
-      waitingSkipResolve: null,
-      waitingSkipLabel: '',
-      riskBroken: false,
-      riskReason: '',
-      recordingReceipt: false,
-      resettingRisk: false,
-      activeTab: 'log', // 'log' | 'diff'
-      logFilter: 'all', // 'all' | 'alerts'
-      logs: [],
-      diffReport: null,
-      lastReceipt: null,
-    };
-
-    let bar = null;
-    let meterTimer = null;
 
     const pushLog = ({ tier, step, message, elapsedMs = 0, tone = 'neutral', needsHuman = false }) => {
       const ts = new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -291,7 +341,7 @@
     };
 
     const gate = new RiskGate({
-      defaultShopKey: shopKey,
+      defaultShopKey: getRiskShopKey(),
       onStateChange: () => {
         renderBar();
       },
@@ -301,6 +351,7 @@
       doc: document,
       win: window,
       onRiskHit: async (hit) => {
+        const riskKey = getRiskShopKey();
         state.stopRequested = true;
         state.running = false;
         state.paused = false;
@@ -310,11 +361,11 @@
         }
         state.riskBroken = true;
         state.riskReason = hit.reason || '检测到风控验证/异常响应，已立即熔断';
-        gate.tripBreaker(shopKey, state.riskReason);
+        gate.tripBreaker(riskKey, state.riskReason);
         pushLog({ tier: '风控熔断', step: '哨兵告警', message: state.riskReason, tone: 'danger' });
         await sendSwMessage({
           type: MSG.RISK_TRIGGER_BREAK,
-          shopKey,
+          shopKey: riskKey,
           platform,
           reason: state.riskReason,
           code: hit.code || 'RISK_HIT',
@@ -327,7 +378,7 @@
 
     bar = createShadowBar({
       id: HOST_ID,
-      title: `${platformInfo.label} · ${ctx.shopName}`,
+      title: platformInfo.label,
       badgeText: state.readOnlyLocked ? state.lockReason : getListingStateLabel(ctx.listingState),
       badgeTone: state.readOnlyLocked ? 'danger' : 'neutral',
       drawerTitle: `${platformInfo.label} 填充日志与核对`,
@@ -380,11 +431,182 @@
         .sp-pub-diff-mismatch { color: var(--sp-danger); font-weight: 600; }
         .sp-pub-diff-missing { color: #b45309; font-weight: 600; }
         .sp-pub-footer { padding: 5px 8px; border-radius: 6px; background: var(--sp-warn-bg); border: 1px solid var(--sp-warn-border); color: #92400e; font-size: 12px; font-weight: 500; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+        ${PUBLISH_SHOP_SWITCHER_CSS}
         `,
       ),
     );
 
-    function getCurrentReadiness(metrics = gate.getMetrics(shopKey)) {
+    async function loadRegisteredPublishShops() {
+      const resp = await sendSwMessage({ type: MSG.PUBLISH_SHOPS_LIST, platform });
+      const raw = resp?.data ?? resp ?? {};
+      const shops = normalizePublishShopList(raw.shops ?? raw.items ?? [], platform);
+      const promoCandidates = normalizePromoCandidates(raw.promo_candidates ?? [], shops, platform);
+      state.publishShops = shops;
+      state.promoCandidates = promoCandidates;
+      return { shops, promoCandidates };
+    }
+
+    async function registerPublishShopViaSw({ shop_name, platform_shop_id }) {
+      const resp = await sendSwMessage({
+        type: MSG.PUBLISH_SHOP_CREATE,
+        platform,
+        shop_name,
+        ...(platform_shop_id ? { platform_shop_id } : {}),
+      });
+      if (resp?.ok === false) {
+        throw new Error(resp.error || '创建发布店铺失败');
+      }
+      return resp?.data ?? resp;
+    }
+
+    async function applyActiveShopSwitch(nextShop, { source = 'manual', warning = '', reloadPack = true } = {}) {
+      const prevId = getActiveShopId();
+      const nextId = isConfirmedPublishShop(nextShop) ? nextShop.shop_id : '';
+      state.activeShop = nextId ? nextShop : null;
+      state.shopSource = nextId ? source : 'none';
+      if (source === 'manual') {
+        state.manualShopSelected = true;
+      }
+      if (nextId) {
+        await writeLastConfirmedShop(platform, nextShop);
+      }
+      updateBarTitle();
+
+      const shopChanged = prevId !== nextId;
+      if (shopChanged) {
+        state.mappings = [];
+        state.mappingsBySha = new Map();
+        state.mappingsError = '';
+        state.diffReport = null;
+      }
+      if (warning) {
+        pushLog({ tier: '防跨店提醒', step: '店铺校验', message: warning, tone: 'warn' });
+      } else if (shopChanged && nextId && source === 'manual') {
+        pushLog({
+          tier: '店铺切换',
+          step: '切换店铺',
+          message: `已切换至「${nextShop.shop_name}」，已按该店重新加载目录绑定与素材映射`,
+          tone: 'ok',
+        });
+      }
+      if (shopChanged && reloadPack && state.selectedCoreId) {
+        await loadSelectedPack(state.selectedCoreId);
+      } else {
+        renderBar();
+      }
+      shopSwitcher?.refreshPopover?.();
+    }
+
+    async function syncPublishShop({ reason = 'init', reloadShops = false } = {}) {
+      if (state.shopSyncInFlight) return state.activeShop;
+      state.shopSyncInFlight = true;
+      try {
+        try {
+          const latest = adapter.detectContext(document, location.href);
+          if (latest) {
+            ctx.shopId = latest.shopId;
+            ctx.shopName = latest.shopName;
+            ctx.platformShopId = latest.platformShopId;
+            ctx.shopDetected = latest.shopDetected;
+            ctx.isPlaceholderShop = latest.isPlaceholderShop;
+            state.detectedShopName = latest.shopDetected ? String(latest.shopName || '') : '';
+          }
+        } catch {
+          // 忽略 SPA 瞬时 DOM 探测异常
+        }
+        if (reloadShops || state.publishShops.length === 0) {
+          await loadRegisteredPublishShops();
+        }
+        if (reason !== 'init' && !ctx?.shopDetected && hasConfirmedShop()) {
+          return state.activeShop;
+        }
+        const lastConfirmed = await readLastConfirmedShop(platform);
+        const res = await resolveActivePublishShop({
+          platform,
+          detected: ctx,
+          registeredShops: state.publishShops,
+          urlHint: state.manualShopSelected ? '' : state.urlShopHint,
+          lastConfirmed,
+          prevActiveShop: state.activeShop,
+          registerShop: (req) => registerPublishShopViaSw(req),
+          saveLastConfirmed: (shop) => writeLastConfirmedShop(platform, shop),
+        });
+        state.publishShops = res.shops;
+        state.promoCandidates = normalizePromoCandidates(state.promoCandidates, res.shops, platform);
+        if (res.autoRegistered && res.shop) {
+          pushLog({
+            tier: '店铺登记',
+            step: '自动登记',
+            message: `已自动登记当前登录店铺「${res.shop.shop_name}」`,
+            tone: 'ok',
+          });
+        }
+        if (res.shop) {
+          const changed = getActiveShopId() !== res.shop.shop_id;
+          if (changed || reason === 'init') {
+            await applyActiveShopSwitch(res.shop, {
+              source: res.source,
+              warning: res.warning,
+              reloadPack: reason !== 'init',
+            });
+          } else if (res.warning) {
+            pushLog({ tier: '防跨店提醒', step: '店铺校验', message: res.warning, tone: 'warn' });
+          }
+        } else if (reason === 'init') {
+          state.activeShop = null;
+          state.shopSource = 'none';
+          updateBarTitle();
+          if (res.warning) {
+            pushLog({ tier: '店铺校验', step: '店铺识别', message: res.warning, tone: 'warn' });
+          }
+          renderBar();
+        }
+        return state.activeShop;
+      } catch (err) {
+        pushLog({
+          tier: '店铺加载',
+          step: '店铺列表',
+          message: `获取发布店铺列表失败：${String(err?.message || err)}`,
+          tone: 'warn',
+        });
+        return state.activeShop;
+      } finally {
+        state.shopSyncInFlight = false;
+        shopSwitcher?.refreshPopover?.();
+      }
+    }
+
+    async function handleCreateOrImportShop({ shop_name, platform_shop_id = '' }) {
+      const createdRaw = await registerPublishShopViaSw({ shop_name, platform_shop_id });
+      const created = normalizePublishShop(createdRaw?.shop ?? createdRaw, platform);
+      if (!created) {
+        throw new Error('后端未返回有效的店铺记录');
+      }
+      await loadRegisteredPublishShops();
+      await applyActiveShopSwitch(created, { source: 'manual', reloadPack: true });
+    }
+
+    shopSwitcher = createShopSwitcherController({
+      shadow: bar.shadow,
+      el,
+      platformLabel: platformInfo.label,
+      getState: () => ({
+        activeShop: state.activeShop,
+        publishShops: state.publishShops,
+        promoCandidates: state.promoCandidates,
+        detectedShopName: state.detectedShopName,
+        shopSource: state.shopSource,
+      }),
+      onSelectShop: (shop) => applyActiveShopSwitch(shop, { source: 'manual', reloadPack: true }),
+      onCreateShop: (payload) => handleCreateOrImportShop(payload),
+      onImportPromoCandidate: (cand) =>
+        handleCreateOrImportShop({
+          shop_name: cand.shop_name,
+          platform_shop_id: cand.shop_id || '',
+        }),
+    });
+
+    function getCurrentReadiness(metrics = gate.getMetrics(getRiskShopKey())) {
       return resolvePublishReadiness({
         selectedCoreId: state.selectedCoreId,
         pack: state.pack,
@@ -404,11 +626,12 @@
         targetSpace === 'video' && platformInfo.videoSpace
           ? platformInfo.videoSpace
           : platformInfo.materialSpace;
-      if (!base) return;
-      const sep = base.includes('?') ? '&' : '?';
-      const targetUrl = state.selectedCoreId
-        ? `${base}${sep}coreId=${encodeURIComponent(state.selectedCoreId)}&platform=${encodeURIComponent(platform)}`
-        : base;
+      const targetUrl = buildShopScopedUrl(base, {
+        coreId: state.selectedCoreId,
+        platform,
+        shopId: getActiveShopId(),
+      });
+      if (!targetUrl) return;
       sendSwMessage({ type: MSG.OPEN_URL_TAB, url: targetUrl });
     }
 
@@ -439,12 +662,14 @@
       state.packStatus = 'loading';
       renderBar();
 
+      const activeShopId = getActiveShopId();
       let packResp;
       try {
         packResp = await sendSwMessage({
           type: MSG.PACK_LATEST,
           core_id: nextCoreId,
           platform,
+          ...(activeShopId ? { shop_id: activeShopId } : {}),
         });
       } catch (err) {
         packResp = { ok: false, error: String(err?.message || err) };
@@ -480,19 +705,46 @@
 
       const normalizedPack = normalizePack(packResp);
 
-      // 严格优先草稿已锁定的目录；淘宝同时原子拉取图片目录与视频目录映射
-      refreshShopContext();
-      let resolvedFolder = extractEffectivePackFolder(packResp, normalizeFolderPath, isMatchableFolder);
+      // 严格优先当前店铺的 active_shop_binding；未确认店铺时绝不向后端发送占位 shop_id
+      let resolvedFolder = extractEffectivePackFolder(
+        packResp,
+        normalizeFolderPath,
+        isMatchableFolder,
+        extractActiveShopBinding,
+        activeShopId,
+      );
       const resolvedVideoFolder =
         platform === 'tb'
-          ? extractEffectiveVideoFolder(packResp, normalizeTbVideoFolder, isMatchableFolder)
+          ? extractEffectiveVideoFolder(
+              packResp,
+              normalizeTbVideoFolder,
+              isMatchableFolder,
+              extractActiveShopBinding,
+              activeShopId,
+            )
           : '';
+      if (!activeShopId) {
+        state.pack = normalizedPack;
+        state.packStatus = 'ready';
+        state.mappings = [];
+        state.mappingsBySha = new Map();
+        state.pack.folderName = resolvedFolder;
+        state.pack.videoFolderName = resolvedVideoFolder;
+        pushLog({
+          tier: '请先选择店铺',
+          step: '加载资料包',
+          message: `已加载 ${state.pack.coreId} v${state.pack.packVersion}，请先在顶条选择或新建发布店铺后再查询映射与填充`,
+          tone: 'warn',
+        });
+        renderBar();
+        return;
+      }
       let mapResp;
       try {
         mapResp = await sendSwMessage({
           type: MSG.MATERIAL_MAPPINGS_GET,
           platform,
-          shop_id: ctx.shopId,
+          shop_id: activeShopId,
           core_id: nextCoreId,
           ...(resolvedFolder ? { folder_name: resolvedFolder } : {}),
           ...(resolvedVideoFolder ? { video_folder_name: resolvedVideoFolder } : {}),
@@ -573,7 +825,13 @@
         pushLog({ tier: '只读锁', step: moduleKey, message: state.lockReason || '在售/审核中商品禁止写入', tone: 'danger' });
         return { ok: false, locked: true };
       }
+      const activeShopId = getActiveShopId();
+      if (!activeShopId) {
+        pushLog({ tier: '请先选择店铺', step: moduleKey, message: '未确认当前发布店铺，已拦截填充操作，请先选择店铺', tone: 'warn' });
+        return { ok: false, shopUnconfirmed: true };
+      }
       if (state.riskBroken || !state.pack) return { ok: false };
+      const riskKey = getRiskShopKey();
 
       const started = performance.now();
       const labels = {
@@ -587,18 +845,17 @@
       try {
         let res = null;
         if (moduleKey === 'basic') {
-          res = await adapter.fillBasic(document, state.pack, gate, shopKey);
+          res = await adapter.fillBasic(document, state.pack, gate, riskKey);
         } else if (moduleKey === 'skus') {
-          res = await adapter.fillSkus(document, state.pack, gate, shopKey);
+          res = await adapter.fillSkus(document, state.pack, gate, riskKey);
         } else if (moduleKey === 'images') {
-          res = await adapter.injectImagesFromSpace(document, state.pack, state.mappings, gate, shopKey);
+          res = await adapter.injectImagesFromSpace(document, state.pack, state.mappings, gate, riskKey);
         } else if (moduleKey === 'videos') {
-          res = await adapter.injectVideosFromSpace(document, state.pack, state.mappings, gate, shopKey);
+          res = await adapter.injectVideosFromSpace(document, state.pack, state.mappings, gate, riskKey);
         }
 
         // 若本次空间选图/选视频成功命中了远端素材（或检测到页面已填好），自动把未入库的远端映射回填到本地 SQLite，实时刷新顶条就绪状态
-        if (Array.isArray(res?.matchedMappings) && res.matchedMappings.length > 0) {
-          refreshPageContext({ rerender: false });
+        if (Array.isArray(res?.matchedMappings) && res.matchedMappings.length > 0 && activeShopId) {
           let savedAny = false;
           for (const m of res.matchedMappings) {
             const sha = String(m?.sha256 || '').toLowerCase();
@@ -617,7 +874,7 @@
             const saveResp = await sendSwMessage({
               type: MSG.MATERIAL_MAPPINGS_SAVE,
               platform,
-              shop_id: ctx.shopId,
+              shop_id: activeShopId,
               core_id: state.pack.coreId,
               folder_name: canonicalFolder,
               media_scope: mappingScope,
@@ -792,9 +1049,11 @@
 
     async function recordPublishFillUpload({ steps, totalSteps, failedCount = 0, status = 'completed', summary = '' }) {
       if (!state.pack?.coreId) return;
+      const activeShopId = getActiveShopId();
+      const activeShopName = getActiveShopName();
+      if (!activeShopId) return;
       const stepItems = Array.isArray(steps) ? steps : [];
       if (stepItems.length === 0 && Number(failedCount) <= 0) return;
-      refreshShopContext();
       let remoteGoodsId = '';
       try {
         const extracted = adapter.extractReceipt(document, location.href);
@@ -807,8 +1066,8 @@
         core_id: state.pack.coreId,
         platform,
         upload_type: 'publish_fill',
-        shop_id: ctx.shopId || '',
-        shop_name: ctx.shopName || '',
+        shop_id: activeShopId,
+        shop_name: activeShopName,
         folder_name: normalizeFolderPath(state.pack.folderName || ''),
         ...(platform === 'tb' && state.pack.videoFolderName
           ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
@@ -836,6 +1095,10 @@
     }
 
     async function handleSingleAction(moduleKey) {
+      if (!hasConfirmedShop()) {
+        pushLog({ tier: '请先选择店铺', step: moduleKey, message: '请先在顶条选择或新建发布店铺后再执行填充', tone: 'warn' });
+        return;
+      }
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates[moduleKey] !== false) return;
       state.running = true;
@@ -872,6 +1135,10 @@
     }
 
     async function handleRunAll() {
+      if (!hasConfirmedShop()) {
+        pushLog({ tier: '请先选择店铺', step: '按序填充', message: '请先在顶条选择或新建发布店铺后再执行按序填充', tone: 'warn' });
+        return;
+      }
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates.runAll !== false) return;
       state.running = true;
@@ -988,12 +1255,17 @@
 
     async function handleRecordReceipt() {
       if (state.recordingReceipt) return;
+      const activeShopId = getActiveShopId();
+      const activeShopName = getActiveShopName();
+      if (!activeShopId) {
+        pushLog({ tier: '请先选择店铺', step: '记录草稿回执', message: '未确认当前发布店铺，已拦截回执上报', tone: 'warn' });
+        return;
+      }
       const actionStates = getPublishActionStates(getCurrentReadiness());
       if (actionStates.receipt) return;
       state.recordingReceipt = true;
       renderBar();
       try {
-        refreshShopContext();
         const receipt = adapter.extractReceipt(document, location.href);
         const targetMode = platform === 'tb' ? 'warehouse' : platform === 'jd' ? 'not_onsale' : 'draft';
         const resp = await sendSwMessage({
@@ -1003,8 +1275,8 @@
           pack_id: state.pack.packId || '',
           core_revision: state.pack.coreRevision || 0,
           pack_manifest_sha256: state.pack.manifestSha256 || '',
-          shop_id: receipt.shopId || ctx.shopId || '',
-          shop_name: ctx.shopName || '',
+          shop_id: activeShopId,
+          shop_name: activeShopName,
           folder_name: normalizeFolderPath(state.pack.folderName || ''),
           ...(platform === 'tb' && state.pack.videoFolderName
             ? { video_folder_name: normalizeTbVideoFolder(state.pack.videoFolderName) }
@@ -1034,9 +1306,10 @@
       if (state.resettingRisk) return;
       state.resettingRisk = true;
       renderBar();
+      const riskKey = getRiskShopKey();
       try {
-        await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey, platform });
-        gate.resetBreakerManual(shopKey);
+        await sendSwMessage({ type: MSG.RISK_RESET_MANUAL, shopKey: riskKey, platform });
+        gate.resetBreakerManual(riskKey);
         sentinel.reset();
         state.riskBroken = false;
         state.riskReason = '';
@@ -1238,7 +1511,7 @@
     }
 
     function renderDrawer() {
-      const metrics = gate.getMetrics(shopKey);
+      const metrics = gate.getMetrics(getRiskShopKey());
       const tabHeader = el(
         'div',
         { className: 'sp-pub-tabs' },
@@ -1285,9 +1558,22 @@
     }
 
     function renderBar() {
-      const metrics = gate.getMetrics(shopKey);
+      const metrics = gate.getMetrics(getRiskShopKey());
+      const shopConfirmed = hasConfirmedShop();
       const readiness = getCurrentReadiness(metrics);
-      const actionStates = getPublishActionStates(readiness);
+      const rawActionStates = getPublishActionStates(readiness);
+      // 未确认真实发布店铺前，强拦截一切写入/填充/回执动作
+      const actionStates = shopConfirmed
+        ? rawActionStates
+        : {
+            ...rawActionStates,
+            basic: true,
+            skus: true,
+            images: true,
+            videos: true,
+            runAll: true,
+            receipt: true,
+          };
       const topBadge = getTopBadgeSpec(readiness, {
         listingStateLabel: getListingStateLabel(ctx.listingState),
         riskReason: state.riskReason || metrics.breakReason,
@@ -1337,7 +1623,17 @@
       }
 
       // 正常作业态（新建 / 草稿）
-      bar.setBadge(topBadge.text, topBadge.tone);
+      if (!shopConfirmed) {
+        bar.setBadge('请先选择店铺', 'warn');
+      } else {
+        bar.setBadge(topBadge.text, topBadge.tone);
+      }
+
+      const shopTrigger = shopSwitcher.renderTrigger({
+        activeShop: state.activeShop,
+        shopSource: state.shopSource,
+        disabled: state.running,
+      });
 
       const selectedProd = state.products.find(
         (p) => String(p.core_id ?? p.coreId ?? '') === state.selectedCoreId,
@@ -1372,7 +1668,7 @@
         onOpenMaterialSpace: openMaterialSpaceTab,
       });
 
-      bar.setMidContent(el('div', { className: 'sp-pub-bar-row' }, selectEl, readinessBadge));
+      bar.setMidContent(el('div', { className: 'sp-pub-bar-row' }, shopTrigger, selectEl, readinessBadge));
 
       const actionNodes = [
         el('button', { className: 'sp-pub-btn', 'data-action': 'basic', disabled: actionStates.basic, onClick: () => handleSingleAction('basic') }, '① 基础信息'),
@@ -1442,12 +1738,16 @@
       renderDrawer();
     }
 
+    // 先解析/确认发布店铺，再加载风控状态与资料包，杜绝发送占位 shop_id
+    await syncPublishShop({ reason: 'init', reloadShops: true });
+
     // 启动同步 SW 全局熔断状态
-    const riskResp = await sendSwMessage({ type: MSG.RISK_GET_STATE, shopKey, platform });
+    const initialRiskKey = getRiskShopKey();
+    const riskResp = await sendSwMessage({ type: MSG.RISK_GET_STATE, shopKey: initialRiskKey, platform });
     if (riskResp?.broken || riskResp?.data?.broken) {
       state.riskBroken = true;
       state.riskReason = riskResp.reason || riskResp.data?.reason || '该店铺处于全局风控熔断态';
-      gate.tripBreaker(shopKey, state.riskReason);
+      gate.tripBreaker(initialRiskKey, state.riskReason);
     }
 
     // 加载资料库列表
@@ -1462,6 +1762,8 @@
     let lastMappingsSyncAt = 0;
     async function refreshMappingsOnly() {
       if (state.running || !state.selectedCoreId || !state.pack) return;
+      const activeShopId = getActiveShopId();
+      if (!activeShopId) return;
       const now = Date.now();
       if (now - lastMappingsSyncAt < 1200) return;
       lastMappingsSyncAt = now;
@@ -1474,15 +1776,22 @@
       let nextFolder = prevFolder;
       let nextVideoFolder = prevVideoFolder;
       try {
-        // 同步在其他标签页（图片/视频空间）刚重新锁定的目录，并与映射原子更新，避免新目录混用旧映射
+        // 同步在其他标签页（图片/视频空间）刚重新锁定的店铺专属目录，并与映射原子更新，避免跨店或新目录混用旧映射
         const latestPackResp = await sendSwMessage({
           type: MSG.PACK_LATEST,
           core_id: coreId,
           platform,
+          shop_id: activeShopId,
         });
         if (state.running || seq !== state.loadSeq || state.selectedCoreId !== coreId || !state.pack) return;
         if (latestPackResp?.ok !== false && hasCompiledPackResponse(latestPackResp)) {
-          const latestFolder = extractEffectivePackFolder(latestPackResp, normalizeFolderPath, isMatchableFolder);
+          const latestFolder = extractEffectivePackFolder(
+            latestPackResp,
+            normalizeFolderPath,
+            isMatchableFolder,
+            extractActiveShopBinding,
+            activeShopId,
+          );
           if (latestFolder) {
             nextFolder = latestFolder;
           }
@@ -1491,13 +1800,15 @@
               latestPackResp,
               normalizeTbVideoFolder,
               isMatchableFolder,
+              extractActiveShopBinding,
+              activeShopId,
             );
           }
         }
         const mapResp = await sendSwMessage({
           type: MSG.MATERIAL_MAPPINGS_GET,
           platform,
-          shop_id: ctx.shopId,
+          shop_id: activeShopId,
           core_id: coreId,
           ...(nextFolder ? { folder_name: nextFolder } : {}),
           ...(nextVideoFolder ? { video_folder_name: nextVideoFolder } : {}),
@@ -1570,7 +1881,9 @@
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         refreshPageContext({ rerender: true });
-        void refreshMappingsOnly();
+        if (!state.running) {
+          void syncPublishShop({ reason: 'visibility', reloadShops: true }).then(() => refreshMappingsOnly());
+        }
       }
     };
     const onRouteChange = () => {
@@ -1593,6 +1906,7 @@
       window.removeEventListener('popstate', onRouteChange);
       window.removeEventListener('hashchange', onRouteChange);
       sentinel.stop();
+      shopSwitcher?.destroy?.();
     });
   }
 

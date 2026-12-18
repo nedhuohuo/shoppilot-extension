@@ -146,6 +146,10 @@ export const API_ENDPOINTS = Object.freeze({
   jobStatus: (jobId) => `/api/ext/v1/jobs/${encodeURIComponent(jobId)}`,
   jobCancel: (jobId) => `/api/ext/v1/jobs/${encodeURIComponent(jobId)}/cancel`,
   shops: '/api/ext/v1/shops',
+  publishShops: '/api/ext/v1/publish-shops',
+  publishShopDetail: (shopId) => `/api/ext/v1/publish-shops/${encodeURIComponent(shopId)}`,
+  publishShopsMerge: '/api/ext/v1/publish-shops/merge',
+  publishShopsClaimLegacy: '/api/ext/v1/publish-shops/claim-legacy',
   brands: '/api/ext/v1/brands',
   brandDetail: (brandId) => `/api/ext/v1/brands/${encodeURIComponent(brandId)}`,
   productBrandSuggest: '/api/ext/v1/products/brand/suggest',
@@ -191,6 +195,8 @@ export const API_ENDPOINTS = Object.freeze({
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/uploads`,
   packSyncAck: (coreId, platform) =>
     `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/sync-ack`,
+  packShopBinding: (coreId, platform) =>
+    `/api/ext/v1/products/${encodeURIComponent(coreId)}/packs/${encodeURIComponent(platform)}/shop-binding`,
   materialMappings: '/api/ext/v1/materials/mappings',
   materialMappingsClear: '/api/ext/v1/materials/mappings/clear',
   materialFile: (sha256) => `/api/ext/v1/materials/file/${encodeURIComponent(sha256)}`,
@@ -296,6 +302,11 @@ export const MSG = Object.freeze({
 
   // 资料库与手动打包
   SHOPS_LIST: 'ext.shops.list',
+  PUBLISH_SHOPS_LIST: 'ext.publish_shops.list',
+  PUBLISH_SHOP_CREATE: 'ext.publish_shops.create',
+  PUBLISH_SHOP_UPDATE: 'ext.publish_shops.update',
+  PUBLISH_SHOPS_MERGE: 'ext.publish_shops.merge',
+  PUBLISH_SHOPS_CLAIM_LEGACY: 'ext.publish_shops.claim_legacy',
   BRANDS_LIST: 'ext.brands.list',
   BRAND_CREATE: 'ext.brands.create',
   BRAND_UPDATE: 'ext.brands.update',
@@ -338,7 +349,9 @@ export const MSG = Object.freeze({
   PACK_LATEST: 'ext.packs.latest',
   PACK_DRAFT_PATCH: 'ext.packs.draft.patch',
   PACK_UPLOAD_RECORD: 'ext.packs.uploads.record',
+  PACK_UPLOADS_LIST: 'ext.packs.uploads.list',
   PACK_SYNC_ACK: 'ext.packs.sync.ack',
+  PACK_SHOP_BINDING_SAVE: 'ext.pack.shop_binding.save',
 
   // 素材空间上传与发布填充
   MATERIAL_MAPPINGS_GET: 'ext.materials.mappings.get',

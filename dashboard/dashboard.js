@@ -3776,7 +3776,7 @@ function renderHistoryTab(product) {
                     'tr',
                     null,
                     el('td', null, PLATFORM_URLS[rec.platform]?.label || rec.platform),
-                    el('td', { className: 'dash-mono' }, rec.shop_id || '—'),
+                    el('td', { className: 'dash-mono', title: rec.shop_id || '' }, rec.shop_name || rec.shop_id || '—'),
                     el('td', { className: 'dash-mono' }, rec.draft_id || rec.remote_goods_id || '—'),
                     el('td', null, el('span', { className: 'dash-tag tag-ok' }, rec.status || '已保存草稿')),
                     el('td', { className: 'dash-mono dash-muted' }, rec.created_at || '—'),
@@ -3864,8 +3864,20 @@ function renderProductDetailView() {
           render();
         }
       },
-      loadLatestPack: (cid, plat) => swOrThrow(MSG.PACK_LATEST, { core_id: cid, platform: plat }),
+      loadLatestPack: (cid, plat, shopId = '') =>
+        swOrThrow(MSG.PACK_LATEST, {
+          core_id: cid,
+          platform: plat,
+          ...(shopId ? { shop_id: shopId } : {}),
+        }),
       loadMappings: (query) => swOrThrow(MSG.MATERIAL_MAPPINGS_GET, query),
+      loadPublishShops: (plat) =>
+        swOrThrow(MSG.PUBLISH_SHOPS_LIST, plat ? { platform: plat } : {}),
+      onCreatePublishShop: (payload) => swOrThrow(MSG.PUBLISH_SHOP_CREATE, payload),
+      onUpdatePublishShop: (payload) => swOrThrow(MSG.PUBLISH_SHOP_UPDATE, payload),
+      onMergePublishShops: (payload) => swOrThrow(MSG.PUBLISH_SHOPS_MERGE, payload),
+      onClaimLegacyShops: (payload) => swOrThrow(MSG.PUBLISH_SHOPS_CLAIM_LEGACY, payload),
+      onSaveShopBinding: (payload) => swOrThrow(MSG.PACK_SHOP_BINDING_SAVE, payload),
       onSyncStatusLoaded: (plat, syncSt, uploads, latestPack = null) => {
         if (state.currentProduct?.core_id === coreId) {
           state.currentProduct.platform_sync = {
@@ -3887,8 +3899,12 @@ function renderProductDetailView() {
           syncDetailPacksTabBadge();
         }
       },
-      onAckPlatformSync: async (plat) => {
-        const res = await swOrThrow(MSG.PACK_SYNC_ACK, { core_id: coreId, platform: plat });
+      onAckPlatformSync: async (plat, shopId = '') => {
+        const res = await swOrThrow(MSG.PACK_SYNC_ACK, {
+          core_id: coreId,
+          platform: plat,
+          ...(shopId ? { shop_id: shopId } : {}),
+        });
         const nextSync = res?.sync_status || null;
         if (nextSync && state.currentProduct?.core_id === coreId) {
           state.currentProduct.platform_sync = {
@@ -3915,6 +3931,10 @@ function renderProductDetailView() {
                   manual_ack_at: nextSync.manual_ack_at || '',
                   badge_text: nextSync.badge_text || '',
                   summary_text: nextSync.summary_text || '',
+                  changes: Array.isArray(nextSync.changes) ? nextSync.changes : [],
+                  pack_changes: Array.isArray(nextSync.pack_changes) ? nextSync.pack_changes : [],
+                  stale_shops: Array.isArray(nextSync.stale_shops) ? nextSync.stale_shops : [],
+                  shops: Array.isArray(nextSync.shops) ? nextSync.shops : [],
                 },
               },
             };
@@ -4358,7 +4378,7 @@ function renderPublicationsView() {
                         prodLabel,
                       ),
                     ),
-                    el('td', { className: 'dash-mono' }, pub.shop_id || '—'),
+                    el('td', { className: 'dash-mono', title: pub.shop_id || '' }, pub.shop_name || pub.shop_id || '—'),
                     el('td', { className: 'dash-mono' }, pub.draft_id || pub.remote_goods_id || '—'),
                     el('td', null, el('span', { className: 'dash-tag tag-ok' }, pub.status || '草稿已归档')),
                     el('td', { className: 'dash-mono dash-muted' }, pub.created_at || '—'),

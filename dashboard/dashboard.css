@@ -8097,3 +8097,319 @@ div.vadapt-slot-card {
 .vadapt-submit-btn.is-loading {
   cursor: wait;
 }
+
+/* ==========================================================================
+ * 三平台多店铺发布总览条、历史未归属数据认领横幅与店铺管理弹窗
+ * ========================================================================== */
+.publish-shop-strip {
+  background: var(--sp-bg);
+  border: 1px solid var(--sp-border-soft);
+  border-radius: var(--sp-radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--sp-shadow-card);
+}
+
+.publish-shop-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.publish-shop-strip-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.publish-shop-strip-title {
+  font-size: var(--sp-text-base);
+  font-weight: 700;
+  color: var(--sp-fg);
+}
+
+.publish-shop-strip-hint {
+  font-size: var(--sp-text-xs);
+}
+
+.publish-shop-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px dashed var(--sp-border);
+  background: var(--sp-surface-warm);
+}
+
+.publish-shop-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  gap: 10px;
+}
+
+.publish-shop-card {
+  border: 1px solid var(--sp-border-soft);
+  border-radius: var(--sp-radius-sm);
+  background: var(--sp-surface-warm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color var(--sp-dur-fast) var(--sp-ease), background-color var(--sp-dur-fast) var(--sp-ease), box-shadow var(--sp-dur-fast) var(--sp-ease);
+}
+
+.publish-shop-card:hover {
+  border-color: var(--sp-border-strong);
+  background: var(--sp-bg);
+}
+
+.publish-shop-card:focus-visible {
+  outline: none;
+  box-shadow: var(--sp-focus-ring);
+}
+
+.publish-shop-card.is-active {
+  border-color: var(--sp-primary);
+  background: var(--sp-primary-soft);
+  box-shadow: inset 3px 0 0 var(--sp-primary);
+}
+
+.publish-shop-card.is-stale {
+  border-color: #fdba74;
+}
+
+.publish-shop-card.is-active.is-stale {
+  border-color: var(--sp-primary);
+  box-shadow: inset 3px 0 0 #ea580c;
+}
+
+.publish-shop-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.publish-shop-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.publish-shop-card-name {
+  font-size: var(--sp-text-base);
+  font-weight: 700;
+  color: var(--sp-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.publish-shop-card-id {
+  font-size: var(--sp-text-xs);
+  color: var(--sp-muted);
+  flex-shrink: 0;
+}
+
+.publish-shop-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.publish-shop-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-bg);
+  color: var(--sp-fg-secondary);
+  font-size: var(--sp-text-xs);
+}
+
+.publish-shop-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--sp-border-soft);
+}
+
+.publish-shop-jump-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: var(--sp-text-xs);
+}
+
+/* 历史未归属数据认领横幅 */
+.publish-legacy-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px solid var(--sp-warn-border);
+  background: var(--sp-warn-bg);
+  color: var(--sp-warn);
+}
+
+.publish-legacy-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.publish-legacy-icon {
+  flex-shrink: 0;
+  color: var(--sp-warn);
+}
+
+.publish-legacy-text {
+  font-size: var(--sp-text-xs);
+  font-weight: 600;
+  line-height: 1.45;
+  color: #92400e;
+}
+
+.publish-legacy-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.publish-legacy-select {
+  width: auto;
+  min-width: 160px;
+  max-width: 240px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: var(--sp-text-xs);
+}
+
+.packs-dir-shop-tag {
+  background: var(--sp-primary-soft);
+  border-color: var(--sp-replace-border);
+  color: var(--sp-primary-hover);
+}
+
+/* 发布店铺管理弹窗 */
+.publish-shop-mgr-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.publish-shop-mgr-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-surface-warm);
+}
+
+.publish-shop-mgr-heading {
+  margin: 0;
+  font-size: var(--sp-text-base);
+  font-weight: 700;
+  color: var(--sp-fg);
+}
+
+.publish-shop-mgr-create-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) minmax(140px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.publish-shop-mgr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.publish-shop-mgr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--sp-radius-sm);
+  border: 1px solid var(--sp-border-soft);
+  background: var(--sp-bg);
+}
+
+.publish-shop-mgr-row.is-candidate {
+  border-color: var(--sp-replace-border);
+  background: var(--sp-primary-soft);
+}
+
+.publish-shop-mgr-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.publish-shop-mgr-edit-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  flex-wrap: wrap;
+}
+
+.publish-shop-mgr-edit-fields .dash-input {
+  flex: 1 1 140px;
+}
+
+.publish-shop-mgr-merge-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 280px;
+}
+
+.publish-shop-merge-select {
+  width: auto;
+  min-width: 160px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: var(--sp-text-xs);
+}
+
+.publish-shop-mgr-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

@@ -7,6 +7,11 @@
  */
 
 import { injectFilesToInput, setNativeInputValue } from '../../../shared/dom_primitives.js';
+import {
+  findPageShopIdAttr,
+  findPageShopName,
+  isPlaceholderShopId,
+} from '../../../shared/publish_shop.js';
 import { MSG } from '../../../shared/protocol.js';
 import {
   compactAssetNameKey,
@@ -40,13 +45,19 @@ export const TB_SELECTORS = Object.freeze({
       '[class*="shopName--"]',
       '#qn_header [class*="UserArea_userName"]',
       '[class*="UserArea_userName"]',
+      '[class*="ShopInfo_shopName"]',
       '[data-testid="qn-shop-name"]',
+      '.qn-header-shop-name',
       '.qn-shop-name',
+      '.sucai-shop-name',
+      '.J_ShopName',
+      '.top-shop-name',
       '.shop-name',
       '.seller-nick',
       '.header-shop-name',
+      '[class*="shop-name"]',
     ],
-    shopIdAttr: ['[data-shop-id]', '[data-seller-id]'],
+    shopIdAttr: ['[data-shop-id]', '[data-seller-id]', '[data-user-id]'],
     statusBadges: [
       '[data-testid="item-status"]',
       '.sell-status-tag',
@@ -1635,20 +1646,22 @@ export class TbAdapter extends BasePlatformAdapter {
     let pageType = 'unknown';
     if (/(?:sucai\.wangpu\.taobao\.com|qn\.taobao\.com\/home\.htm\/(?:material|sucai-video))/i.test(href)) {
       pageType = 'material';
-    } else if (/item\.upload\.taobao\.com\/sell\/v2\/publish/i.test(href)) {
+    } else if (/item\.(?:upload|publish)\.taobao\.com/i.test(href)) {
       pageType = 'publish';
     }
 
-    const shopNameEl = queryFirst(doc, TB_SELECTORS.context.shopName);
-    const shopName = readTbShopNameText(shopNameEl) || '淘宝/千牛当前店铺';
-    const shopIdEl = queryFirst(doc, TB_SELECTORS.context.shopIdAttr);
-    const shopId =
-      params.get('shopId') ||
-      params.get('sellerId') ||
-      shopIdEl?.getAttribute?.('data-shop-id') ||
-      shopIdEl?.getAttribute?.('data-seller-id') ||
-      shopName ||
-      'tb_current_shop';
+    // 仅读取页面真实 DOM/平台参数店铺信息（屏蔽插件悬浮条，不将扩展导航 URL 的 shopId 误判为页面实测店铺）
+    const detectedShopName = findPageShopName(doc, TB_SELECTORS.context.shopName, readTbShopNameText);
+    const urlSellerId = String(params.get('sellerId') || params.get('seller_id') || '').trim();
+    const domShopId = findPageShopIdAttr(
+      doc,
+      TB_SELECTORS.context.shopIdAttr,
+      ['data-shop-id', 'data-seller-id', 'data-user-id'],
+    );
+    const platformShopId = (!isPlaceholderShopId(urlSellerId) ? urlSellerId : '') || domShopId;
+    const shopDetected = Boolean(detectedShopName || platformShopId);
+    const shopName = detectedShopName || '淘宝/千牛当前店铺';
+    const shopId = platformShopId || detectedShopName || 'tb_current_shop';
 
     const itemIdNode = queryFirst(doc, TB_SELECTORS.context.itemIdNode);
     const draftIdNode = queryFirst(doc, TB_SELECTORS.context.draftIdNode);
@@ -1704,6 +1717,9 @@ export class TbAdapter extends BasePlatformAdapter {
       mediaScope: videoSpace ? 'video' : (pageType === 'material' ? 'image' : 'all'),
       shopId: String(shopId),
       shopName,
+      platformShopId,
+      shopDetected,
+      isPlaceholderShop: !shopDetected,
       listingState,
       goodsId: String(goodsId),
       draftId: String(draftId),

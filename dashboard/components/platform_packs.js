@@ -41,8 +41,130 @@ import {
   findBrandById,
   renderBrandBadge,
 } from './brand_select.js';
+import {
+  buildPublishJumpUrl,
+  renderPublishShopBar,
+  renderPublishShopManagerModal,
+} from './publish_shop_bar.js';
 
 const UPLOAD_ROLE_SET = new Set(['main', 'sku', 'detail', 'video', 'video_explain', 'supplement']);
+
+/**
+ * 提取资料包或商品核心库中的全部可上传素材列表（按 sha256 去重），用于统计单店铺已传 X/Y。
+ */
+function collectUploadableMaterials(packInner, product) {
+  const media = packInner?.media && typeof packInner.media === 'object' ? packInner.media : null;
+  const raw = media
+    ? [
+        ...(Array.isArray(media.main) ? media.main : []),
+        ...(Array.isArray(media.sku) ? media.sku : []),
+        ...(Array.isArray(media.detail) ? media.detail : []),
+        ...(Array.isArray(media.video) ? media.video : []),
+        ...(Array.isArray(media.video_explain) ? media.video_explain : []),
+        ...(Array.isArray(media.supplement) ? media.supplement : []),
+      ]
+    : (Array.isArray(product?.assets) ? product.assets : []).filter(
+        (a) => a && (a.disposition || 'use') === 'use' && UPLOAD_ROLE_SET.has(String(a.role || '')),
+      );
+
+  const seenShas = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const sha = String(item.sha256 || '').trim().toLowerCase();
+    if (sha) {
+      if (seenShas.has(sha)) continue;
+      seenShas.add(sha);
+    }
+    out.push({ item, sha });
+  }
+  return out;
+}
+
+/**
+ * 统计指定店铺当前映射覆盖的素材数量与总素材数。
+ */
+function summarizeShopMaterialCounts(packInner, product, mappings) {
+  const materials = collectUploadableMaterials(packInner, product);
+  const mappedShas = new Set();
+  for (const m of Array.isArray(mappings) ? mappings : []) {
+    const sha = String(m?.local_sha256 ?? m?.sha256 ?? '').trim().toLowerCase();
+    if (sha) mappedShas.add(sha);
+  }
+  let uploaded = 0;
+  for (const entry of materials) {
+    if (entry.sha && mappedShas.has(entry.sha)) {
+      uploaded += 1;
+    }
+  }
+  return { uploaded, total: materials.length };
+}
+
+/**
+ * 从 PUBLISH_SHOPS_LIST 响应提取指定平台的发布店铺、推广候选店铺与历史未归属数据汇总。
+ */
+function parsePlatformShopsResponse(resp, platform) {
+  const allShops = Array.isArray(resp?.shops) ? resp.shops : [];
+  const shops = allShops.filter((s) => s && (!s.platform || s.platform === platform));
+  const allCandidates = Array.isArray(resp?.promo_candidates) ? resp.promo_candidates : [];
+  const promoCandidates = allCandidates.filter((c) => c && (!c.platform || c.platform === platform));
+  const rawLegacy = resp?.legacy_summary;
+  const legacySummary =
+    rawLegacy && typeof rawLegacy === 'object'
+      ? (rawLegacy[platform] && typeof rawLegacy[platform] === 'object' ? rawLegacy[platform] : null)
+      : null;
+  return { shops, promoCandidates, legacySummary };
+}
+
+/**
+ * 查找指定店铺在 PACK_LATEST 响应中的目录绑定记录。
+ */
+function findShopBindingRecord(latest, activeShopId, bindings) {
+  if (!activeShopId) return null;
+  if (
+    latest?.active_shop_binding &&
+    typeof latest.active_shop_binding === 'object' &&
+    (!latest.active_shop_binding.shop_id || latest.active_shop_binding.shop_id === activeShopId)
+  ) {
+    return latest.active_shop_binding;
+  }
+  for (const b of Array.isArray(bindings) ? bindings : []) {
+    if (b && String(b.shop_id || '') === activeShopId) return b;
+  }
+  return null;
+}
+
+/**
+ * 查找指定店铺的独立同步状态（优先 active_shop_sync，其次 sync_status.shops 匹配项）。
+ */
+function findShopSyncRecord(syncStatus, activeShopId) {
+  if (!syncStatus || typeof syncStatus !== 'object' || !activeShopId) return null;
+  if (
+    syncStatus.active_shop_sync &&
+    typeof syncStatus.active_shop_sync === 'object' &&
+    (!syncStatus.active_shop_sync.shop_id || syncStatus.active_shop_sync.shop_id === activeShopId)
+  ) {
+    return syncStatus.active_shop_sync;
+  }
+  if (Array.isArray(syncStatus.shops)) {
+    return syncStatus.shops.find((s) => s && String(s.shop_id || '') === activeShopId) || null;
+  }
+  return null;
+}
+
+/**
+ * 更新内存中的店铺目录绑定数组（同 shop_id 原地更新，不存在则追加）。
+ */
+function upsertLocalShopBinding(bindings, shopId, patch) {
+  const list = Array.isArray(bindings) ? [...bindings] : [];
+  const idx = list.findIndex((b) => b && String(b.shop_id || '') === shopId);
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...patch, shop_id: shopId };
+    return list;
+  }
+  list.push({ shop_id: shopId, folder_name: '', video_folder_name: '', ...patch });
+  return list;
+}
 
 /**
  * 统计淘宝图片空间与视频空间的分仓就绪数（单一前端口径，supplement 按 MIME/扩展名自动分仓）。
@@ -270,8 +392,19 @@ export function renderPlatformPacks({
   brands = null,
   onChangeProductBrand = null,
   onCreateBrand = null,
+  loadPublishShops = null,
+  onCreatePublishShop = null,
+  onUpdatePublishShop = null,
+  onMergePublishShops = null,
+  onClaimLegacyShops = null,
+  onSaveShopBinding = null,
 } = {}) {
   const coreId = product?.core_id || product?.id || '';
+  const multiShopEnabled = Boolean(
+    typeof loadPublishShops === 'function' ||
+      typeof onCreatePublishShop === 'function' ||
+      typeof onSaveShopBinding === 'function',
+  );
   let brandList = Array.isArray(brands) ? [...brands] : [];
   let selectedBrandId = String(product?.brand_id || '').trim();
   let brandDirty = false;
@@ -338,6 +471,18 @@ export function renderPlatformPacks({
   const draftState = {};
   const proposalsByPlatform = {};
   const packPendingByPlatform = { pdd: false, tb: false, jd: false };
+  const publishShopsByPlatform = { pdd: [], tb: [], jd: [] };
+  const publishShopsLoaded = { pdd: false, tb: false, jd: false };
+  const promoCandidatesByPlatform = { pdd: [], tb: [], jd: [] };
+  const legacySummaryByPlatform = { pdd: null, tb: null, jd: null };
+  const activeShopIdByPlatform = { pdd: '', tb: '', jd: '' };
+  const shopBindingsByPlatform = { pdd: [], tb: [], jd: [] };
+  const activeShopBindingByPlatform = { pdd: null, tb: null, jd: null };
+  const mappedCountByPlatform = { pdd: {}, tb: {}, jd: {} };
+  let platformLoadSeq = 0;
+  let shopManagerOpen = false;
+  let shopManagerDirty = false;
+  let claimingLegacy = false;
   let loadingPack = false;
   let compiling = false;
   let runningAi = false;
@@ -422,6 +567,13 @@ export function renderPlatformPacks({
 
   function buildDraftSavePayload(plat, draftObj) {
     const out = { ...(draftObj || {}) };
+    if (multiShopEnabled) {
+      // 多店铺模式下目录与 shop_id 归属于 platform_shop_bindings，严禁通过共享草稿覆盖其他店铺目录或写入占位 shop_id
+      delete out.shop_id;
+      delete out.folder_name;
+      delete out.video_folder_name;
+      return out;
+    }
     if (plat !== 'tb') {
       delete out.video_folder_name;
     } else if (!tbVideoFolderDirty) {
@@ -436,9 +588,10 @@ export function renderPlatformPacks({
   function ensureDraft(platform) {
     if (!draftState[platform]) {
       const existingPack = packCache[platform] || product?.packs?.[platform] || {};
+      const activeBinding = multiShopEnabled ? activeShopBindingByPlatform[platform] : null;
       const nextDraft = {
-        shop_id: existingPack.shop_id || 'default',
-        folder_name: existingPack.folder_name || '',
+        shop_id: multiShopEnabled ? activeShopIdByPlatform[platform] || '' : (existingPack.shop_id || 'default'),
+        folder_name: multiShopEnabled ? String(activeBinding?.folder_name || '') : (existingPack.folder_name || ''),
         category: existingPack.category || '',
         title: existingPack.title || product?.title || '',
         inventory_strategy: existingPack.inventory_strategy || 'fixed_100',
@@ -462,7 +615,9 @@ export function renderPlatformPacks({
       };
       if (platform === 'tb') {
         const initVfolder = normalizeTbVideoFolder(
-          existingPack.video_folder_name || existingPack.pack?.video_folder_name || '',
+          multiShopEnabled
+            ? String(activeBinding?.video_folder_name || '')
+            : (existingPack.video_folder_name || existingPack.pack?.video_folder_name || ''),
         );
         nextDraft.video_folder_name = initVfolder;
         savedTbVideoFolder = initVfolder;
@@ -475,13 +630,50 @@ export function renderPlatformPacks({
 
   const root = el('div', { className: 'packs-root' });
 
+  async function persistShopFolderBinding(plat, shopId, patch) {
+    await onSaveShopBinding?.({ core_id: coreId, platform: plat, shop_id: shopId, ...patch });
+    shopBindingsByPlatform[plat] = upsertLocalShopBinding(shopBindingsByPlatform[plat], shopId, patch);
+    activeShopBindingByPlatform[plat] = findShopBindingRecord(null, shopId, shopBindingsByPlatform[plat]);
+  }
 
+  async function refreshPublishShopsForPlatform(platform, { preferredShopId = '' } = {}) {
+    if (typeof loadPublishShops !== 'function') return null;
+    const shopsResp = await loadPublishShops(platform).catch(() => null);
+    if (!shopsResp) return null;
+    const parsed = parsePlatformShopsResponse(shopsResp, platform);
+    publishShopsByPlatform[platform] = parsed.shops;
+    promoCandidatesByPlatform[platform] = parsed.promoCandidates;
+    legacySummaryByPlatform[platform] = parsed.legacySummary;
+    publishShopsLoaded[platform] = true;
 
-  async function fetchPlatformData(platform) {
+    const currentId = String(preferredShopId || activeShopIdByPlatform[platform] || '').trim();
+    if (currentId && parsed.shops.some((s) => s.shop_id === currentId)) {
+      activeShopIdByPlatform[platform] = currentId;
+    } else {
+      activeShopIdByPlatform[platform] = parsed.shops[0]?.shop_id || '';
+    }
+    return parsed;
+  }
+
+  async function fetchPlatformData(platform, { refreshShops = false, preserveSharedDraft = false } = {}) {
+    const reqSeq = ++platformLoadSeq;
     loadingPack = true;
     render();
     try {
-      const latest = loadLatestPack ? await loadLatestPack(coreId, platform).catch(() => null) : null;
+      if (typeof loadPublishShops === 'function' && (refreshShops || !publishShopsLoaded[platform])) {
+        await refreshPublishShopsForPlatform(platform);
+        if (reqSeq !== platformLoadSeq) return;
+      }
+
+      const activeShopId = multiShopEnabled ? activeShopIdByPlatform[platform] || '' : '';
+      const latest = loadLatestPack
+        ? await (activeShopId
+            ? loadLatestPack(coreId, platform, activeShopId)
+            : loadLatestPack(coreId, platform)
+          ).catch(() => null)
+        : null;
+      if (reqSeq !== platformLoadSeq) return;
+
       if (latest) {
         const resolvedPack =
           latest.pack && typeof latest.pack === 'object'
@@ -495,6 +687,14 @@ export function renderPlatformPacks({
           syncCache[platform] = latest.sync_status;
           onSyncStatusLoaded?.(platform, latest.sync_status, uploadCache[platform] || [], resolvedPack);
         }
+        if (Array.isArray(latest.shop_bindings)) {
+          shopBindingsByPlatform[platform] = latest.shop_bindings;
+        }
+        const activeBinding = multiShopEnabled
+          ? findShopBindingRecord(latest, activeShopId, shopBindingsByPlatform[platform])
+          : null;
+        activeShopBindingByPlatform[platform] = activeBinding;
+
         const innerDraft =
           latest.draft?.draft && typeof latest.draft.draft === 'object'
             ? latest.draft.draft
@@ -505,77 +705,109 @@ export function renderPlatformPacks({
           typeof rawCat === 'string'
             ? rawCat
             : (rawCat && typeof rawCat === 'object' ? (rawCat.path || rawCat.name || '') : '');
-        const nextDraftState = {
-          shop_id:
-            latest.draft?.shop_id ||
-            resolvedPack?.shop_id ||
-            innerDraft.shop_id ||
-            draftState[platform]?.shop_id ||
-            'default',
-          folder_name:
-            innerDraft.folder_name ||
-            packBody.folder_name ||
-            draftState[platform]?.folder_name ||
-            '',
-          category: catStr,
-          title: innerDraft.title || packBody.title || product?.title || '',
-          inventory_strategy: innerDraft.inventory_strategy || 'fixed_100',
-          base_price: innerDraft.base_price ?? '',
-          activity_price: innerDraft.activity_price ?? '',
-          notes: innerDraft.notes || '',
-          attributes: normalizeAttributes(innerDraft.attributes || packBody.attributes || draftState[platform]?.attributes),
-          skus: Array.isArray(innerDraft.skus)
-            ? innerDraft.skus
-            : Array.isArray(draftState[platform]?.skus)
-              ? draftState[platform].skus
-              : [],
-          sku_prices:
-            innerDraft.sku_prices && typeof innerDraft.sku_prices === 'object'
-              ? { ...innerDraft.sku_prices }
-              : draftState[platform]?.sku_prices || {},
-          sku_merchant_codes:
-            innerDraft.sku_merchant_codes && typeof innerDraft.sku_merchant_codes === 'object'
-              ? { ...innerDraft.sku_merchant_codes }
-              : draftState[platform]?.sku_merchant_codes || {},
-          sku_stocks:
-            innerDraft.sku_stocks && typeof innerDraft.sku_stocks === 'object'
-              ? { ...innerDraft.sku_stocks }
-              : draftState[platform]?.sku_stocks || {},
-          ai_confirmed_patch:
-            innerDraft.ai_confirmed_patch && typeof innerDraft.ai_confirmed_patch === 'object'
-              ? innerDraft.ai_confirmed_patch
-              : null,
-        };
-        if (platform === 'tb') {
-          const loadedVfolder = normalizeTbVideoFolder(
-            Object.prototype.hasOwnProperty.call(innerDraft, 'video_folder_name')
-              ? innerDraft.video_folder_name
-              : (packBody.video_folder_name ?? draftState[platform]?.video_folder_name ?? ''),
-          );
-          nextDraftState.video_folder_name = loadedVfolder;
-          savedTbVideoFolder = loadedVfolder;
-          tbVideoFolderDirty = false;
+
+        if (preserveSharedDraft && draftState[platform]) {
+          // 切换店铺时仅刷新该店铺专属目录绑定，不覆写编辑态未保存的共享标题/属性/SKU
+          draftState[platform].shop_id = activeShopId;
+          draftState[platform].folder_name = String(activeBinding?.folder_name || '');
+          if (platform === 'tb') {
+            const boundVfolder = normalizeTbVideoFolder(activeBinding?.video_folder_name || '');
+            draftState[platform].video_folder_name = boundVfolder;
+            savedTbVideoFolder = boundVfolder;
+            tbVideoFolderDirty = false;
+          }
+        } else {
+          const nextDraftState = {
+            shop_id: multiShopEnabled
+              ? activeShopId
+              : (latest.draft?.shop_id ||
+                resolvedPack?.shop_id ||
+                innerDraft.shop_id ||
+                draftState[platform]?.shop_id ||
+                'default'),
+            folder_name: multiShopEnabled
+              ? String(activeBinding?.folder_name || '')
+              : (innerDraft.folder_name ||
+                packBody.folder_name ||
+                draftState[platform]?.folder_name ||
+                ''),
+            category: catStr,
+            title: innerDraft.title || packBody.title || product?.title || '',
+            inventory_strategy: innerDraft.inventory_strategy || 'fixed_100',
+            base_price: innerDraft.base_price ?? '',
+            activity_price: innerDraft.activity_price ?? '',
+            notes: innerDraft.notes || '',
+            attributes: normalizeAttributes(innerDraft.attributes || packBody.attributes || draftState[platform]?.attributes),
+            skus: Array.isArray(innerDraft.skus)
+              ? innerDraft.skus
+              : Array.isArray(draftState[platform]?.skus)
+                ? draftState[platform].skus
+                : [],
+            sku_prices:
+              innerDraft.sku_prices && typeof innerDraft.sku_prices === 'object'
+                ? { ...innerDraft.sku_prices }
+                : draftState[platform]?.sku_prices || {},
+            sku_merchant_codes:
+              innerDraft.sku_merchant_codes && typeof innerDraft.sku_merchant_codes === 'object'
+                ? { ...innerDraft.sku_merchant_codes }
+                : draftState[platform]?.sku_merchant_codes || {},
+            sku_stocks:
+              innerDraft.sku_stocks && typeof innerDraft.sku_stocks === 'object'
+                ? { ...innerDraft.sku_stocks }
+                : draftState[platform]?.sku_stocks || {},
+            ai_confirmed_patch:
+              innerDraft.ai_confirmed_patch && typeof innerDraft.ai_confirmed_patch === 'object'
+                ? innerDraft.ai_confirmed_patch
+                : null,
+          };
+          if (platform === 'tb') {
+            const loadedVfolder = multiShopEnabled
+              ? normalizeTbVideoFolder(activeBinding?.video_folder_name || '')
+              : normalizeTbVideoFolder(
+                  Object.prototype.hasOwnProperty.call(innerDraft, 'video_folder_name')
+                    ? innerDraft.video_folder_name
+                    : (packBody.video_folder_name ?? draftState[platform]?.video_folder_name ?? ''),
+                );
+            nextDraftState.video_folder_name = loadedVfolder;
+            savedTbVideoFolder = loadedVfolder;
+            tbVideoFolderDirty = false;
+          }
+          draftState[platform] = nextDraftState;
         }
-        draftState[platform] = nextDraftState;
       }
       const currentDraft = ensureDraft(platform);
-      const mappings = loadMappings
-        ? await loadMappings({
-            platform,
-            core_id: coreId,
-            shop_id: currentDraft.shop_id,
-            ...(currentDraft.folder_name ? { folder_name: currentDraft.folder_name } : {}),
-            ...(platform === 'tb' && currentDraft.video_folder_name
-              ? { video_folder_name: currentDraft.video_folder_name }
-              : {}),
-          }).catch(() => [])
-        : [];
-      mappingCache[platform] = Array.isArray(mappings)
-        ? mappings
-        : mappings?.items || mappings?.mappings || [];
+      if (multiShopEnabled && !activeShopId) {
+        // 严格禁止向后端传递占位 shop_id 拉取映射
+        mappingCache[platform] = [];
+      } else {
+        const mappings = loadMappings
+          ? await loadMappings({
+              platform,
+              core_id: coreId,
+              shop_id: multiShopEnabled ? activeShopId : currentDraft.shop_id,
+              ...(currentDraft.folder_name ? { folder_name: currentDraft.folder_name } : {}),
+              ...(platform === 'tb' && currentDraft.video_folder_name
+                ? { video_folder_name: currentDraft.video_folder_name }
+                : {}),
+            }).catch(() => [])
+          : [];
+        if (reqSeq !== platformLoadSeq) return;
+        const resolvedMappings = Array.isArray(mappings)
+          ? mappings
+          : mappings?.items || mappings?.mappings || [];
+        mappingCache[platform] = resolvedMappings;
+        if (multiShopEnabled && activeShopId) {
+          const curPack = packCache[platform];
+          const curPackInner = curPack?.pack && typeof curPack.pack === 'object' ? curPack.pack : (curPack || {});
+          const counts = summarizeShopMaterialCounts(curPackInner, product, resolvedMappings);
+          mappedCountByPlatform[platform][activeShopId] = counts.uploaded;
+        }
+      }
     } finally {
-      loadingPack = false;
-      render();
+      if (reqSeq === platformLoadSeq) {
+        loadingPack = false;
+        render();
+      }
     }
   }
 
@@ -619,16 +851,37 @@ export function renderPlatformPacks({
         }
         savedDraftBySku = Boolean(skuCommit.savedDraft);
       }
+      if (multiShopEnabled && activeShopIdByPlatform[activePlatform] && onSaveShopBinding) {
+        const boundShopId = activeShopIdByPlatform[activePlatform];
+        const prevBoundFolder = String(activeShopBindingByPlatform[activePlatform]?.folder_name || '').trim();
+        const nextFolder = String(draft.folder_name || '').trim();
+        const bindingPatch = {};
+        if (nextFolder !== prevBoundFolder) {
+          bindingPatch.folder_name = nextFolder;
+          draft.folder_name = nextFolder;
+        }
+        if (activePlatform === 'tb' && tbVideoFolderDirty) {
+          const normalizedVfolder = normalizeTbVideoFolder(draft.video_folder_name || '');
+          bindingPatch.video_folder_name = normalizedVfolder;
+          draft.video_folder_name = normalizedVfolder;
+          savedTbVideoFolder = normalizedVfolder;
+          tbVideoFolderDirty = false;
+        }
+        if (Object.keys(bindingPatch).length > 0) {
+          await persistShopFolderBinding(activePlatform, boundShopId, bindingPatch);
+        }
+      }
       if ((infoDirty || tbVideoFolderDirty || !savedDraftBySku) && onSaveDraft) {
         const draftPayload = buildDraftSavePayload(activePlatform, draft);
         await onSaveDraft(coreId, activePlatform, draftPayload);
-        if (activePlatform === 'tb' && tbVideoFolderDirty) {
+        if (!multiShopEnabled && activePlatform === 'tb' && tbVideoFolderDirty) {
           savedTbVideoFolder = draftPayload.video_folder_name || '';
           tbVideoFolderDirty = false;
         }
       }
       infoDirty = false;
-      const compiled = await onCompilePack?.(coreId, activePlatform, draft);
+      const compilePayload = multiShopEnabled ? buildDraftSavePayload(activePlatform, draft) : draft;
+      const compiled = await onCompilePack?.(coreId, activePlatform, compilePayload);
       if (compiled) packCache[activePlatform] = compiled;
       packPendingByPlatform[activePlatform] = false;
       const savedNotice = {
@@ -2504,10 +2757,15 @@ export function renderPlatformPacks({
   async function handleAckPlatformSync(plat) {
     if (typeof onAckPlatformSync !== 'function' || ackingPlatform) return;
     const platInfo = PLATFORM_URLS[plat] || { label: plat };
+    const shopId = multiShopEnabled ? activeShopIdByPlatform[plat] || '' : '';
+    const activeShop = shopId
+      ? (publishShopsByPlatform[plat] || []).find((s) => s.shop_id === shopId)
+      : null;
+    const targetLabel = activeShop?.shop_name ? `${platInfo.label}（${activeShop.shop_name}）` : platInfo.label;
     ackingPlatform = plat;
     render();
     try {
-      const res = await onAckPlatformSync(plat);
+      const res = shopId ? await onAckPlatformSync(plat, shopId) : await onAckPlatformSync(plat);
       const nextSync = res?.sync_status || (res && typeof res.needs_update === 'boolean' ? res : null);
       if (nextSync) {
         syncCache[plat] = nextSync;
@@ -2521,12 +2779,12 @@ export function renderPlatformPacks({
       }
       notice = {
         tone: 'ok',
-        text: `已手动移除 ${platInfo.label} 待更新标识（后续修改资料仍会自动提醒）`,
+        text: `已手动移除 ${targetLabel} 待更新标识（后续修改资料仍会自动提醒）`,
       };
     } catch (err) {
       notice = {
         tone: 'err',
-        text: `移除 ${platInfo.label} 待更新标识失败：${err?.message || String(err)}`,
+        text: `移除 ${targetLabel} 待更新标识失败：${err?.message || String(err)}`,
       };
     } finally {
       ackingPlatform = '';
@@ -2534,11 +2792,40 @@ export function renderPlatformPacks({
     }
   }
 
-  function renderUploadHistorySection(platInfo, uploads, pendingState, currentCoreRev) {
+  async function handleClaimLegacyForActivePlatform(targetShopId) {
+    if (typeof onClaimLegacyShops !== 'function' || !targetShopId || claimingLegacy) return;
+    const targetPlat = activePlatform;
+    const platInfo = PLATFORM_URLS[targetPlat] || { label: targetPlat };
+    const targetShop = (publishShopsByPlatform[targetPlat] || []).find((s) => s.shop_id === targetShopId);
+    claimingLegacy = true;
+    render();
+    try {
+      await onClaimLegacyShops({ platform: targetPlat, target_shop_id: targetShopId });
+      activeShopIdByPlatform[targetPlat] = targetShopId;
+      notice = {
+        tone: 'ok',
+        text: `已将 ${platInfo.label} 历史未归属数据归属至「${targetShop?.shop_name || targetShopId}」`,
+      };
+      await fetchPlatformData(targetPlat, {
+        refreshShops: true,
+        preserveSharedDraft: mode === 'edit',
+      });
+    } catch (err) {
+      notice = { tone: 'err', text: `归属历史数据失败：${err?.message || err}` };
+    } finally {
+      claimingLegacy = false;
+      render();
+    }
+  }
+
+  function renderUploadHistorySection(platInfo, uploads, scopedPending, currentCoreRev, activeShopName = '') {
     const list = Array.isArray(uploads) ? uploads : [];
     const visibleList = uploadsShowAll ? list : list.slice(0, 5);
     const hasMore = list.length > 5;
     const isAcking = ackingPlatform === activePlatform;
+    const headingText = activeShopName
+      ? `平台上传记录 · ${activeShopName} (${list.length})`
+      : `平台上传记录 (${list.length})`;
 
     return el(
       'section',
@@ -2549,20 +2836,20 @@ export function renderPlatformPacks({
         el(
           'div',
           { className: 'packs-section-title-wrap' },
-          el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `平台上传记录 (${list.length})`),
-          pendingState.uploadNeedsSync || pendingState.packNeedsSync
-            ? el('span', { className: 'dash-tag tag-sync-alert', title: pendingState.summaryText }, '待更新')
-            : pendingState.hasUploaded
+          el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, headingText),
+          scopedPending.uploadNeedsSync || scopedPending.packNeedsSync
+            ? el('span', { className: 'dash-tag tag-sync-alert', title: scopedPending.summaryText }, '待更新')
+            : scopedPending.hasUploaded
               ? el('span', { className: 'dash-tag tag-ok' }, '已同步最新资料')
               : el('span', { className: 'dash-tag' }, '尚未上传'),
-          (pendingState.uploadNeedsSync || pendingState.packNeedsSync) && typeof onAckPlatformSync === 'function'
+          (scopedPending.uploadNeedsSync || scopedPending.packNeedsSync) && typeof onAckPlatformSync === 'function'
             ? el(
                 'button',
                 {
                   type: 'button',
                   className: 'dash-btn dash-btn-sm packs-sync-dismiss-text-btn',
                   disabled: isAcking,
-                  title: '确认当前平台已是最新，手动移除待更新标识（后续改动仍会自动提醒）',
+                  title: '确认当前店铺已是最新，手动移除待更新标识（后续改动仍会自动提醒）',
                   dataset: { action: 'dismiss_sync_alert_history' },
                   onClick: () => void handleAckPlatformSync(activePlatform),
                 },
@@ -2750,26 +3037,64 @@ export function renderPlatformPacks({
     const blockingGaps = [...rawBlockingGaps, ...livePddSpecGaps];
     const currentCoreRev = Number(syncStatus?.current_core_revision || product?.revision || 0);
     const activePending = findPlatformPendingState(product, activePlatform, { pack, syncStatus });
+    const activeShops = multiShopEnabled ? publishShopsByPlatform[activePlatform] || [] : [];
+    const activeShopId = multiShopEnabled ? activeShopIdByPlatform[activePlatform] || '' : '';
+    const activeShop = activeShopId ? activeShops.find((s) => s.shop_id === activeShopId) || null : null;
+    const activeShopName = activeShop?.shop_name || '';
+    const activeShopBinding = multiShopEnabled ? activeShopBindingByPlatform[activePlatform] || null : null;
+    const activeShopSync = multiShopEnabled ? findShopSyncRecord(syncStatus, activeShopId) : null;
+    // 选中具体店铺时，同步徽标与移除待更新动作严格作用域到该店铺；该店无独立同步态时视为未上传，绝不回退平台汇总防跨店串显
+    const scopedPending = multiShopEnabled && activeShopId
+      ? (activeShopSync
+          ? {
+              ...activePending,
+              hasUploaded: Boolean(activeShopSync.has_uploaded),
+              uploadCount: Number(activeShopSync.upload_count || 0),
+              uploadNeedsSync: Boolean(activeShopSync.needs_update),
+              needsSync: Boolean(activeShopSync.needs_update) || activePending.packNeedsSync,
+              summaryText:
+                String(activeShopSync.summary_text || '').trim() ||
+                (activeShopSync.needs_update ? activePending.summaryText : `已同步（共 ${Number(activeShopSync.upload_count || 0)} 次上传）`),
+            }
+          : {
+              ...activePending,
+              hasUploaded: false,
+              uploadCount: 0,
+              uploadNeedsSync: false,
+              needsSync: activePending.packNeedsSync,
+              summaryText: activePending.packNeedsSync ? activePending.summaryText : '',
+            })
+      : activePending;
     const isCoreStale = activePending.packNeedsSync;
     const infoSectionChanges = filterSectionChanges(activePending.changes, 'info');
     const mainSkuSectionChanges = filterSectionChanges(activePending.changes, 'main_and_sku');
     const detailSectionChanges = filterSectionChanges(activePending.changes, 'detail_images');
     const isTbPlatform = activePlatform === 'tb';
-    const folderName =
-      draft.folder_name ||
-      packInner?.folder_name ||
-      pack?.folder_name ||
-      pack?.material_folder ||
-      `${product?.specific_model || product?.model_code || coreId}`;
+    const folderName = multiShopEnabled
+      ? String(draft.folder_name || activeShopBinding?.folder_name || '').trim()
+      : (draft.folder_name ||
+        packInner?.folder_name ||
+        pack?.folder_name ||
+        pack?.material_folder ||
+        `${product?.specific_model || product?.model_code || coreId}`);
     const videoFolderName = isTbPlatform
-      ? normalizeTbVideoFolder(draft.video_folder_name || '')
+      ? normalizeTbVideoFolder(
+          multiShopEnabled
+            ? String(draft.video_folder_name || activeShopBinding?.video_folder_name || '')
+            : (draft.video_folder_name || ''),
+        )
       : '';
+    const activeMaterialCounts = summarizeShopMaterialCounts(packInner, product, mappings);
     const tbSpaceReadiness = isTbPlatform
       ? summarizeTbSpaceReadiness(packInner, product, mappings)
       : null;
     const tbHasVideo = Boolean(tbSpaceReadiness && tbSpaceReadiness.video.total > 0);
-    const tbImageSync = isTbPlatform ? syncStatus?.spaces?.image || null : null;
-    const tbVideoSync = isTbPlatform ? syncStatus?.spaces?.video || null : null;
+    const tbImageSync = isTbPlatform
+      ? (multiShopEnabled && activeShopId ? (activeShopSync?.spaces?.image || null) : (syncStatus?.spaces?.image || null))
+      : null;
+    const tbVideoSync = isTbPlatform
+      ? (multiShopEnabled && activeShopId ? (activeShopSync?.spaces?.video || null) : (syncStatus?.spaces?.video || null))
+      : null;
     const tbImageReady = Boolean(
       tbSpaceReadiness &&
         tbSpaceReadiness.image.total > 0 &&
@@ -2888,6 +3213,39 @@ export function renderPlatformPacks({
 
         noticeEl,
 
+        // 多店铺发布总览条、店铺切换器与未归属历史数据认领横幅
+        multiShopEnabled
+          ? renderPublishShopBar({
+              platform: activePlatform,
+              platformInfo: platInfo,
+              coreId,
+              shops: activeShops,
+              promoCandidates: promoCandidatesByPlatform[activePlatform] || [],
+              legacySummary: legacySummaryByPlatform[activePlatform] || null,
+              shopBindings: shopBindingsByPlatform[activePlatform] || [],
+              syncShops: Array.isArray(syncStatus?.shops) ? syncStatus.shops : [],
+              activeShopId,
+              activeMappedCount: activeShopId ? activeMaterialCounts.uploaded : null,
+              mappedCountByShopId: mappedCountByPlatform[activePlatform],
+              totalMaterials: activeMaterialCounts.total,
+              tbHasVideo,
+              claimingLegacy,
+              onSelectShop: (nextShopId) => {
+                if (!nextShopId || nextShopId === activeShopIdByPlatform[activePlatform]) return;
+                activeShopIdByPlatform[activePlatform] = nextShopId;
+                uploadsShowAll = false;
+                void fetchPlatformData(activePlatform, { preserveSharedDraft: mode === 'edit' });
+              },
+              onOpenExternalUrl,
+              onOpenShopManager: () => {
+                shopManagerOpen = true;
+                shopManagerDirty = false;
+                render();
+              },
+              onClaimLegacy: (targetShopId) => void handleClaimLegacyForActivePlatform(targetShopId),
+            })
+          : null,
+
         // 顶部工作区栏：拆分为上行（状态/动作）+ 下行（编辑态紧凑素材目录配置条）
         el(
           'div',
@@ -2933,14 +3291,14 @@ export function renderPlatformPacks({
                       '✓ 就绪',
                     )
                   : el('span', { className: 'dash-tag' }, loadingPack ? '加载中...' : '未生成'),
-              activePending.needsSync
+              scopedPending.needsSync
                 ? el(
                     'span',
                     {
                       className: `dash-tag tag-sync-alert${typeof onAckPlatformSync === 'function' ? ' is-dismissible' : ''}`,
-                      title: activePending.summaryText,
+                      title: scopedPending.summaryText,
                     },
-                    el('span', { className: 'packs-sync-badge-label' }, activePending.badgeText),
+                    el('span', { className: 'packs-sync-badge-label' }, scopedPending.badgeText),
                     typeof onAckPlatformSync === 'function'
                       ? el(
                           'button',
@@ -2948,8 +3306,8 @@ export function renderPlatformPacks({
                             type: 'button',
                             className: 'packs-sync-dismiss-btn',
                             disabled: ackingPlatform === activePlatform,
-                            'aria-label': `手动移除 ${platInfo.label} 待更新标识`,
-                            title: '手动移除待更新标识（确认当前平台已是最新，后续修改资料仍会自动提醒）',
+                            'aria-label': `手动移除 ${activeShopName || platInfo.label} 待更新标识`,
+                            title: '手动移除待更新标识（确认当前店铺已是最新，后续修改资料仍会自动提醒）',
                             dataset: { action: 'dismiss_sync_alert' },
                             onClick: (e) => {
                               e?.stopPropagation?.();
@@ -2960,14 +3318,14 @@ export function renderPlatformPacks({
                         )
                       : null,
                   )
-                : activePending.hasUploaded
+                : scopedPending.hasUploaded
                   ? el(
                       'span',
                       {
                         className: 'dash-tag tag-ok',
-                        title: activePending.summaryText || `已上传 ${activePending.uploadCount} 次`,
+                        title: scopedPending.summaryText || `已上传 ${scopedPending.uploadCount} 次`,
                       },
-                      `已上传 ${activePending.uploadCount} 次`,
+                      `已上传 ${scopedPending.uploadCount} 次`,
                     )
                   : null,
               ...(isTbPlatform && tbSpaceReadiness
@@ -3015,9 +3373,9 @@ export function renderPlatformPacks({
                         'span',
                         {
                           className: 'packs-folder-readonly dash-mono',
-                          title: `千牛图片空间目录：${folderName}`,
+                          title: folderName ? `千牛图片空间目录：${folderName}` : '尚未锁定千牛图片空间目录',
                         },
-                        `图: ${folderName}`,
+                        `图: ${folderName || '待锁定'}`,
                       ),
                       el(
                         'span',
@@ -3038,9 +3396,9 @@ export function renderPlatformPacks({
                         'span',
                         {
                           className: 'packs-folder-readonly dash-mono',
-                          title: `核心素材目录：${folderName}`,
+                          title: folderName ? `核心素材目录：${folderName}` : '尚未锁定素材目录',
                         },
-                        folderName,
+                        folderName || '目录待锁定',
                       ),
                     ]
                 : []),
@@ -3098,9 +3456,9 @@ export function renderPlatformPacks({
                               title: '打开千牛图片空间上传本商品图片素材',
                               dataset: { action: 'upload_images' },
                               onClick: () => {
-                                const base = platInfo.materialSpace;
-                                const sep = base.includes('?') ? '&' : '?';
-                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                                onOpenExternalUrl?.(
+                                  buildPublishJumpUrl(platInfo.materialSpace, coreId, multiShopEnabled ? activeShopId : ''),
+                                );
                               },
                             },
                             '上传图片',
@@ -3117,9 +3475,9 @@ export function renderPlatformPacks({
                               dataset: { action: 'upload_videos' },
                               onClick: () => {
                                 if (!tbHasVideo) return;
-                                const base = platInfo.videoSpace;
-                                const sep = base.includes('?') ? '&' : '?';
-                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                                onOpenExternalUrl?.(
+                                  buildPublishJumpUrl(platInfo.videoSpace, coreId, multiShopEnabled ? activeShopId : ''),
+                                );
                               },
                             },
                             '上传视频',
@@ -3133,9 +3491,9 @@ export function renderPlatformPacks({
                               className: 'dash-btn dash-btn-sm',
                               title: `打开 ${platInfo.label} 素材空间上传本商品素材`,
                               onClick: () => {
-                                const base = platInfo.materialSpace;
-                                const sep = base.includes('?') ? '&' : '?';
-                                onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                                onOpenExternalUrl?.(
+                                  buildPublishJumpUrl(platInfo.materialSpace, coreId, multiShopEnabled ? activeShopId : ''),
+                                );
                               },
                             },
                             '素材空间上传',
@@ -3148,9 +3506,9 @@ export function renderPlatformPacks({
                         className: 'dash-btn dash-btn-sm',
                         title: `打开 ${platInfo.label} 发布页填充（${platInfo.endpointNote}）`,
                         onClick: () => {
-                          const base = platInfo.publish;
-                          const sep = base.includes('?') ? '&' : '?';
-                          onOpenExternalUrl?.(`${base}${sep}coreId=${encodeURIComponent(coreId)}`);
+                          onOpenExternalUrl?.(
+                            buildPublishJumpUrl(platInfo.publish, coreId, multiShopEnabled ? activeShopId : ''),
+                          );
                         },
                       },
                       '发布页填充',
@@ -3171,6 +3529,13 @@ export function renderPlatformPacks({
             ? el(
                 'div',
                 { className: 'packs-action-dirs' },
+                multiShopEnabled
+                  ? el(
+                      'span',
+                      { className: 'dash-tag packs-dir-shop-tag' },
+                      activeShopName ? `店铺：${activeShopName}` : '未选店铺（只读）',
+                    )
+                  : null,
                 el(
                   'label',
                   { className: 'packs-dir-field' },
@@ -3178,41 +3543,37 @@ export function renderPlatformPacks({
                   el('input', {
                     type: 'text',
                     className: 'dash-input dash-input-sm packs-folder-input',
-                    placeholder: isTbPlatform
-                      ? '图片目录，如 示例品牌 > BCT0208'
-                      : '核心素材目录，如 示例品牌 > BCT0208',
-                    title: isTbPlatform
-                      ? '该商品在千牛图片空间的目录（支持多级路径；图片空间点「锁定当前目录」会自动同步到此）'
-                      : '该商品在平台图片/素材空间的核心目录（支持多级路径；素材空间页点击「锁定当前目录」也会自动同步到此）',
-                    value: draft.folder_name || folderName || '',
-                    onInput: (e) => {
-                      draft.folder_name = e.target.value;
-                    },
+                    disabled: multiShopEnabled && !activeShopId,
+                    placeholder: multiShopEnabled && !activeShopId ? '请先选择发布店铺' : (isTbPlatform ? '图片目录，如 品牌 > 型号' : '素材目录，如 品牌 > 型号'),
+                    title: isTbPlatform ? '千牛图片空间目录' : '平台素材空间目录',
+                    value: multiShopEnabled ? draft.folder_name || '' : (draft.folder_name || folderName || ''),
+                    onInput: (e) => { draft.folder_name = e.target.value; },
                     onBlur: async () => {
                       const trimmed = String(draft.folder_name || '').trim();
                       draft.folder_name = trimmed;
-                      if (trimmed === String(folderName || '').trim()) return;
-                      await onSaveDraft?.(coreId, activePlatform, { folder_name: trimmed });
-                      if (packCache[activePlatform]) {
-                        packCache[activePlatform].folder_name = trimmed;
+                      if (multiShopEnabled) {
+                        if (!activeShopId || trimmed === String(activeShopBinding?.folder_name || '').trim()) return;
+                        await persistShopFolderBinding(activePlatform, activeShopId, { folder_name: trimmed });
+                      } else {
+                        if (trimmed === String(folderName || '').trim()) return;
+                        await onSaveDraft?.(coreId, activePlatform, { folder_name: trimmed });
+                        if (packCache[activePlatform]) packCache[activePlatform].folder_name = trimmed;
                       }
-                      // 仅刷新远端映射，避免整包重载覆盖当前正在编辑的标题/属性/SKU 草稿
-                      if (loadMappings) {
-                        const nextMaps = await loadMappings({
-                          platform: activePlatform,
-                          core_id: coreId,
-                          shop_id: draft.shop_id,
-                          ...(trimmed ? { folder_name: trimmed } : {}),
-                          ...(isTbPlatform && draft.video_folder_name
-                            ? { video_folder_name: draft.video_folder_name }
-                            : {}),
-                        }).catch(() => null);
-                        if (nextMaps !== null) {
-                          mappingCache[activePlatform] = Array.isArray(nextMaps)
-                            ? nextMaps
-                            : nextMaps?.items || nextMaps?.mappings || [];
-                          render();
+                      if (!loadMappings) return;
+                      const nextMaps = await loadMappings({
+                        platform: activePlatform,
+                        core_id: coreId,
+                        shop_id: multiShopEnabled ? activeShopId : draft.shop_id,
+                        ...(trimmed ? { folder_name: trimmed } : {}),
+                        ...(isTbPlatform && draft.video_folder_name ? { video_folder_name: draft.video_folder_name } : {}),
+                      }).catch(() => null);
+                      if (nextMaps !== null) {
+                        const resolvedMaps = Array.isArray(nextMaps) ? nextMaps : nextMaps?.items || nextMaps?.mappings || [];
+                        mappingCache[activePlatform] = resolvedMaps;
+                        if (multiShopEnabled && activeShopId) {
+                          mappedCountByPlatform[activePlatform][activeShopId] = summarizeShopMaterialCounts(packInner, product, resolvedMaps).uploaded;
                         }
+                        render();
                       }
                     },
                   }),
@@ -3225,15 +3586,19 @@ export function renderPlatformPacks({
                       el('input', {
                         type: 'text',
                         className: 'dash-input dash-input-sm packs-video-folder-input',
+                        disabled: multiShopEnabled && !activeShopId,
                         maxLength: TB_VIDEO_FOLDER_MAX_LEN,
-                        placeholder: '视频目录（单层，≤30字，留空待锁定）',
+                        placeholder:
+                          multiShopEnabled && !activeShopId
+                            ? '请先选择发布店铺'
+                            : '视频目录（单层，≤30字，留空待锁定）',
                         title: `该商品在千牛视频空间的独立单层分组名（≤${TB_VIDEO_FOLDER_MAX_LEN}字；视频空间点「锁定当前目录」会自动同步到此，与图片目录互不覆盖）`,
                         value: draft.video_folder_name || '',
                         dataset: { field: 'video_folder_name' },
                         onInput: (e) => {
                           draft.video_folder_name = e.target.value;
                           tbVideoFolderDirty = true;
-                          infoDirty = true;
+                          if (!multiShopEnabled) infoDirty = true;
                         },
                         onBlur: async () => {
                           const normalized = normalizeTbVideoFolder(draft.video_folder_name || '');
@@ -3242,7 +3607,12 @@ export function renderPlatformPacks({
                             tbVideoFolderDirty = false;
                             return;
                           }
-                          await onSaveDraft?.(coreId, activePlatform, { video_folder_name: normalized });
+                          if (multiShopEnabled) {
+                            if (!activeShopId) return;
+                            await persistShopFolderBinding(activePlatform, activeShopId, { video_folder_name: normalized });
+                          } else {
+                            await onSaveDraft?.(coreId, activePlatform, { video_folder_name: normalized });
+                          }
                           savedTbVideoFolder = normalized;
                           tbVideoFolderDirty = false;
                           // 仅刷新远端映射，避免整包重载覆盖当前正在编辑的标题/属性/SKU 草稿
@@ -3250,14 +3620,19 @@ export function renderPlatformPacks({
                             const nextMaps = await loadMappings({
                               platform: activePlatform,
                               core_id: coreId,
-                              shop_id: draft.shop_id,
+                              shop_id: multiShopEnabled ? activeShopId : draft.shop_id,
                               ...(draft.folder_name ? { folder_name: draft.folder_name } : {}),
                               ...(normalized ? { video_folder_name: normalized } : {}),
                             }).catch(() => null);
                             if (nextMaps !== null) {
-                              mappingCache[activePlatform] = Array.isArray(nextMaps)
+                              const resolvedMaps = Array.isArray(nextMaps)
                                 ? nextMaps
                                 : nextMaps?.items || nextMaps?.mappings || [];
+                              mappingCache[activePlatform] = resolvedMaps;
+                              if (multiShopEnabled && activeShopId) {
+                                const counts = summarizeShopMaterialCounts(packInner, product, resolvedMaps);
+                                mappedCountByPlatform[activePlatform][activeShopId] = counts.uploaded;
+                              }
                               render();
                             }
                           }
@@ -3326,7 +3701,7 @@ export function renderPlatformPacks({
         renderDetailSection({ editable: isEditMode, sectionChanges: detailSectionChanges }),
 
         // 平台每次上传记录（自动记录素材空间上传、发布页填充与草稿回执）
-        renderUploadHistorySection(platInfo, uploads, activePending, currentCoreRev),
+        renderUploadHistorySection(platInfo, uploads, scopedPending, currentCoreRev, activeShopName),
 
         // 底部轻量折叠区：素材空间远端映射
         el(
@@ -3335,7 +3710,13 @@ export function renderPlatformPacks({
           el(
             'div',
             { className: 'packs-section-header', style: { marginBottom: mappingsExpanded ? '10px' : '0' } },
-            el('h4', { className: 'dash-sub-heading', style: { margin: '0' } }, `素材空间远端映射 (${mappings.length})`),
+            el(
+              'h4',
+              { className: 'dash-sub-heading', style: { margin: '0' } },
+              activeShopName
+                ? `素材空间远端映射 · ${activeShopName} (${mappings.length})`
+                : `素材空间远端映射 (${mappings.length})`,
+            ),
             el(
               'button',
               {
@@ -3473,6 +3854,61 @@ export function renderPlatformPacks({
               activeFloatingSync = null;
               return null;
             })(),
+
+        // 发布店铺管理弹窗（新建 / 一键导入推广店铺 / 改名 / 无损合并）
+        multiShopEnabled && shopManagerOpen
+          ? renderPublishShopManagerModal({
+              platform: activePlatform,
+              platformLabel: platInfo.label,
+              shops: activeShops,
+              promoCandidates: promoCandidatesByPlatform[activePlatform] || [],
+              onCreateShop: async (payload) => {
+                const created = await onCreatePublishShop?.(payload);
+                shopManagerDirty = true;
+                const createdId = created?.shop_id || created?.shop?.shop_id || '';
+                const refreshed = await refreshPublishShopsForPlatform(activePlatform, {
+                  preferredShopId: activeShopIdByPlatform[activePlatform] || createdId,
+                });
+                return refreshed
+                  ? { shops: refreshed.shops, promo_candidates: refreshed.promoCandidates }
+                  : created;
+              },
+              onUpdateShop: async (payload) => {
+                const updated = await onUpdatePublishShop?.(payload);
+                shopManagerDirty = true;
+                const refreshed = await refreshPublishShopsForPlatform(activePlatform);
+                return refreshed
+                  ? { shops: refreshed.shops, promo_candidates: refreshed.promoCandidates }
+                  : updated;
+              },
+              onMergeShops: async (payload) => {
+                const merged = await onMergePublishShops?.(payload);
+                shopManagerDirty = true;
+                const preferred =
+                  activeShopIdByPlatform[activePlatform] === payload.source_shop_id
+                    ? payload.target_shop_id
+                    : activeShopIdByPlatform[activePlatform];
+                const refreshed = await refreshPublishShopsForPlatform(activePlatform, {
+                  preferredShopId: preferred,
+                });
+                return refreshed
+                  ? { shops: refreshed.shops, promo_candidates: refreshed.promoCandidates }
+                  : merged;
+              },
+              onClose: () => {
+                shopManagerOpen = false;
+                if (shopManagerDirty) {
+                  shopManagerDirty = false;
+                  void fetchPlatformData(activePlatform, {
+                    refreshShops: true,
+                    preserveSharedDraft: mode === 'edit',
+                  });
+                } else {
+                  render();
+                }
+              },
+            })
+          : null,
       ].filter(Boolean),
     );
     });

@@ -8,6 +8,11 @@
 
 import { injectFilesToInput, setNativeInputValue } from '../../../shared/dom_primitives.js';
 import {
+  findPageShopIdAttr,
+  findPageShopName,
+  isPlaceholderShopId,
+} from '../../../shared/publish_shop.js';
+import {
   compactAssetNameKey,
   normalizeAssetNameKey,
   stripFileExt,
@@ -35,6 +40,8 @@ export const JD_SELECTORS = Object.freeze({
       '.jdm-shop-name',
       '.shop-name',
       '.header-shop-name',
+      '[class*="shopName"]',
+      '[class*="shop-name"]',
     ],
     shopIdAttr: ['[data-shop-id]', '[data-vender-id]'],
     statusBadges: [
@@ -375,16 +382,14 @@ export class JdAdapter extends BasePlatformAdapter {
       pageType = 'publish';
     }
 
-    const shopNameEl = queryFirst(doc, JD_SELECTORS.context.shopName);
-    const shopName = String(shopNameEl?.textContent || '').trim() || '京东/京麦当前店铺';
-    const shopIdEl = queryFirst(doc, JD_SELECTORS.context.shopIdAttr);
-    const shopId =
-      params.get('shopId') ||
-      params.get('venderId') ||
-      shopIdEl?.getAttribute?.('data-shop-id') ||
-      shopIdEl?.getAttribute?.('data-vender-id') ||
-      shopName ||
-      'jd_current_shop';
+    // 仅采集页面真实店铺标识（屏蔽插件悬浮条与扩展跳转 shopId 提示）
+    const detectedShopName = findPageShopName(doc, JD_SELECTORS.context.shopName);
+    const urlVenderId = String(params.get('venderId') || params.get('vender_id') || '').trim();
+    const domShopId = findPageShopIdAttr(doc, JD_SELECTORS.context.shopIdAttr, ['data-shop-id', 'data-vender-id']);
+    const platformShopId = (!isPlaceholderShopId(urlVenderId) ? urlVenderId : '') || domShopId;
+    const shopDetected = Boolean(detectedShopName || platformShopId);
+    const shopName = detectedShopName || '京东/京麦当前店铺';
+    const shopId = platformShopId || detectedShopName || 'jd_current_shop';
 
     const wareIdNode = queryFirst(doc, JD_SELECTORS.context.wareIdNode);
     const draftIdNode = queryFirst(doc, JD_SELECTORS.context.draftIdNode);
@@ -437,6 +442,9 @@ export class JdAdapter extends BasePlatformAdapter {
       pageType,
       shopId: String(shopId),
       shopName,
+      platformShopId,
+      shopDetected,
+      isPlaceholderShop: !shopDetected,
       listingState,
       goodsId: String(goodsId),
       draftId: String(draftId),

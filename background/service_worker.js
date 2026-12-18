@@ -1002,6 +1002,40 @@ async function handleMessage(message, sender) {
         method: 'GET',
       });
 
+    case MSG.PUBLISH_SHOPS_LIST:
+      return bridge.requestJson(API_ENDPOINTS.publishShops, {
+        method: 'GET',
+        query: payload.platform ? { platform: payload.platform } : undefined,
+      });
+
+    case MSG.PUBLISH_SHOP_CREATE:
+      return bridge.requestJson(API_ENDPOINTS.publishShops, {
+        method: 'POST',
+        body: payload,
+      });
+
+    case MSG.PUBLISH_SHOP_UPDATE: {
+      const shopId = payload.shop_id || payload.shopId;
+      if (!shopId) throw new Error('缺少 shop_id');
+      const { shop_id: _a, shopId: _b, ...body } = payload;
+      return bridge.requestJson(API_ENDPOINTS.publishShopDetail(shopId), {
+        method: 'PATCH',
+        body,
+      });
+    }
+
+    case MSG.PUBLISH_SHOPS_MERGE:
+      return bridge.requestJson(API_ENDPOINTS.publishShopsMerge, {
+        method: 'POST',
+        body: payload,
+      });
+
+    case MSG.PUBLISH_SHOPS_CLAIM_LEGACY:
+      return bridge.requestJson(API_ENDPOINTS.publishShopsClaimLegacy, {
+        method: 'POST',
+        body: payload,
+      });
+
     case MSG.BRANDS_LIST:
       return bridge.requestJson(API_ENDPOINTS.brands, {
         method: 'GET',
@@ -1316,8 +1350,10 @@ async function handleMessage(message, sender) {
       const coreId = payload.core_id || payload.coreId;
       const platform = payload.platform;
       if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      const shopId = String(payload.shop_id || payload.shopId || '').trim();
       return bridge.requestJson(API_ENDPOINTS.packLatest(coreId, platform), {
         method: 'GET',
+        query: shopId ? { shop_id: shopId } : undefined,
       });
     }
 
@@ -1329,6 +1365,28 @@ async function handleMessage(message, sender) {
       return bridge.requestJson(API_ENDPOINTS.packDraftPatch(coreId, platform), {
         method: 'PATCH',
         body,
+      });
+    }
+
+    case MSG.PACK_SHOP_BINDING_SAVE: {
+      const coreId = payload.core_id || payload.coreId;
+      const platform = payload.platform;
+      if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      const { core_id: _a, coreId: _b, platform: _p, ...body } = payload;
+      return bridge.requestJson(API_ENDPOINTS.packShopBinding(coreId, platform), {
+        method: 'PUT',
+        body,
+      });
+    }
+
+    case MSG.PACK_UPLOADS_LIST: {
+      const coreId = payload.core_id || payload.coreId;
+      const platform = payload.platform;
+      if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      const shopId = String(payload.shop_id || payload.shopId || '').trim();
+      return bridge.requestJson(API_ENDPOINTS.packUploads(coreId, platform), {
+        method: 'GET',
+        query: shopId ? { shop_id: shopId } : undefined,
       });
     }
 
@@ -1347,9 +1405,10 @@ async function handleMessage(message, sender) {
       const coreId = payload.core_id || payload.coreId;
       const platform = payload.platform;
       if (!coreId || !platform) throw new Error('缺少 core_id 或 platform');
+      const shopId = String(payload.shop_id || payload.shopId || '').trim();
       return bridge.requestJson(API_ENDPOINTS.packSyncAck(coreId, platform), {
         method: 'POST',
-        body: {},
+        body: shopId ? { shop_id: shopId } : {},
       });
     }
 

@@ -8,6 +8,11 @@
 
 import { injectFilesToInput, setNativeInputValue } from '../../../shared/dom_primitives.js';
 import {
+  findPageShopIdAttr,
+  findPageShopName,
+  isPlaceholderShopId,
+} from '../../../shared/publish_shop.js';
+import {
   compactAssetNameKey,
   normalizeAssetNameKey,
   stripFileExt,
@@ -34,11 +39,16 @@ export const PDD_SELECTORS = Object.freeze({
   context: {
     shopName: [
       '[data-testid="shop-name"]',
+      '[data-part="mallName"]',
+      '[class*="AccountNew_mallName"]',
       '.user-name-name .user-name-text',
       '.mms-shop-name',
       '.mall-name',
       '.header-mall-name',
       '.shop-info-name',
+      '[class*="mallName"]',
+      '[class*="mall-name"]',
+      '[class*="shopName"]',
     ],
     shopIdAttr: ['[data-mall-id]', '[data-shop-id]'],
     statusBadges: [
@@ -3031,16 +3041,14 @@ export class PddAdapter extends BasePlatformAdapter {
       pageType = 'publish';
     }
 
-    const shopNameEl = queryFirst(doc, PDD_SELECTORS.context.shopName);
-    const shopName = String(shopNameEl?.textContent || '').trim() || '拼多多当前店铺';
-    const shopIdEl = queryFirst(doc, PDD_SELECTORS.context.shopIdAttr);
-    const shopId =
-      params.get('mall_id') ||
-      params.get('mallId') ||
-      shopIdEl?.getAttribute?.('data-mall-id') ||
-      shopIdEl?.getAttribute?.('data-shop-id') ||
-      shopName ||
-      'pdd_current_shop';
+    // 仅采集页面真实店铺标识（屏蔽插件悬浮条文本与占位默认名），区分真实识别与未识别占位态
+    const detectedShopName = findPageShopName(doc, PDD_SELECTORS.context.shopName);
+    const urlMallId = String(params.get('mall_id') || params.get('mallId') || '').trim();
+    const domShopId = findPageShopIdAttr(doc, PDD_SELECTORS.context.shopIdAttr, ['data-mall-id', 'data-shop-id']);
+    const platformShopId = (!isPlaceholderShopId(urlMallId) ? urlMallId : '') || domShopId;
+    const shopDetected = Boolean(detectedShopName || platformShopId);
+    const shopName = detectedShopName || '拼多多当前店铺';
+    const shopId = platformShopId || detectedShopName || 'pdd_current_shop';
 
     const goodsIdNode = queryFirst(doc, PDD_SELECTORS.context.goodsIdNode);
     const draftIdNode = queryFirst(doc, PDD_SELECTORS.context.draftIdNode);
@@ -3138,6 +3146,9 @@ export class PddAdapter extends BasePlatformAdapter {
       pageType,
       shopId: String(shopId),
       shopName,
+      platformShopId,
+      shopDetected,
+      isPlaceholderShop: !shopDetected,
       listingState,
       goodsId: String(goodsId),
       draftId: String(draftId),

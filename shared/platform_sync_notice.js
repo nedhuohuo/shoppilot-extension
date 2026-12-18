@@ -123,6 +123,60 @@ function readPackCoreRevision(packRecord) {
 }
 
 /**
+ * 收集待更新店铺列表中的唯一店铺名称（按原序去重）。
+ */
+function collectStaleShopNames(staleShops) {
+  const names = [];
+  const seen = new Set();
+  for (const item of staleShops) {
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.shop_name || item.shop_id || '').trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    names.push(label);
+  }
+  return names;
+}
+
+/**
+ * 汇总多店铺待更新变动短标签（优先顶层 changes，再补充各店铺 changes，去重保序）。
+ */
+function collectStaleChangeLabels(uploadChanges, staleShops) {
+  const labels = [];
+  const seen = new Set();
+  const sources = [uploadChanges];
+  for (const shop of staleShops) {
+    if (shop && Array.isArray(shop.changes)) {
+      sources.push(shop.changes);
+    }
+  }
+  for (const list of sources) {
+    for (const change of list) {
+      const label = findChangeShortLabel(change) || String(change?.label || '').trim();
+      if (!label || seen.has(label)) continue;
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+/**
+ * 格式化含具体待更新店铺清单的悬停提示文案（例如「待更新（A店、B店）：标题更新、主图更新」）。
+ */
+function formatStaleShopsSummary(staleShopNames, shortLabels, serverSummary) {
+  const shopsText = staleShopNames.join('、');
+  if (shortLabels.length > 0) {
+    return `待更新（${shopsText}）：${shortLabels.join('、')}`;
+  }
+  if (serverSummary) {
+    const includesAllShops = staleShopNames.every((name) => serverSummary.includes(name));
+    return includesAllShops ? serverSummary : `待更新（${shopsText}）：${serverSummary}`;
+  }
+  return `待更新（${shopsText}）：上次上传后商品资料有更新，请重新同步`;
+}
+
+/**
  * 计算单个平台的待同步状态与展示文案。
  */
 export function findPlatformPendingState(product, platform, { pack = null, syncStatus = null } = {}) {
@@ -132,9 +186,15 @@ export function findPlatformPendingState(product, platform, { pack = null, syncS
   const currentCoreRev = Number(sync?.current_core_revision || product?.revision || 0) || 0;
   const packCoreRev = readPackCoreRevision(effectivePack);
 
+  const shops = Array.isArray(sync?.shops) ? sync.shops : [];
+  const staleShops = Array.isArray(sync?.stale_shops)
+    ? sync.stale_shops.filter((item) => item && typeof item === 'object')
+    : [];
+  const staleShopNames = collectStaleShopNames(staleShops);
+
   const hasUploaded = Boolean(sync?.has_uploaded);
   const uploadCount = Number(sync?.upload_count || 0) || 0;
-  const uploadNeedsSync = Boolean(sync?.needs_update);
+  const uploadNeedsSync = Boolean(sync?.needs_update) || staleShops.length > 0;
   const revisionBehind = Boolean(hasPack && currentCoreRev > 0 && packCoreRev > 0 && currentCoreRev > packCoreRev);
   // 服务端明确返回布尔 pack_stale 时以服务端为准，避免客户端旧 pack 缓存覆盖最新状态
   const packNeedsSync = typeof sync?.pack_stale === 'boolean' ? sync.pack_stale : revisionBehind;
@@ -144,7 +204,7 @@ export function findPlatformPendingState(product, platform, { pack = null, syncS
   const packChanges = Array.isArray(sync?.pack_changes) ? sync.pack_changes : [];
   const changes = uploadNeedsSync ? uploadChanges : (packNeedsSync ? packChanges : []);
 
-  const serverReportsStale = Boolean(sync?.needs_update || sync?.pack_stale);
+  const serverReportsStale = Boolean(sync?.needs_update || sync?.pack_stale || staleShops.length > 0);
   const badgeText = needsSync ? SYNC_PENDING_BADGE : '';
 
   const serverSummary = String(sync?.summary_text || '').trim();
@@ -153,14 +213,19 @@ export function findPlatformPendingState(product, platform, { pack = null, syncS
     .filter(Boolean);
   let summaryText = '';
   if (needsSync) {
-    // 仅当服务端本身也判定待更新时才复用 summary_text，避免将「已同步（共 N 次上传）」显示在告警 tooltip 上
-    summaryText = (serverReportsStale && serverSummary) || (
-      detailLabels.length > 0
-        ? `待更新：${detailLabels.join('、')}`
-        : uploadNeedsSync
-          ? '上次上传后商品资料有更新，请重新同步至该平台'
-          : '原始资料已更新，请检查平台资料包'
-    );
+    if (staleShopNames.length > 0) {
+      const staleChangeLabels = collectStaleChangeLabels(uploadChanges, staleShops);
+      summaryText = formatStaleShopsSummary(staleShopNames, staleChangeLabels, serverSummary);
+    } else {
+      // 仅当服务端本身也判定待更新时才复用 summary_text，避免将「已同步（共 N 次上传）」显示在告警 tooltip 上
+      summaryText = (serverReportsStale && serverSummary) || (
+        detailLabels.length > 0
+          ? `待更新：${detailLabels.join('、')}`
+          : uploadNeedsSync
+            ? '上次上传后商品资料有更新，请重新同步至该平台'
+            : '原始资料已更新，请检查平台资料包'
+      );
+    }
   } else if (hasUploaded) {
     summaryText = serverSummary || `已同步（共 ${uploadCount} 次上传）`;
   }
@@ -175,6 +240,9 @@ export function findPlatformPendingState(product, platform, { pack = null, syncS
     materialStale: Boolean(sync?.material_stale),
     publishStale: Boolean(sync?.publish_stale),
     changes,
+    staleShops,
+    staleShopNames,
+    shops,
     badgeText,
     summaryText,
   };
