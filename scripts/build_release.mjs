@@ -476,6 +476,7 @@ export const API_BASE_URL = ${JSON.stringify(normalized)};
 export async function uploadReleaseZip({
   apiUrl,
   zipPath,
+  crxPath = '',
   version = '',
   changelog = '',
   minVersion = '',
@@ -535,6 +536,12 @@ export async function uploadReleaseZip({
     const filename = version ? `shoppilot-extension-v${version}.zip` : path.basename(zipPath);
     const form = new FormData();
     form.append('file', new Blob([zipBytes], { type: 'application/zip' }), filename);
+    // 同批次同步上传已签名的 CRX3 包，确保 NAS 自动更新清单 updates.xml 同步升级
+    if (crxPath && fs.existsSync(crxPath)) {
+      const crxBytes = fs.readFileSync(crxPath);
+      const crxFilename = version ? `shoppilot-extension-v${version}.crx` : path.basename(crxPath);
+      form.append('crx', new Blob([crxBytes], { type: 'application/x-chrome-extension' }), crxFilename);
+    }
     if (changelog) form.append('changelog', changelog);
     if (minVersion) form.append('min_version', minVersion);
     if (allowDowngrade) form.append('allow_downgrade', 'true');
@@ -638,6 +645,7 @@ async function main() {
     const uploaded = await uploadReleaseZip({
       apiUrl: built.apiBaseUrl,
       zipPath: built.zipPath,
+      crxPath: built.crxPath,
       version: built.version,
       changelog,
       minVersion: opts.minVersion,

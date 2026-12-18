@@ -106,10 +106,12 @@ test('build_release.mjs generates deterministic manifest key, Chrome extension I
   }
 });
 
-test('uploadReleaseZip logs in, uploads multipart zip, and revokes temporary session on completion', async () => {
+test('uploadReleaseZip logs in, uploads multipart zip + crx, and revokes temporary session on completion', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shoppilot-upload-'));
   const zipPath = path.join(tmpDir, 'ext.zip');
+  const crxPath = path.join(tmpDir, 'ext.crx');
   fs.writeFileSync(zipPath, Buffer.from('PK\x03\x04fakezip'));
+  fs.writeFileSync(crxPath, Buffer.from('Cr24fakecrx'));
 
   const calls = [];
   const fakeFetch = async (url, init = {}) => {
@@ -127,7 +129,7 @@ test('uploadReleaseZip logs in, uploads multipart zip, and revokes temporary ses
         status: 201,
         json: async () => ({
           ok: true,
-          data: { version: '1.2.0', sha256: 'deadbeef', published_at: '2026-12-07T04:00:00Z' },
+          data: { version: '1.2.0', sha256: 'deadbeef', crx_available: true, published_at: '2026-12-07T04:00:00Z' },
         }),
       };
     }
@@ -145,6 +147,7 @@ test('uploadReleaseZip logs in, uploads multipart zip, and revokes temporary ses
     const res = await uploadReleaseZip({
       apiUrl: 'https://nas.example.com:4443',
       zipPath,
+      crxPath,
       version: '1.2.0',
       changelog: '修复发布页与更新机制',
       username: 'admin',
@@ -158,6 +161,8 @@ test('uploadReleaseZip logs in, uploads multipart zip, and revokes temporary ses
     assert.equal(calls[1].headers.Authorization, 'Bearer sess_temp_123');
     assert.ok(calls[1].body instanceof FormData);
     assert.equal(calls[1].body.get('changelog'), '修复发布页与更新机制');
+    assert.ok(calls[1].body.get('crx') instanceof Blob);
+    assert.equal(calls[1].body.get('crx').name, 'shoppilot-extension-v1.2.0.crx');
     assert.equal(calls[2].url, 'https://nas.example.com:4443/api/ext/v1/auth/logout');
     assert.equal(calls[2].headers.Authorization, 'Bearer sess_temp_123');
   } finally {
